@@ -51,6 +51,10 @@ DPAPI (`CryptProtectData`) en `%APPDATA%\NoOBS\secrets.bin`. Nunca se escriben e
 
 ## Hitos
 
+Estado a 2026-12-10: H0–H6 hechos salvo el chat nativo (el de SSN funciona como fuente web) y el editor de
+fuentes en la interfaz. Las fuentes web se resolvieron como estaba previsto (Visual de composición + WGC).
+Desviaciones: la interfaz es Win32 nativa en vez de paneles WebView2, por ligereza; el importador de OBS se adelantó.
+
 - **H0. Base:** workspace Cargo, registro en `%LOCALAPPDATA%\NoOBS\logs`, configuración, CLI `--selftest`.
 - **H1. Emite algo:** capturar el monitor → H.264 por hardware → RTMP a Twitch en modo prueba (`?bandwidthtest=true`). Sin interfaz.
 - **H2. Audio:** micro + loopback por proceso, mezclador, AAC y sincronía A/V.

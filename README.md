@@ -1,33 +1,66 @@
 # NoOBS
 
-App de directo nativa para Windows, en Rust: captura, composición y multistream en la GPU, sin OBS.
-Diseño y hitos en [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md).
+App de directo nativa para Windows, en Rust: captura, composición, codificación y multistream en la GPU, sin OBS.
+Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md).
 
-## Estado
+## Qué hace
 
-- [x] H0. Base: proyecto, registro (`%LOCALAPPDATA%\NoOBS\logs\noobs.log`), CLI.
-- [~] H1. Emite algo: captura del monitor (WGC) → NV12 en la GPU → H.264 por hardware (NVENC vía Media Foundation)
-  → FLV/RTMP. Probado a archivo; falta probarlo contra Twitch.
-- [x] H2. Audio: micro, escritorio y **audio por aplicación** (loopback por proceso, con su árbol de procesos),
-  mezclador a 48 kHz estéreo con corrección de deriva, AAC-LC con Media Foundation, mismo reloj que el vídeo.
-  Verificado con un tono de 440 Hz decodificado de vuelta. Falta: retardo ajustable por fuente.
-- [ ] H3. Escenas · H4. Multistream y grabación · H5. Interfaz · H6. Integraciones · H7. Extras
+- **Multistream**: Twitch y Kick (RTMPS) a la vez desde una sola codificación. Cada destino reconecta solo
+  (1, 2, 4, 8 y luego cada 10 s) sin afectar a los demás. Sustituye a Aitum Multistream y a `auto-kick.js`.
+- **Escenas** con fuentes de pantalla, ventana o juego (por ejecutable, se engancha sola cuando el programa se abre),
+  cámara, imágenes, colores y **páginas web** (tus overlays de `localhost:8787`, el chat de SSN, VDO.Ninja) con fondo
+  transparente y su CSS personalizado.
+- **Audio por aplicación** (juego, cliente, Discord, música, overlays) más micro y escritorio, con volumen y silencio.
+- **Grabación** a MP4 sin recodificar, que sigue siendo reproducible si se corta la luz.
+- **Compatible con obs-websocket v5**: el deck del móvil, `server.js` y `herramientas/obs.js` del kit funcionan sin cambios.
+- **Importa tu colección de OBS** con escenas, fuentes, audio y destinos.
+- Solo vuelve a dibujar el lienzo cuando cambia algo.
 
-## Compilar y probar
+## Consumo medido
+
+Escena «Inicio» importada (fondo, 4 overlays web y chat de SSN), emitiendo a 1080p60 6000 kbps a un receptor local
+**y grabando a la vez**, RTX 3080:
+
+| | CPU (un núcleo) | Memoria privada | Hilos |
+|---|---|---|---|
+| NoOBS | **3,1 %** | 225 MB | 91 |
+| Sus overlays web (WebView2) | 13,3 % | 487 MB | 339 |
+
+60 fps estables, 0 frames descartados, ejecutable de 3 MB. Con el servidor de overlays apagado la escena estaba casi
+quieta; con overlays animados el compositor redibuja más, aunque cada dibujo cuesta centésimas de milisegundo.
+
+## Pasar de OBS a NoOBS
+
+1. Compila: `cargo build --release` (el ejecutable queda en `target\release\noobs.exe`).
+2. Importa tu montaje de OBS. Sin `--claves` no se tocan las claves; con `--claves` se copian cifradas con tu usuario de Windows:
+
+   ```powershell
+   target\release\noobs.exe import-obs --claves
+   ```
+
+3. **Cierra OBS** (comparten el puerto de obs-websocket) y abre `noobs.exe`.
+4. Revisa las escenas en la vista previa. Si el micro no es el predeterminado de Windows, ponlo como predeterminado.
+5. Prueba en Twitch sin publicar: en **Claves y destinos…** añade `?bandwidthtest=true` al final de la clave de Twitch,
+   desactiva Kick y emite un minuto. Míralo en Twitch Inspector y quita el `?bandwidthtest=true` después.
+
+La configuración queda en `%APPDATA%\NoOBS\config.json` (botón **Editar escenas (JSON)**) y el registro en
+`%LOCALAPPDATA%\NoOBS\logs\noobs.log`.
+
+## Comandos
 
 ```powershell
-cargo test                                   # núcleo RTMP/FLV/AMF0
-cargo run -- selftest --secs 10 --flv prueba.flv --mic --app Discord.exe --app "YouTube Music.exe"
+noobs                                         # la aplicación
+noobs import-obs [--coleccion X] [--perfil Y] [--salida archivo] [--claves]
+noobs run --config escena.json --secs 10 --snapshot lienzo.png --record [--rtmp url] [--ws] [--switch escena]
+noobs selftest --secs 10 --flv prueba.flv --mic --app Discord.exe
+noobs sink --port 1935 --dir carpeta          # receptor RTMP local para pruebas
+noobs devices                                 # cámaras y monitores
+cargo test                                    # 29 tests (RTMP, FLV, MP4, compositor en GPU, mezclador, config…)
 ```
 
-Audio: `--mic` (entrada por defecto), `--desktop` (todo lo que suena) y `--app <ejecutable>` (solo ese programa;
-se puede repetir). Si el programa no está abierto, se reintenta cada 2 s.
+## Pendiente
 
-Emitir a Twitch en **modo prueba** (no sale en el canal ni avisa a nadie; se ve en Twitch Inspector):
-
-```powershell
-$env:NOOBS_STREAM_KEY = "<tu clave>?bandwidthtest=true"
-cargo run -- selftest --secs 60 --rtmp rtmp://live.twitch.tv/app
-```
-
-La clave se lee de la variable de entorno y nunca se escribe en el registro.
+- Chat nativo de Twitch y Kick. Mientras tanto, el chat de SSN funciona como fuente web.
+- Editor de escenas completo en la interfaz: añadir y quitar fuentes. Ahora se hace en el JSON y se pulsa **Recargar**.
+- Lienzo vertical 9:16, bitrate adaptativo, retardo de audio por fuente, filtros (croma, corrección de color).
+- Juegos en pantalla completa exclusiva: la captura de Windows no los ve; LoL en «sin bordes» sí.
