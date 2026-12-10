@@ -11,7 +11,7 @@ use crate::convert::Converter;
 use crate::encoder::{self, VideoConfig, VideoEncoder};
 use crate::flv::{self, MediaPacket, PacketKind, StreamInfo};
 use crate::gpu::{Gpu, texture_size};
-use crate::rtmp::RtmpClient;
+use crate::output::{Broadcaster, DestState, Destination};
 use anyhow::{Context, Result, bail};
 use crossbeam_channel::unbounded;
 use std::io::Write;
@@ -33,7 +33,7 @@ pub struct Options {
     pub audio_kbps: u32,
     pub audio: Vec<audio::Input>,
     pub flv: Option<String>,
-    pub rtmp: Option<String>,
+    pub rtmp: Vec<String>,
 }
 
 impl Options {
@@ -47,7 +47,7 @@ impl Options {
             audio_kbps: 160,
             audio: Vec::new(),
             flv: None,
-            rtmp: None,
+            rtmp: Vec::new(),
         };
         let mut it = args.iter();
         while let Some(a) = it.next() {
@@ -62,11 +62,11 @@ impl Options {
                 "--desktop" => o.audio.push(audio::Input::Desktop),
                 "--app" => o.audio.push(audio::Input::App(val()?)),
                 "--flv" => o.flv = Some(val()?),
-                "--rtmp" => o.rtmp = Some(val()?),
+                "--rtmp" => o.rtmp.push(val()?),
                 other => bail!("opción desconocida: {other}"),
             }
         }
-        if o.flv.is_none() && o.rtmp.is_none() {
+        if o.flv.is_none() && o.rtmp.is_empty() {
             bail!("indica --flv <archivo> y/o --rtmp <url>");
         }
         Ok(o)
@@ -166,31 +166,37 @@ pub fn run(o: Options) -> Result<()> {
     }
 
     let flv_path = o.flv.clone();
-    let rtmp_url = o.rtmp.clone();
+    let dests = o
+        .rtmp
+        .iter()
+        .enumerate()
+        .map(|(i, url)| -> Result<Destination> {
+            let var = format!("NOOBS_STREAM_KEY_{}", i + 1);
+            let key = std::env::var(&var)
+                .or_else(|_| if i == 0 { std::env::var("NOOBS_STREAM_KEY") } else { Err(std::env::VarError::NotPresent) })
+                .with_context(|| format!("falta la clave de {url} en {var}"))?;
+            let name = crate::rtmp::parse_url(url)?.host;
+            Ok(Destination { name, url: url.clone(), key })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let broadcaster = (!dests.is_empty()).then(|| Broadcaster::start(dests));
+    let statuses = broadcaster.as_ref().map(|b| b.statuses()).unwrap_or_default();
     let output = std::thread::Builder::new().name("salida".into()).spawn(move || -> Result<(u64, u64, u64)> {
         let mut file = flv_path.as_deref().map(|p| FlvFile::create(p, has_audio)).transpose()?;
-        let mut rtmp = match &rtmp_url {
-            Some(url) => {
-                let key = std::env::var("NOOBS_STREAM_KEY").context("falta la clave en la variable NOOBS_STREAM_KEY")?;
-                Some(RtmpClient::publish(url, &key)?)
-            }
-            None => None,
-        };
-        let send = |p: &MediaPacket, file: &mut Option<FlvFile>, rtmp: &mut Option<RtmpClient>| -> Result<()> {
-            if let Some(f) = file {
+        let mut send = |p: &MediaPacket| -> Result<()> {
+            if let Some(f) = &mut file {
                 f.write(p)?;
             }
-            if let Some(r) = rtmp {
-                r.send(p)?;
+            if let Some(b) = &broadcaster {
+                b.push(p);
             }
             Ok(())
         };
         for h in &headers {
-            send(h, &mut file, &mut rtmp)?;
+            send(h)?;
         }
         let mut have_video_header = false;
         let (mut vframes, mut aframes, mut bytes) = (0u64, 0u64, 0u64);
-        let mut last_poll = Instant::now();
         for p in pkt_rx {
             // Nada de medios hasta tener la cabecera AVC (llega con el primer keyframe).
             if p.kind == PacketKind::Video && p.is_header {
@@ -198,7 +204,7 @@ pub fn run(o: Options) -> Result<()> {
             } else if !have_video_header {
                 continue;
             }
-            send(&p, &mut file, &mut rtmp)?;
+            send(&p)?;
             if !p.is_header {
                 bytes += p.data.len() as u64;
                 match p.kind {
@@ -207,13 +213,10 @@ pub fn run(o: Options) -> Result<()> {
                     PacketKind::Script => {}
                 }
             }
-            if let Some(r) = &mut rtmp {
-                r.flush()?;
-                if last_poll.elapsed() > Duration::from_secs(1) {
-                    last_poll = Instant::now();
-                    r.poll()?;
-                }
-            }
+        }
+        drop(send);
+        if let Some(b) = broadcaster {
+            b.stop();
         }
         if let Some(mut f) = file {
             f.0.flush()?;
@@ -292,6 +295,20 @@ pub fn run(o: Options) -> Result<()> {
         "Hecho: {vframes} frames de vídeo y {aframes} de audio ({:.0} kbps de media), {dropped} descartados, {late} tarde.",
         bytes as f64 * 8.0 / 1000.0 / secs,
     );
+    for st in &statuses {
+        let state = match &*st.state.lock() {
+            DestState::Live | DestState::Stopped => "bien".to_string(),
+            DestState::Connecting => "no llegó a conectar".to_string(),
+            DestState::Reconnecting { error, .. } => format!("caído: {error}"),
+        };
+        println!(
+            "  {}: {} kB enviados, {} frames descartados, {} reconexiones ({state})",
+            st.name,
+            st.bytes_sent.load(Ordering::Relaxed) / 1000,
+            st.dropped_frames.load(Ordering::Relaxed),
+            st.reconnects.load(Ordering::Relaxed)
+        );
+    }
     for (s, p) in audio_sources.iter().zip(&peaks) {
         let db = if *p > 0.0 { 20.0 * p.log10() } else { f32::NEG_INFINITY };
         println!("  pico de {}: {db:.1} dBFS", s.label);

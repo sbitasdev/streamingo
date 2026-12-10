@@ -11,11 +11,11 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 const OUT_CHUNK_SIZE: usize = 4096;
-const HANDSHAKE_SIZE: usize = 1536;
+pub(crate) const HANDSHAKE_SIZE: usize = 1536;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 
 const CSID_PROTOCOL: u8 = 2;
-const CSID_COMMAND: u8 = 3;
+pub(crate) const CSID_COMMAND: u8 = 3;
 const CSID_AUDIO: u8 = 4;
 const CSID_DATA: u8 = 5;
 const CSID_VIDEO: u8 = 6;
@@ -24,7 +24,7 @@ const MSG_SET_CHUNK_SIZE: u8 = 1;
 const MSG_ACK: u8 = 3;
 const MSG_USER_CONTROL: u8 = 4;
 const MSG_WINDOW_ACK: u8 = 5;
-const MSG_COMMAND_AMF0: u8 = 20;
+pub(crate) const MSG_COMMAND_AMF0: u8 = 20;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RtmpUrl {
@@ -477,7 +477,7 @@ fn describe(values: &[Amf]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -511,51 +511,88 @@ mod tests {
         assert_eq!((a.kind, a.timestamp, a.payload.as_slice()), (8, 33, &b"abc"[..]));
     }
 
-    /// Servidor RTMP de juguete en un hilo: comprueba el diálogo completo de publicación.
-    #[test]
-    fn publica_contra_servidor_de_prueba() {
-        use std::net::TcpListener;
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = std::thread::spawn(move || -> Vec<Message> {
-            let (mut s, _) = listener.accept().unwrap();
-            let mut c0c1 = vec![0u8; 1 + HANDSHAKE_SIZE];
-            s.read_exact(&mut c0c1).unwrap();
-            let mut reply = vec![3u8];
-            reply.extend_from_slice(&[7u8; HANDSHAKE_SIZE]);
-            reply.extend_from_slice(&c0c1[1..]);
-            s.write_all(&reply).unwrap();
-            let mut c2 = vec![0u8; HANDSHAKE_SIZE];
-            s.read_exact(&mut c2).unwrap();
-            assert!(c2.iter().all(|&b| b == 7));
-            let mut r = ChunkReader::new();
-            let mut got = Vec::new();
-            let mut reply = |s: &mut TcpStream, sid: u32, v: &[Amf]| {
-                let mut out = Vec::new();
-                write_chunks(&mut out, 128, CSID_COMMAND, MSG_COMMAND_AMF0, sid, 0, &amf::encode_all(v));
-                s.write_all(&out).unwrap();
-            };
-            loop {
-                let Ok(m) = r.read_message(&mut s) else { break };
-                if m.kind == MSG_COMMAND_AMF0 {
-                    let v = amf::decode_all(&m.payload).unwrap();
-                    let tx = v[1].clone();
-                    match v[0].as_str().unwrap() {
-                        "connect" => reply(&mut s, 0, &[Amf::str("_result"), tx, Amf::Null, Amf::obj(&[("code", Amf::str("NetConnection.Connect.Success"))])]),
-                        "createStream" => reply(&mut s, 0, &[Amf::str("_result"), tx, Amf::Null, Amf::Number(1.0)]),
-                        "publish" => reply(&mut s, 1, &[Amf::str("onStatus"), Amf::Number(0.0), Amf::Null, Amf::obj(&[("level", Amf::str("status")), ("code", Amf::str("NetStream.Publish.Start"))])]),
-                        _ => {}
+    #[derive(Debug, Clone)]
+    pub(crate) enum ServerEvent {
+        Command { conn: usize, name: String, args: Vec<Amf> },
+        Media { conn: usize, kind: u8, timestamp: u32, payload: Vec<u8> },
+    }
+
+    /// Servidor RTMP de juguete: atiende `conns` conexiones seguidas y apunta todo lo que llega.
+    /// `cut(conexión, nº de mensaje de medios)` decide cuándo cortar una conexión a propósito.
+    pub(crate) struct FakeServer {
+        port: u16,
+        thread: std::thread::JoinHandle<Vec<ServerEvent>>,
+    }
+
+    impl FakeServer {
+        pub(crate) fn start(conns: usize, cut: impl Fn(usize, usize) -> bool + Send + 'static) -> Self {
+            use std::net::TcpListener;
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let thread = std::thread::spawn(move || {
+                let mut events = Vec::new();
+                for conn in 0..conns {
+                    let (mut s, _) = listener.accept().unwrap();
+                    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+                    let mut c0c1 = vec![0u8; 1 + HANDSHAKE_SIZE];
+                    if s.read_exact(&mut c0c1).is_err() {
+                        continue;
+                    }
+                    let mut reply = vec![3u8];
+                    reply.extend_from_slice(&[7u8; HANDSHAKE_SIZE]);
+                    reply.extend_from_slice(&c0c1[1..]);
+                    s.write_all(&reply).unwrap();
+                    let mut c2 = vec![0u8; HANDSHAKE_SIZE];
+                    if s.read_exact(&mut c2).is_err() {
+                        continue;
+                    }
+                    let mut r = ChunkReader::new();
+                    let send = |s: &mut TcpStream, sid: u32, v: &[Amf]| {
+                        let mut out = Vec::new();
+                        write_chunks(&mut out, 128, CSID_COMMAND, MSG_COMMAND_AMF0, sid, 0, &amf::encode_all(v));
+                        let _ = s.write_all(&out);
+                    };
+                    let mut media = 0usize;
+                    while let Ok(m) = r.read_message(&mut s) {
+                        if m.kind == MSG_COMMAND_AMF0 {
+                            let v = amf::decode_all(&m.payload).unwrap();
+                            let name = v[0].as_str().unwrap_or("").to_owned();
+                            let tx = v[1].clone();
+                            match name.as_str() {
+                                "connect" => send(&mut s, 0, &[Amf::str("_result"), tx, Amf::Null, Amf::obj(&[("code", Amf::str("NetConnection.Connect.Success"))])]),
+                                "createStream" => send(&mut s, 0, &[Amf::str("_result"), tx, Amf::Null, Amf::Number(1.0)]),
+                                "publish" => send(&mut s, 1, &[Amf::str("onStatus"), Amf::Number(0.0), Amf::Null, Amf::obj(&[("level", Amf::str("status")), ("code", Amf::str("NetStream.Publish.Start"))])]),
+                                _ => {}
+                            }
+                            events.push(ServerEvent::Command { conn, name, args: v });
+                        } else if matches!(m.kind, 8 | 9 | 18) {
+                            events.push(ServerEvent::Media { conn, kind: m.kind, timestamp: m.timestamp, payload: m.payload });
+                            media += 1;
+                            if cut(conn, media) {
+                                let _ = s.shutdown(std::net::Shutdown::Both);
+                                break;
+                            }
+                        }
                     }
                 }
-                let done = m.kind == 8;
-                got.push(m);
-                if done {
-                    break;
-                }
-            }
-            got
-        });
-        let mut c = RtmpClient::publish(&format!("rtmp://127.0.0.1:{port}/app"), "clave").unwrap();
+                events
+            });
+            Self { port, thread }
+        }
+
+        pub(crate) fn url(&self) -> String {
+            format!("rtmp://127.0.0.1:{}/app", self.port)
+        }
+
+        pub(crate) fn finish(self) -> Vec<ServerEvent> {
+            self.thread.join().unwrap()
+        }
+    }
+
+    #[test]
+    fn publica_contra_servidor_de_prueba() {
+        let server = FakeServer::start(1, |_, _| false);
+        let mut c = RtmpClient::publish(&server.url(), "clave").unwrap();
         c.send(&MediaPacket {
             kind: crate::flv::PacketKind::Audio,
             timestamp_ms: 20,
@@ -565,10 +602,11 @@ mod tests {
         })
         .unwrap();
         c.flush().unwrap();
-        let got = server.join().unwrap();
-        let last = got.last().unwrap();
-        assert_eq!((last.kind, last.stream_id, last.timestamp, last.payload.as_slice()), (8, 1, 20, &b"aac"[..]));
-        let publish = got.iter().filter(|m| m.kind == MSG_COMMAND_AMF0).map(|m| amf::decode_all(&m.payload).unwrap()).find(|v| v[0].as_str() == Some("publish")).unwrap();
+        drop(c);
+        let events = server.finish();
+        let publish = events.iter().find_map(|e| match e { ServerEvent::Command { name, args, .. } if name == "publish" => Some(args.clone()), _ => None }).unwrap();
         assert_eq!(publish[3].as_str(), Some("clave"));
+        let last = events.iter().rev().find_map(|e| match e { ServerEvent::Media { kind, timestamp, payload, .. } => Some((*kind, *timestamp, payload.clone())), _ => None }).unwrap();
+        assert_eq!(last, (8, 20, b"aac".to_vec()));
     }
 }

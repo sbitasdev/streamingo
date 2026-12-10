@@ -1,0 +1,309 @@
+//! Multistream: un único flujo codificado se reparte a N destinos RTMP.
+//!
+//! Cada destino tiene su hilo y su cola acotada. Si un destino va lento, vacía su
+//! cola y espera al siguiente keyframe (el resto no se entera). Si se cae, reconecta
+//! tras 1, 2, 4 y 8 s y luego cada 10 s, y reenvía metadatos y cabeceras al volver.
+
+use crate::flv::{MediaPacket, PacketKind};
+use crate::rtmp::RtmpClient;
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError, bounded};
+use parking_lot::Mutex;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// Unos 5 s de vídeo a 60 fps con su audio.
+const QUEUE_CAPACITY: usize = 600;
+
+#[derive(Clone, Debug)]
+pub struct Destination {
+    pub name: String,
+    pub url: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum DestState {
+    Connecting,
+    Live,
+    Reconnecting { attempt: u32, error: String },
+    Stopped,
+}
+
+/// Cabeceras vigentes: se mandan al conectar y en cada reconexión.
+#[derive(Default, Clone)]
+pub struct Headers {
+    pub metadata: Option<MediaPacket>,
+    pub video: Option<MediaPacket>,
+    pub audio: Option<MediaPacket>,
+}
+
+impl Headers {
+    fn all(&self) -> impl Iterator<Item = &MediaPacket> {
+        [&self.metadata, &self.video, &self.audio].into_iter().flatten()
+    }
+
+    fn update(&mut self, p: &MediaPacket) {
+        match p.kind {
+            PacketKind::Script => self.metadata = Some(p.clone()),
+            PacketKind::Video => self.video = Some(p.clone()),
+            PacketKind::Audio => self.audio = Some(p.clone()),
+        }
+    }
+}
+
+pub struct DestStatus {
+    pub name: String,
+    pub state: Mutex<DestState>,
+    pub bytes_sent: AtomicU64,
+    pub dropped_frames: AtomicU64,
+    pub reconnects: AtomicU64,
+}
+
+struct Worker {
+    tx: Sender<MediaPacket>,
+    congested: Arc<AtomicBool>,
+    status: Arc<DestStatus>,
+    thread: Option<JoinHandle<()>>,
+}
+
+pub struct Broadcaster {
+    headers: Arc<Mutex<Headers>>,
+    workers: Vec<Worker>,
+    stop: Arc<AtomicBool>,
+}
+
+/// Espera entre reintentos: 1, 2, 4, 8 y luego 10 s.
+pub fn backoff(attempt: u32) -> Duration {
+    Duration::from_secs(match attempt {
+        0 | 1 => 1,
+        2 => 2,
+        3 => 4,
+        4 => 8,
+        _ => 10,
+    })
+}
+
+impl Broadcaster {
+    pub fn start(dests: Vec<Destination>) -> Self {
+        Self::start_with(dests, backoff)
+    }
+
+    fn start_with(dests: Vec<Destination>, backoff: fn(u32) -> Duration) -> Self {
+        let headers = Arc::new(Mutex::new(Headers::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let workers = dests
+            .into_iter()
+            .map(|d| {
+                let (tx, rx) = bounded(QUEUE_CAPACITY);
+                let congested = Arc::new(AtomicBool::new(false));
+                let status = Arc::new(DestStatus {
+                    name: d.name.clone(),
+                    state: Mutex::new(DestState::Connecting),
+                    bytes_sent: AtomicU64::new(0),
+                    dropped_frames: AtomicU64::new(0),
+                    reconnects: AtomicU64::new(0),
+                });
+                let ctx = WorkerCtx { dest: d, rx, congested: congested.clone(), status: status.clone(), headers: headers.clone(), stop: stop.clone(), backoff };
+                let thread = std::thread::Builder::new().name(format!("destino {}", ctx.dest.name)).spawn(move || ctx.run()).expect("hilo de destino");
+                Worker { tx, congested, status, thread: Some(thread) }
+            })
+            .collect();
+        Self { headers, workers, stop }
+    }
+
+    pub fn statuses(&self) -> Vec<Arc<DestStatus>> {
+        self.workers.iter().map(|w| w.status.clone()).collect()
+    }
+
+    pub fn push(&self, p: &MediaPacket) {
+        if p.is_header {
+            // NVENC repite SPS/PPS en cada keyframe: solo se reenvía si cambió.
+            let mut h = self.headers.lock();
+            let current = match p.kind {
+                PacketKind::Script => &h.metadata,
+                PacketKind::Video => &h.video,
+                PacketKind::Audio => &h.audio,
+            };
+            if current.as_ref().is_some_and(|c| c.data == p.data) {
+                return;
+            }
+            h.update(p);
+        }
+        for w in &self.workers {
+            match w.tx.try_send(p.clone()) {
+                Ok(()) => {}
+                Err(TrySendError::Full(_)) => {
+                    if !w.congested.swap(true, Ordering::Relaxed) {
+                        log::warn!("{}: no da abasto; se descartan frames hasta el próximo keyframe", w.status.name);
+                    }
+                    if p.kind == PacketKind::Video {
+                        w.status.dropped_frames.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                Err(TrySendError::Disconnected(_)) => {}
+            }
+        }
+    }
+
+    pub fn stop(mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        for w in &mut self.workers {
+            if let Some(t) = w.thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+}
+
+struct WorkerCtx {
+    dest: Destination,
+    rx: Receiver<MediaPacket>,
+    congested: Arc<AtomicBool>,
+    status: Arc<DestStatus>,
+    headers: Arc<Mutex<Headers>>,
+    stop: Arc<AtomicBool>,
+    backoff: fn(u32) -> Duration,
+}
+
+impl WorkerCtx {
+    fn set_state(&self, s: DestState) {
+        *self.status.state.lock() = s;
+    }
+
+    fn run(self) {
+        let mut attempt = 0u32;
+        while !self.stop.load(Ordering::Relaxed) {
+            self.set_state(if attempt == 0 { DestState::Connecting } else { self.status.state.lock().clone() });
+            let err = match RtmpClient::publish(&self.dest.url, &self.dest.key) {
+                Ok(client) => {
+                    if attempt > 0 {
+                        self.status.reconnects.fetch_add(1, Ordering::Relaxed);
+                        log::info!("{}: reconectado", self.dest.name);
+                    }
+                    attempt = 0;
+                    self.set_state(DestState::Live);
+                    match self.stream(client) {
+                        Ok(()) => break, // parada pedida
+                        Err(e) => e,
+                    }
+                }
+                Err(e) => e,
+            };
+            attempt += 1;
+            let msg = format!("{err:#}");
+            log::warn!("{}: {msg} (reintento {attempt})", self.dest.name);
+            self.set_state(DestState::Reconnecting { attempt, error: msg });
+            // Mientras espera, lo que llega no sirve: se tira para no reconectar con retraso.
+            let until = Instant::now() + (self.backoff)(attempt);
+            while Instant::now() < until && !self.stop.load(Ordering::Relaxed) {
+                while self.rx.try_recv().is_ok() {}
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        self.set_state(DestState::Stopped);
+    }
+
+    /// Envía hasta que falla la conexión (Err) o se pide parar (Ok).
+    fn stream(&self, mut client: RtmpClient) -> anyhow::Result<()> {
+        let headers = self.headers.lock().clone();
+        for h in headers.all() {
+            client.send(h)?;
+        }
+        client.flush()?;
+        // Tras conectar (o tras atascarse) el vídeo arranca en un keyframe; el audio, a la vez.
+        let mut need_keyframe = true;
+        let mut last_poll = Instant::now();
+        let mut sent_before = client.bytes_sent;
+        loop {
+            if self.stop.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            if self.congested.swap(false, Ordering::Relaxed) {
+                let mut dropped = 0;
+                while let Ok(p) = self.rx.try_recv() {
+                    dropped += (p.kind == PacketKind::Video && !p.is_header) as u64;
+                }
+                self.status.dropped_frames.fetch_add(dropped, Ordering::Relaxed);
+                need_keyframe = true;
+            }
+            let p = match self.rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(p) => p,
+                Err(RecvTimeoutError::Timeout) => {
+                    client.poll()?;
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            };
+            if need_keyframe && !p.is_header {
+                if p.kind == PacketKind::Video && p.keyframe {
+                    need_keyframe = false;
+                } else {
+                    if p.kind == PacketKind::Video {
+                        self.status.dropped_frames.fetch_add(1, Ordering::Relaxed);
+                    }
+                    continue;
+                }
+            }
+            client.send(&p)?;
+            if self.rx.is_empty() {
+                client.flush()?;
+            }
+            self.status.bytes_sent.fetch_add(client.bytes_sent - sent_before, Ordering::Relaxed);
+            sent_before = client.bytes_sent;
+            if last_poll.elapsed() > Duration::from_secs(1) {
+                last_poll = Instant::now();
+                client.poll()?;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rtmp::tests::{FakeServer, ServerEvent};
+    use bytes::Bytes;
+
+    fn pkt(kind: PacketKind, ts: u32, keyframe: bool, header: bool) -> MediaPacket {
+        MediaPacket { kind, timestamp_ms: ts, keyframe, is_header: header, data: Bytes::from(vec![ts as u8; 8]) }
+    }
+
+    #[test]
+    fn esperas_de_reconexion() {
+        let s: Vec<_> = (1..=6).map(|a| backoff(a).as_secs()).collect();
+        assert_eq!(s, [1, 2, 4, 8, 10, 10]);
+    }
+
+    /// El servidor corta la primera conexión; el destino debe volver solo, reenviar
+    /// las cabeceras y retomar en un keyframe.
+    #[test]
+    fn reconecta_y_reenvia_cabeceras() {
+        let server = FakeServer::start(2, |conn, msg_index| conn == 0 && msg_index == 2);
+        let b = Broadcaster::start_with(
+            vec![Destination { name: "prueba".into(), url: server.url(), key: "k".into() }],
+            |_| Duration::from_millis(50),
+        );
+        let st = b.statuses()[0].clone();
+        b.push(&pkt(PacketKind::Script, 0, false, true));
+        b.push(&pkt(PacketKind::Video, 0, true, true));
+        let mut ts = 0;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while st.reconnects.load(Ordering::Relaxed) == 0 || ts < 2000 {
+            assert!(Instant::now() < deadline, "no reconectó: {:?}", st.state.lock());
+            b.push(&pkt(PacketKind::Video, ts, ts % 500 == 0, false));
+            ts += 50;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        b.stop();
+        let events = server.finish();
+        // Segunda conexión: lo primero que llega son metadatos y cabecera, luego un keyframe.
+        let second: Vec<_> = events.iter().filter_map(|e| match e { ServerEvent::Media { conn: 1, kind, payload, .. } => Some((*kind, payload.clone())), _ => None }).collect();
+        assert!(second.len() >= 3, "{second:?}");
+        assert_eq!(second[0].0, 18);
+        assert_eq!(second[1].0, 9);
+        let first_frame_ts = events.iter().find_map(|e| match e { ServerEvent::Media { conn: 1, kind: 9, timestamp, .. } if *timestamp > 0 => Some(*timestamp), _ => None }).unwrap();
+        assert_eq!(first_frame_ts % 500, 0, "debe retomar en un keyframe");
+    }
+}
