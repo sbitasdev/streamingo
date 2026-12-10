@@ -40,6 +40,7 @@ pub enum Event {
     RecordStarted(String),
     RecordStopped(String),
     SourceVisibility { scene: String, source: String, visible: bool },
+    InputMute { input: String, muted: bool },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -87,6 +88,8 @@ struct Inner {
     /// Sube con cada cambio de escena o de elementos: obliga a redibujar.
     revision: AtomicU64,
     stop: AtomicBool,
+    stream_since: Mutex<Option<Instant>>,
+    record_since: Mutex<Option<(Instant, String)>>,
 }
 
 #[derive(Clone)]
@@ -115,6 +118,8 @@ impl Engine {
             stats: Mutex::new(Stats::default()),
             revision: AtomicU64::new(1),
             stop: AtomicBool::new(false),
+            stream_since: Mutex::new(None),
+            record_since: Mutex::new(None),
         });
         inner.open_audio();
         inner.open_missing_sources();
@@ -208,11 +213,36 @@ impl Engine {
     }
 
     pub fn set_audio_muted(&self, input: &str, muted: bool) -> Result<()> {
+        if !self.inner.config.read().audio.inputs.iter().any(|i| i.name == input) {
+            bail!("no existe la entrada de audio «{input}»");
+        }
         self.update_config(|c| {
             for i in c.audio.inputs.iter_mut().filter(|i| i.name == input) {
                 i.muted = muted;
             }
+        })?;
+        self.emit(Event::InputMute { input: input.into(), muted });
+        Ok(())
+    }
+
+    pub fn set_audio_volume_db(&self, input: &str, db: f32) -> Result<()> {
+        if !self.inner.config.read().audio.inputs.iter().any(|i| i.name == input) {
+            bail!("no existe la entrada de audio «{input}»");
+        }
+        self.update_config(|c| {
+            for i in c.audio.inputs.iter_mut().filter(|i| i.name == input) {
+                i.gain_db = db.clamp(-100.0, 26.0);
+            }
         })
+    }
+
+    /// Desde cuándo se emite (None si no se emite).
+    pub fn stream_since(&self) -> Option<Instant> {
+        *self.inner.stream_since.lock()
+    }
+
+    pub fn record_since(&self) -> Option<(Instant, String)> {
+        self.inner.record_since.lock().clone()
     }
 
     pub fn is_streaming(&self) -> bool {
@@ -256,6 +286,7 @@ impl Engine {
             b.push(h);
         }
         *outputs.broadcaster.write() = Some(b);
+        *self.inner.stream_since.lock() = Some(Instant::now());
         log::info!("emisión iniciada");
         self.emit(Event::StreamStarted);
         Ok(())
@@ -264,6 +295,7 @@ impl Engine {
     pub fn stop_stream(&self) {
         let b = self.inner.session.lock().as_ref().and_then(|s| s.outputs.broadcaster.write().take());
         if let Some(b) = b {
+            *self.inner.stream_since.lock() = None;
             b.stop();
             log::info!("emisión detenida");
             self.emit(Event::StreamStopped);
@@ -286,6 +318,7 @@ impl Engine {
         }
         *outputs.recorder.lock() = Some(rec);
         let p = path.display().to_string();
+        *self.inner.record_since.lock() = Some((Instant::now(), p.clone()));
         log::info!("grabando en {p}");
         self.emit(Event::RecordStarted(p.clone()));
         Ok(p)
@@ -293,6 +326,9 @@ impl Engine {
 
     pub fn stop_recording(&self) -> Option<String> {
         let rec = self.inner.session.lock().as_ref().and_then(|s| s.outputs.recorder.lock().take());
+        if rec.is_some() {
+            *self.inner.record_since.lock() = None;
+        }
         let path = rec.map(|r| r.finish());
         if let Some(Ok(p)) = &path {
             self.emit(Event::RecordStopped(p.clone()));

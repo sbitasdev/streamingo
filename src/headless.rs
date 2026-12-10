@@ -16,6 +16,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut record = false;
     let mut rtmp = Vec::new();
     let mut scene_after = None;
+    let mut ws = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().cloned().with_context(|| format!("falta el valor de {a}"));
@@ -27,6 +28,7 @@ pub fn run(args: &[String]) -> Result<()> {
             "--rtmp" => rtmp.push(val()?),
             // Cambia de escena a mitad de la prueba: --switch "Nombre"
             "--switch" => scene_after = Some(val()?),
+            "--ws" => ws = true,
             other => anyhow::bail!("opción desconocida: {other}"),
         }
     }
@@ -37,6 +39,9 @@ pub fn run(args: &[String]) -> Result<()> {
     // En pruebas no se toca la configuración guardada del usuario.
     unsafe { std::env::set_var("NOOBS_NO_SAVE", "1") };
     let engine = Engine::start(cfg)?;
+    if ws {
+        crate::obsws::start(engine.clone(), crate::obsws::obs_config())?;
+    }
     if !rtmp.is_empty() {
         let key = std::env::var("NOOBS_STREAM_KEY").unwrap_or_else(|_| "prueba".into());
         let dests = rtmp.iter().map(|u| Destination { name: u.clone(), url: u.clone(), key: key.clone() }).collect();

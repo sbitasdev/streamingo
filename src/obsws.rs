@@ -1,0 +1,463 @@
+//! Servidor compatible con obs-websocket v5: así el deck del móvil, `server.js` y
+//! `herramientas/obs.js` del kit controlan NoOBS sin cambiar una línea.
+//!
+//! Puerto y contraseña salen del mismo archivo que usa OBS
+//! (`%APPDATA%\obs-studio\plugin_config\obs-websocket\config.json`), que es de donde
+//! los leen esas herramientas. Si no existe, puerto 4455 sin contraseña.
+
+use crate::config::{AudioKind, SourceKind};
+use crate::engine::{Engine, Event};
+use crate::ws;
+use anyhow::{Context, Result};
+use base64::Engine as _;
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+// Intents de eventos (EventSubscription).
+const SUB_SCENES: u32 = 1 << 2;
+const SUB_INPUTS: u32 = 1 << 3;
+const SUB_OUTPUTS: u32 = 1 << 6;
+const SUB_SCENE_ITEMS: u32 = 1 << 7;
+const SUB_ALL: u32 = 0x7FF;
+
+// Códigos de RequestStatus.
+const OK: u32 = 100;
+const MISSING_FIELD: u32 = 300;
+const UNKNOWN_REQUEST: u32 = 204;
+const NOT_FOUND: u32 = 600;
+const INVALID_STATE: u32 = 501;
+const FAILED: u32 = 702;
+
+#[derive(Clone)]
+pub struct WsConfig {
+    pub port: u16,
+    pub password: Option<String>,
+}
+
+pub fn obs_config() -> WsConfig {
+    let path = std::env::var_os("APPDATA").map(|a| std::path::Path::new(&a).join("obs-studio/plugin_config/obs-websocket/config.json"));
+    let parsed: Option<Value> = path.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok());
+    let port = parsed.as_ref().and_then(|v| v["server_port"].as_u64()).unwrap_or(4455) as u16;
+    let auth = parsed.as_ref().and_then(|v| v["auth_required"].as_bool()).unwrap_or(false);
+    let password = parsed.as_ref().and_then(|v| v["server_password"].as_str()).filter(|p| auth && !p.is_empty()).map(str::to_owned);
+    WsConfig { port, password }
+}
+
+fn b64(data: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(data)
+}
+
+fn sha256_b64(a: &str, b: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(a.as_bytes());
+    h.update(b.as_bytes());
+    b64(&h.finalize())
+}
+
+/// Lo que el cliente debe mandar en Identify para esta sal y este reto.
+pub fn expected_auth(password: &str, salt: &str, challenge: &str) -> String {
+    sha256_b64(&sha256_b64(password, salt), challenge)
+}
+
+fn random_b64() -> String {
+    let mut b = [0u8; 32];
+    let _ = getrandom::fill(&mut b);
+    b64(&b)
+}
+
+pub fn start(engine: Engine, cfg: WsConfig) -> Result<()> {
+    let listener = TcpListener::bind(("127.0.0.1", cfg.port)).with_context(|| format!("el puerto {} está ocupado (¿OBS abierto?)", cfg.port))?;
+    log::info!("obs-websocket en ws://127.0.0.1:{}{}", cfg.port, if cfg.password.is_some() { " (con contraseña)" } else { "" });
+    std::thread::Builder::new().name("obs-websocket".into()).spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let (e, c) = (engine.clone(), cfg.clone());
+            let _ = std::thread::Builder::new().name("obs-websocket cliente".into()).spawn(move || {
+                if let Err(err) = serve(conn, e, c) {
+                    log::debug!("obs-websocket: {err:#}");
+                }
+            });
+        }
+    })?;
+    Ok(())
+}
+
+struct Client {
+    out: Mutex<TcpStream>,
+    identified: AtomicBool,
+    subs: AtomicU32,
+}
+
+impl Client {
+    fn send(&self, op: u8, d: Value) {
+        let text = json!({ "op": op, "d": d }).to_string();
+        let _ = ws::write_text(&mut *self.out.lock(), &text);
+    }
+}
+
+fn serve(mut stream: TcpStream, engine: Engine, cfg: WsConfig) -> Result<()> {
+    stream.set_nodelay(true)?;
+    ws::handshake(&mut stream)?;
+    let client = Arc::new(Client { out: Mutex::new(stream.try_clone()?), identified: AtomicBool::new(false), subs: AtomicU32::new(SUB_ALL) });
+    let (salt, challenge) = (random_b64(), random_b64());
+    let mut hello = json!({ "obsWebSocketVersion": "5.5.0", "rpcVersion": 1, "obsStudioVersion": concat!("NoOBS ", env!("CARGO_PKG_VERSION")) });
+    if cfg.password.is_some() {
+        hello["authentication"] = json!({ "challenge": challenge, "salt": salt });
+    }
+    client.send(0, hello);
+
+    // Eventos del motor → este cliente (si se identificó y está suscrito).
+    let events = engine.subscribe();
+    let (c2, e2) = (client.clone(), engine.clone());
+    let alive = Arc::new(AtomicBool::new(true));
+    let alive2 = alive.clone();
+    std::thread::spawn(move || {
+        while alive2.load(Ordering::Relaxed) {
+            let Ok(ev) = events.recv_timeout(std::time::Duration::from_millis(500)) else { continue };
+            if !c2.identified.load(Ordering::Relaxed) {
+                continue;
+            }
+            if let Some((intent, kind, data)) = event_json(&e2, &ev)
+                && c2.subs.load(Ordering::Relaxed) & intent != 0
+            {
+                c2.send(5, json!({ "eventType": kind, "eventIntent": intent, "eventData": data }));
+            }
+        }
+    });
+
+    let result = (|| -> Result<()> {
+        loop {
+            let text = match ws::read_message(&mut stream)? {
+                ws::Frame::Text(t) => t,
+                ws::Frame::Binary(_) => continue,
+                ws::Frame::Close => return Ok(()),
+            };
+            let msg: Value = serde_json::from_str(&text).context("JSON no válido")?;
+            let d = &msg["d"];
+            match msg["op"].as_u64() {
+                Some(1) => {
+                    if let Some(pw) = &cfg.password {
+                        let got = d["authentication"].as_str().unwrap_or("");
+                        if got != expected_auth(pw, &salt, &challenge) {
+                            let _ = ws::write_frame(&mut *client.out.lock(), 0x8, &[0x0F, 0xAA]); // 4010: autenticación fallida
+                            anyhow::bail!("contraseña incorrecta");
+                        }
+                    }
+                    if let Some(s) = d["eventSubscriptions"].as_u64() {
+                        client.subs.store(s as u32, Ordering::Relaxed);
+                    }
+                    client.identified.store(true, Ordering::Relaxed);
+                    client.send(2, json!({ "negotiatedRpcVersion": 1 }));
+                }
+                Some(3) if client.identified.load(Ordering::Relaxed) => {
+                    if let Some(s) = d["eventSubscriptions"].as_u64() {
+                        client.subs.store(s as u32, Ordering::Relaxed);
+                    }
+                    client.send(2, json!({ "negotiatedRpcVersion": 1 }));
+                }
+                Some(6) if client.identified.load(Ordering::Relaxed) => {
+                    let kind = d["requestType"].as_str().unwrap_or("");
+                    let (code, comment, data) = match request(&engine, kind, &d["requestData"]) {
+                        Ok(data) => (OK, None, data),
+                        Err((code, c)) => (code, Some(c), Value::Null),
+                    };
+                    let mut status = json!({ "result": code == OK, "code": code });
+                    if let Some(c) = comment {
+                        status["comment"] = json!(c);
+                    }
+                    let mut resp = json!({ "requestType": kind, "requestId": d["requestId"], "requestStatus": status });
+                    if !data.is_null() {
+                        resp["responseData"] = data;
+                    }
+                    client.send(7, resp);
+                }
+                Some(8) if client.identified.load(Ordering::Relaxed) => {
+                    let results: Vec<Value> = d["requests"]
+                        .as_array()
+                        .map(|reqs| {
+                            reqs.iter()
+                                .map(|r| {
+                                    let kind = r["requestType"].as_str().unwrap_or("");
+                                    let (code, data) = match request(&engine, kind, &r["requestData"]) {
+                                        Ok(v) => (OK, v),
+                                        Err((c, _)) => (c, Value::Null),
+                                    };
+                                    json!({ "requestType": kind, "requestId": r["requestId"], "requestStatus": { "result": code == OK, "code": code }, "responseData": data })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    client.send(9, json!({ "requestId": d["requestId"], "results": results }));
+                }
+                _ => {}
+            }
+        }
+    })();
+    alive.store(false, Ordering::Relaxed);
+    result
+}
+
+type ReqResult = std::result::Result<Value, (u32, String)>;
+
+fn field<'a>(data: &'a Value, name: &str) -> std::result::Result<&'a Value, (u32, String)> {
+    let v = &data[name];
+    if v.is_null() { Err((MISSING_FIELD, format!("falta {name}"))) } else { Ok(v) }
+}
+
+fn str_field<'a>(data: &'a Value, name: &str) -> std::result::Result<&'a str, (u32, String)> {
+    field(data, name)?.as_str().ok_or((MISSING_FIELD, format!("{name} debe ser texto")))
+}
+
+fn input_kind(kind: &SourceKind) -> &'static str {
+    match kind {
+        SourceKind::Monitor { .. } => "monitor_capture",
+        SourceKind::Window { .. } => "window_capture",
+        SourceKind::Camera { .. } => "dshow_input",
+        SourceKind::Image { .. } => "image_source",
+        SourceKind::Color { .. } => "color_source_v3",
+        SourceKind::Web { .. } => "browser_source",
+    }
+}
+
+fn audio_kind(kind: &AudioKind) -> &'static str {
+    match kind {
+        AudioKind::Mic => "wasapi_input_capture",
+        AudioKind::Desktop => "wasapi_output_capture",
+        AudioKind::App { .. } => "wasapi_process_output_capture",
+    }
+}
+
+fn duration_ms(since: Option<std::time::Instant>) -> u64 {
+    since.map(|s| s.elapsed().as_millis() as u64).unwrap_or(0)
+}
+
+fn timecode(ms: u64) -> String {
+    format!("{:02}:{:02}:{:02}.{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+}
+
+fn request(engine: &Engine, kind: &str, data: &Value) -> ReqResult {
+    let cfg = engine.config();
+    let fail = |e: anyhow::Error| (FAILED, format!("{e:#}"));
+    match kind {
+        "GetVersion" => Ok(json!({
+            "obsVersion": "30.0.0", "obsWebSocketVersion": "5.5.0", "rpcVersion": 1,
+            "platform": "windows", "platformDescription": concat!("NoOBS ", env!("CARGO_PKG_VERSION")),
+            "availableRequests": [], "supportedImageFormats": ["png"]
+        })),
+        "GetStats" => {
+            let s = engine.stats();
+            Ok(json!({ "activeFps": s.fps, "averageFrameRenderTime": s.render_ms, "renderSkippedFrames": 0, "outputSkippedFrames": s.encoder_dropped }))
+        }
+        "GetSceneList" => {
+            // OBS lista las escenas de abajo arriba: el índice 0 es la última.
+            let n = cfg.scenes.len();
+            let scenes: Vec<Value> = cfg.scenes.iter().enumerate().rev().map(|(i, s)| json!({ "sceneIndex": n - 1 - i, "sceneName": s.name, "sceneUuid": s.name })).collect();
+            Ok(json!({ "currentProgramSceneName": cfg.current_scene, "currentProgramSceneUuid": cfg.current_scene, "currentPreviewSceneName": null, "scenes": scenes }))
+        }
+        "GetCurrentProgramScene" => Ok(json!({ "currentProgramSceneName": cfg.current_scene, "sceneName": cfg.current_scene, "sceneUuid": cfg.current_scene })),
+        "SetCurrentProgramScene" => {
+            let name = str_field(data, "sceneName").or_else(|_| str_field(data, "sceneUuid"))?;
+            engine.set_scene(name).map_err(|e| (NOT_FOUND, format!("{e:#}")))?;
+            Ok(Value::Null)
+        }
+        "GetGroupList" => Ok(json!({ "groups": [] })),
+        "GetGroupSceneItemList" => Err((NOT_FOUND, "NoOBS no usa grupos".into())),
+        "GetSceneItemList" => {
+            let name = str_field(data, "sceneName").or_else(|_| str_field(data, "sceneUuid"))?;
+            let scene = cfg.scene(name).ok_or((NOT_FOUND, format!("no existe la escena «{name}»")))?;
+            let items: Vec<Value> = scene
+                .items
+                .iter()
+                .enumerate()
+                .map(|(i, it)| {
+                    let kind = cfg.sources.iter().find(|s| s.name == it.source).map(|s| input_kind(&s.kind)).unwrap_or("");
+                    json!({
+                        "sceneItemId": i + 1, "sceneItemIndex": i, "sourceName": it.source, "sourceUuid": it.source,
+                        "sceneItemEnabled": it.visible, "sceneItemLocked": false, "isGroup": false,
+                        "sourceType": "OBS_SOURCE_TYPE_INPUT", "inputKind": kind,
+                        "sceneItemTransform": { "positionX": it.x, "positionY": it.y, "width": it.w, "height": it.h,
+                            "cropLeft": it.crop[0], "cropTop": it.crop[1], "cropRight": it.crop[2], "cropBottom": it.crop[3] }
+                    })
+                })
+                .collect();
+            Ok(json!({ "sceneItems": items }))
+        }
+        "GetSceneItemId" => {
+            let name = str_field(data, "sceneName")?;
+            let source = str_field(data, "sourceName")?;
+            let scene = cfg.scene(name).ok_or((NOT_FOUND, format!("no existe la escena «{name}»")))?;
+            let i = scene.items.iter().position(|it| it.source == source).ok_or((NOT_FOUND, format!("«{source}» no está en «{name}»")))?;
+            Ok(json!({ "sceneItemId": i + 1 }))
+        }
+        "GetSceneItemEnabled" | "SetSceneItemEnabled" => {
+            let name = str_field(data, "sceneName").or_else(|_| str_field(data, "sceneUuid"))?;
+            let id = field(data, "sceneItemId")?.as_u64().ok_or((MISSING_FIELD, "sceneItemId".into()))? as usize;
+            let scene = cfg.scene(name).ok_or((NOT_FOUND, format!("no existe la escena «{name}»")))?;
+            let item = id.checked_sub(1).and_then(|i| scene.items.get(i)).ok_or((NOT_FOUND, format!("no hay elemento {id}")))?;
+            if kind == "GetSceneItemEnabled" {
+                return Ok(json!({ "sceneItemEnabled": item.visible }));
+            }
+            let on = field(data, "sceneItemEnabled")?.as_bool().ok_or((MISSING_FIELD, "sceneItemEnabled".into()))?;
+            engine.set_item_visible(name, &item.source.clone(), on).map_err(fail)?;
+            Ok(Value::Null)
+        }
+        "GetInputList" => {
+            let filter = data["inputKind"].as_str();
+            let mut inputs: Vec<Value> = cfg.sources.iter().map(|s| json!({ "inputName": s.name, "inputUuid": s.name, "inputKind": input_kind(&s.kind), "unversionedInputKind": input_kind(&s.kind) })).collect();
+            inputs.extend(cfg.audio.inputs.iter().map(|a| json!({ "inputName": a.name, "inputUuid": a.name, "inputKind": audio_kind(&a.kind), "unversionedInputKind": audio_kind(&a.kind) })));
+            if let Some(f) = filter {
+                inputs.retain(|i| i["inputKind"] == f);
+            }
+            Ok(json!({ "inputs": inputs }))
+        }
+        "GetInputSettings" => {
+            let name = str_field(data, "inputName").or_else(|_| str_field(data, "inputUuid"))?;
+            if let Some(s) = cfg.sources.iter().find(|s| s.name == name) {
+                let mut settings = serde_json::to_value(&s.kind).unwrap_or(Value::Null);
+                if let Some(o) = settings.as_object_mut() {
+                    o.remove("kind");
+                }
+                return Ok(json!({ "inputKind": input_kind(&s.kind), "inputSettings": settings }));
+            }
+            if let Some(a) = cfg.audio.inputs.iter().find(|a| a.name == name) {
+                return Ok(json!({ "inputKind": audio_kind(&a.kind), "inputSettings": serde_json::to_value(&a.kind).unwrap_or(Value::Null) }));
+            }
+            Err((NOT_FOUND, format!("no existe «{name}»")))
+        }
+        "GetInputMute" | "SetInputMute" | "ToggleInputMute" | "GetInputVolume" | "SetInputVolume" => {
+            let name = str_field(data, "inputName").or_else(|_| str_field(data, "inputUuid"))?;
+            let input = cfg.audio.inputs.iter().find(|a| a.name == name).ok_or((NOT_FOUND, format!("«{name}» no tiene audio")))?;
+            match kind {
+                "GetInputMute" => Ok(json!({ "inputMuted": input.muted })),
+                "SetInputMute" => {
+                    let m = field(data, "inputMuted")?.as_bool().ok_or((MISSING_FIELD, "inputMuted".into()))?;
+                    engine.set_audio_muted(name, m).map_err(fail)?;
+                    Ok(Value::Null)
+                }
+                "ToggleInputMute" => {
+                    engine.set_audio_muted(name, !input.muted).map_err(fail)?;
+                    Ok(json!({ "inputMuted": !input.muted }))
+                }
+                "GetInputVolume" => Ok(json!({ "inputVolumeDb": input.gain_db, "inputVolumeMul": 10f32.powf(input.gain_db / 20.0) })),
+                _ => {
+                    let db = data["inputVolumeDb"].as_f64().map(|d| d as f32).or_else(|| data["inputVolumeMul"].as_f64().map(|m| 20.0 * (m.max(1e-5) as f32).log10()));
+                    let db = db.ok_or((MISSING_FIELD, "falta inputVolumeDb o inputVolumeMul".into()))?;
+                    engine.set_audio_volume_db(name, db).map_err(fail)?;
+                    Ok(Value::Null)
+                }
+            }
+        }
+        "GetStreamStatus" => {
+            let ms = duration_ms(engine.stream_since());
+            let st = engine.stream_statuses();
+            let bytes: u64 = st.iter().map(|s| s.bytes_sent.load(Ordering::Relaxed)).sum();
+            let skipped: u64 = st.iter().map(|s| s.dropped_frames.load(Ordering::Relaxed)).sum();
+            let reconnecting = st.iter().any(|s| matches!(*s.state.lock(), crate::output::DestState::Reconnecting { .. }));
+            Ok(json!({
+                "outputActive": engine.is_streaming(), "outputReconnecting": reconnecting, "outputTimecode": timecode(ms),
+                "outputDuration": ms, "outputCongestion": 0.0, "outputBytes": bytes, "outputSkippedFrames": skipped,
+                "outputTotalFrames": ms * cfg.video.fps as u64 / 1000
+            }))
+        }
+        "StartStream" => {
+            if engine.is_streaming() {
+                return Err((INVALID_STATE, "ya se está emitiendo".into()));
+            }
+            engine.start_stream().map_err(fail)?;
+            Ok(Value::Null)
+        }
+        "StopStream" => {
+            if !engine.is_streaming() {
+                return Err((INVALID_STATE, "no se está emitiendo".into()));
+            }
+            engine.stop_stream();
+            Ok(Value::Null)
+        }
+        "ToggleStream" => {
+            let active = engine.is_streaming();
+            if active { engine.stop_stream() } else { engine.start_stream().map_err(fail)? }
+            Ok(json!({ "outputActive": !active }))
+        }
+        "GetRecordStatus" => {
+            let rec = engine.record_since();
+            let ms = duration_ms(rec.as_ref().map(|r| r.0));
+            let bytes = rec.as_ref().and_then(|r| std::fs::metadata(&r.1).ok()).map(|m| m.len()).unwrap_or(0);
+            Ok(json!({ "outputActive": rec.is_some(), "outputPaused": false, "outputTimecode": timecode(ms), "outputDuration": ms, "outputBytes": bytes }))
+        }
+        "StartRecord" => {
+            engine.start_recording().map_err(|e| (INVALID_STATE, format!("{e:#}")))?;
+            Ok(Value::Null)
+        }
+        "StopRecord" => {
+            let p = engine.stop_recording().ok_or((INVALID_STATE, "no se está grabando".into()))?;
+            Ok(json!({ "outputPath": p }))
+        }
+        "ToggleRecord" => {
+            if engine.is_recording() {
+                engine.stop_recording();
+                Ok(json!({ "outputActive": false }))
+            } else {
+                engine.start_recording().map_err(fail)?;
+                Ok(json!({ "outputActive": true }))
+            }
+        }
+        "GetSourceScreenshot" | "SaveSourceScreenshot" => {
+            let name = str_field(data, "sourceName").or_else(|_| str_field(data, "sourceUuid"))?;
+            if name != cfg.current_scene {
+                return Err((FAILED, "NoOBS solo captura la escena que está en programa".into()));
+            }
+            if kind == "SaveSourceScreenshot" {
+                let path = str_field(data, "imageFilePath")?;
+                engine.snapshot(path).map_err(fail)?;
+                return Ok(Value::Null);
+            }
+            let tmp = std::env::temp_dir().join(format!("noobs-captura-{}.png", std::process::id()));
+            let tmp_s = tmp.display().to_string();
+            engine.snapshot(&tmp_s).map_err(fail)?;
+            let bytes = std::fs::read(&tmp).map_err(|e| (FAILED, e.to_string()))?;
+            let _ = std::fs::remove_file(&tmp);
+            Ok(json!({ "imageData": format!("data:image/png;base64,{}", b64(&bytes)) }))
+        }
+        "CallVendorRequest" => {
+            // Aitum Multistream ya no hace falta: NoOBS emite a todos los destinos él mismo.
+            if data["vendorName"] == "aitum-multistream" {
+                return Ok(json!({ "vendorName": "aitum-multistream", "requestType": data["requestType"], "responseData": { "outputs": [], "success": true } }));
+            }
+            Err((NOT_FOUND, "no hay ese vendor".into()))
+        }
+        _ => Err((UNKNOWN_REQUEST, format!("NoOBS no implementa {kind}"))),
+    }
+}
+
+fn event_json(engine: &Engine, ev: &Event) -> Option<(u32, &'static str, Value)> {
+    Some(match ev {
+        Event::SceneChanged(s) => (SUB_SCENES, "CurrentProgramSceneChanged", json!({ "sceneName": s, "sceneUuid": s })),
+        Event::StreamStarted => (SUB_OUTPUTS, "StreamStateChanged", json!({ "outputActive": true, "outputState": "OBS_WEBSOCKET_OUTPUT_STARTED" })),
+        Event::StreamStopped => (SUB_OUTPUTS, "StreamStateChanged", json!({ "outputActive": false, "outputState": "OBS_WEBSOCKET_OUTPUT_STOPPED" })),
+        Event::RecordStarted(p) => (SUB_OUTPUTS, "RecordStateChanged", json!({ "outputActive": true, "outputState": "OBS_WEBSOCKET_OUTPUT_STARTED", "outputPath": p })),
+        Event::RecordStopped(p) => (SUB_OUTPUTS, "RecordStateChanged", json!({ "outputActive": false, "outputState": "OBS_WEBSOCKET_OUTPUT_STOPPED", "outputPath": p })),
+        Event::InputMute { input, muted } => (SUB_INPUTS, "InputMuteStateChanged", json!({ "inputName": input, "inputUuid": input, "inputMuted": muted })),
+        Event::SourceVisibility { scene, source, visible } => {
+            let cfg = engine.config();
+            let id = cfg.scene(scene)?.items.iter().position(|i| &i.source == source)? + 1;
+            (SUB_SCENE_ITEMS, "SceneItemEnableStateChanged", json!({ "sceneName": scene, "sceneUuid": scene, "sceneItemId": id, "sceneItemEnabled": visible }))
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Comprobado contra la fórmula de la documentación de obs-websocket 5.
+    #[test]
+    fn autenticacion() {
+        let secret = sha256_b64("supersecretpassword", "lM1GncleQOaCu9lT1yeUZhFYnqhsLLP1G5lAGo3ixaI=");
+        let auth = sha256_b64(&secret, "+IxH4CnCiqpX1rM9scsNynZzbOe4KhDeYcTNS3PDaeY=");
+        assert_eq!(auth, expected_auth("supersecretpassword", "lM1GncleQOaCu9lT1yeUZhFYnqhsLLP1G5lAGo3ixaI=", "+IxH4CnCiqpX1rM9scsNynZzbOe4KhDeYcTNS3PDaeY="));
+        assert_eq!(timecode(3_723_004), "01:02:03.004");
+    }
+}

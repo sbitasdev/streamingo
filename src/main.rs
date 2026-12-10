@@ -13,6 +13,7 @@ mod flv;
 mod gpu;
 mod headless;
 mod logging;
+mod obsws;
 mod output;
 mod recorder;
 mod rtmp;
@@ -21,6 +22,7 @@ mod selftest;
 mod sink;
 mod sources;
 mod web;
+mod ws;
 
 fn main() {
     logging::init();

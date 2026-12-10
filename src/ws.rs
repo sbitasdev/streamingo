@@ -1,0 +1,164 @@
+//! Servidor WebSocket mínimo (RFC 6455): handshake HTTP, tramas de texto, ping/pong y cierre.
+
+use anyhow::{Result, bail};
+use base64::Engine as _;
+use sha1::{Digest, Sha1};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+
+const GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+pub fn accept_key(key: &str) -> String {
+    let mut h = Sha1::new();
+    h.update(key.trim().as_bytes());
+    h.update(GUID.as_bytes());
+    base64::engine::general_purpose::STANDARD.encode(h.finalize())
+}
+
+/// Lee la petición HTTP de upgrade y responde. Devuelve el subprotocolo pedido.
+pub fn handshake(stream: &mut TcpStream) -> Result<Option<String>> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut key = None;
+    let mut protocol = None;
+    let mut first = true;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 {
+            bail!("conexión cerrada durante el handshake");
+        }
+        let line = line.trim_end();
+        if first {
+            if !line.starts_with("GET ") {
+                bail!("no es una petición WebSocket");
+            }
+            first = false;
+            continue;
+        }
+        if line.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            match name.trim().to_ascii_lowercase().as_str() {
+                "sec-websocket-key" => key = Some(value.trim().to_owned()),
+                "sec-websocket-protocol" => protocol = value.split(',').map(str::trim).find(|p| p.starts_with("obswebsocket")).map(str::to_owned),
+                _ => {}
+            }
+        }
+    }
+    if !reader.buffer().is_empty() {
+        bail!("datos inesperados tras el handshake");
+    }
+    let Some(key) = key else {
+        stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")?;
+        bail!("falta Sec-WebSocket-Key");
+    };
+    let mut resp = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n",
+        accept_key(&key)
+    );
+    if let Some(p) = &protocol {
+        resp.push_str(&format!("Sec-WebSocket-Protocol: {p}\r\n"));
+    }
+    resp.push_str("\r\n");
+    stream.write_all(resp.as_bytes())?;
+    Ok(protocol)
+}
+
+pub enum Frame {
+    Text(String),
+    Binary(Vec<u8>),
+    Close,
+}
+
+/// Lee el siguiente mensaje completo (une fragmentos y contesta pings).
+pub fn read_message(stream: &mut TcpStream) -> Result<Frame> {
+    let mut message = Vec::new();
+    let mut kind = 0u8;
+    loop {
+        let mut h = [0u8; 2];
+        stream.read_exact(&mut h)?;
+        let fin = h[0] & 0x80 != 0;
+        let opcode = h[0] & 0x0F;
+        let masked = h[1] & 0x80 != 0;
+        let mut len = (h[1] & 0x7F) as u64;
+        if len == 126 {
+            let mut b = [0u8; 2];
+            stream.read_exact(&mut b)?;
+            len = u16::from_be_bytes(b) as u64;
+        } else if len == 127 {
+            let mut b = [0u8; 8];
+            stream.read_exact(&mut b)?;
+            len = u64::from_be_bytes(b);
+        }
+        if len > 16 * 1024 * 1024 {
+            bail!("mensaje WebSocket demasiado grande");
+        }
+        let mut mask = [0u8; 4];
+        if masked {
+            stream.read_exact(&mut mask)?;
+        }
+        let mut payload = vec![0u8; len as usize];
+        stream.read_exact(&mut payload)?;
+        if masked {
+            for (i, b) in payload.iter_mut().enumerate() {
+                *b ^= mask[i % 4];
+            }
+        }
+        match opcode {
+            0x8 => return Ok(Frame::Close),
+            0x9 => write_frame(stream, 0xA, &payload)?, // ping → pong
+            0xA => {}
+            0x0 | 0x1 | 0x2 => {
+                if opcode != 0 {
+                    kind = opcode;
+                }
+                message.extend_from_slice(&payload);
+                if fin {
+                    return Ok(if kind == 0x1 { Frame::Text(String::from_utf8_lossy(&message).into_owned()) } else { Frame::Binary(message) });
+                }
+            }
+            _ => bail!("opcode WebSocket desconocido {opcode}"),
+        }
+    }
+}
+
+pub fn write_frame(stream: &mut impl Write, opcode: u8, payload: &[u8]) -> std::io::Result<()> {
+    let mut out = Vec::with_capacity(payload.len() + 10);
+    out.push(0x80 | opcode);
+    match payload.len() {
+        n if n < 126 => out.push(n as u8),
+        n if n <= u16::MAX as usize => {
+            out.push(126);
+            out.extend_from_slice(&(n as u16).to_be_bytes());
+        }
+        n => {
+            out.push(127);
+            out.extend_from_slice(&(n as u64).to_be_bytes());
+        }
+    }
+    out.extend_from_slice(payload);
+    stream.write_all(&out)
+}
+
+pub fn write_text(stream: &mut impl Write, text: &str) -> std::io::Result<()> {
+    write_frame(stream, 0x1, text.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clave_del_rfc() {
+        // Ejemplo de la RFC 6455, sección 1.3.
+        assert_eq!(accept_key("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+    }
+
+    #[test]
+    fn tramas_largas() {
+        let mut out = Vec::new();
+        write_text(&mut out, &"x".repeat(70_000)).unwrap();
+        assert_eq!(out[1], 127);
+        assert_eq!(u64::from_be_bytes(out[2..10].try_into().unwrap()), 70_000);
+    }
+}
