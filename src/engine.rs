@@ -92,6 +92,8 @@ struct Inner {
     record_since: Mutex<Option<(Instant, String)>>,
     /// Último error de cada fuente que no abre: solo se registra cuando cambia.
     source_errors: Mutex<HashMap<String, String>>,
+    /// Con qué ajustes se abrió cada fuente: si cambian (otra URL, otra ventana), se reabre.
+    opened_kinds: Mutex<HashMap<String, SourceKind>>,
 }
 
 #[derive(Clone)]
@@ -123,6 +125,7 @@ impl Engine {
             stream_since: Mutex::new(None),
             record_since: Mutex::new(None),
             source_errors: Mutex::new(HashMap::new()),
+            opened_kinds: Mutex::new(HashMap::new()),
         });
         inner.open_audio();
         inner.open_missing_sources();
@@ -191,6 +194,17 @@ impl Engine {
             return Ok(());
         }
         self.inner.config.read().save()
+    }
+
+    /// Tamaño del último frame de una fuente (None si aún no hay imagen).
+    pub fn source_size(&self, name: &str) -> Option<(u32, u32)> {
+        let src = self.inner.sources.read().get(name).cloned()?;
+        src.frame().map(|(t, _)| crate::gpu::texture_size(&t))
+    }
+
+    /// Por qué no se ve una fuente, si falla al abrir.
+    pub fn source_error(&self, name: &str) -> Option<String> {
+        self.inner.source_errors.lock().get(name).cloned()
     }
 
     pub fn current_scene(&self) -> String {
@@ -427,6 +441,10 @@ impl Inner {
         let on_screen: Vec<&str> = cfg.scene(&cfg.current_scene).map(|s| s.items.iter().filter(|i| i.visible).map(|i| i.source.as_str()).collect()).unwrap_or_default();
         let lazy = |s: &crate::config::SourceConfig| matches!(s.kind, SourceKind::Web { shutdown: true, .. }) && !on_screen.contains(&s.name.as_str());
         self.sources.write().retain(|name, _| !cfg.sources.iter().any(|s| &s.name == name && lazy(s)));
+        {
+            let kinds = self.opened_kinds.lock();
+            self.sources.write().retain(|name, _| cfg.sources.iter().any(|s| &s.name == name && kinds.get(name) == Some(&s.kind)));
+        }
         for s in &cfg.sources {
             if self.sources.read().contains_key(&s.name) || lazy(s) {
                 continue;
@@ -451,6 +469,7 @@ impl Inner {
                 Ok(src) => {
                     log::info!("fuente «{}» abierta", s.name);
                     self.source_errors.lock().remove(&s.name);
+                    self.opened_kinds.lock().insert(s.name.clone(), s.kind.clone());
                     self.sources.write().insert(s.name.clone(), src);
                 }
                 Err(e) => {

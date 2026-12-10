@@ -1,0 +1,230 @@
+//! Operaciones del editor de escenas sobre la configuración: añadir, quitar, ordenar y
+//! renombrar fuentes y escenas. Son funciones puras (sin ventanas) para poder probarlas;
+//! la interfaz las aplica con `Engine::update_config`.
+//!
+//! Los índices de elementos son los de `Scene::items`: el último se dibuja encima.
+
+use crate::config::{Config, Scene, SceneItem, SourceConfig};
+use anyhow::{Result, anyhow, bail};
+
+/// `base`, o `base 2`, `base 3`… el primero que no esté en `taken`.
+pub fn unique_name<'a>(taken: impl Iterator<Item = &'a str> + Clone, base: &str) -> String {
+    let base = base.trim();
+    let base = if base.is_empty() { "Fuente" } else { base };
+    let free = |n: &str| !taken.clone().any(|t| t == n);
+    if free(base) {
+        return base.to_owned();
+    }
+    (2..).map(|i| format!("{base} {i}")).find(|n| free(n)).unwrap()
+}
+
+fn scene_mut<'a>(cfg: &'a mut Config, scene: &str) -> Result<&'a mut Scene> {
+    cfg.scene_mut(scene).ok_or_else(|| anyhow!("no existe la escena «{scene}»"))
+}
+
+/// Rectángulo que cabe en el lienzo conservando la proporción, centrado.
+pub fn fit(canvas: (u32, u32), size: (u32, u32)) -> (f32, f32, f32, f32) {
+    let (cw, ch) = (canvas.0 as f32, canvas.1 as f32);
+    let (w, h) = (size.0.max(1) as f32, size.1.max(1) as f32);
+    let s = (cw / w).min(ch / h);
+    let (w, h) = ((w * s).round(), (h * s).round());
+    (((cw - w) / 2.0).round(), ((ch - h) / 2.0).round(), w, h)
+}
+
+fn new_item(source: &str, rect: (f32, f32, f32, f32)) -> SceneItem {
+    SceneItem { source: source.to_owned(), x: rect.0, y: rect.1, w: rect.2, h: rect.3, crop: [0; 4], opacity: 1.0, visible: true }
+}
+
+/// Crea una fuente nueva (con nombre único) y la pone encima de todo en la escena.
+/// Devuelve el nombre que se le dio.
+pub fn add_source(cfg: &mut Config, scene: &str, mut source: SourceConfig, rect: (f32, f32, f32, f32)) -> Result<String> {
+    scene_mut(cfg, scene)?;
+    source.name = unique_name(cfg.sources.iter().map(|s| s.name.as_str()), &source.name);
+    let name = source.name.clone();
+    cfg.sources.push(source);
+    scene_mut(cfg, scene)?.items.push(new_item(&name, rect));
+    Ok(name)
+}
+
+/// Pone en la escena una fuente que ya existe (por ejemplo, la cámara de otra escena).
+pub fn add_existing(cfg: &mut Config, scene: &str, source: &str, rect: (f32, f32, f32, f32)) -> Result<()> {
+    if !cfg.sources.iter().any(|s| s.name == source) {
+        bail!("no existe la fuente «{source}»");
+    }
+    scene_mut(cfg, scene)?.items.push(new_item(source, rect));
+    Ok(())
+}
+
+/// Quita el elemento de la escena. La fuente sigue existiendo para otras escenas;
+/// si ya no la usa ninguna, se borra también (como hace OBS).
+pub fn remove_item(cfg: &mut Config, scene: &str, index: usize) -> Result<()> {
+    let s = scene_mut(cfg, scene)?;
+    if index >= s.items.len() {
+        bail!("elemento fuera de rango");
+    }
+    let removed = s.items.remove(index);
+    if !cfg.scenes.iter().any(|sc| sc.items.iter().any(|i| i.source == removed.source)) {
+        cfg.sources.retain(|src| src.name != removed.source);
+    }
+    Ok(())
+}
+
+/// Mueve el elemento `delta` posiciones hacia arriba (positivo = más encima). Devuelve su nuevo índice.
+pub fn move_item(cfg: &mut Config, scene: &str, index: usize, delta: isize) -> Result<usize> {
+    let s = scene_mut(cfg, scene)?;
+    if index >= s.items.len() {
+        bail!("elemento fuera de rango");
+    }
+    let to = (index as isize + delta).clamp(0, s.items.len() as isize - 1) as usize;
+    let it = s.items.remove(index);
+    s.items.insert(to, it);
+    Ok(to)
+}
+
+/// Cambia el nombre de una fuente en todas las escenas que la usan.
+pub fn rename_source(cfg: &mut Config, old: &str, new: &str) -> Result<()> {
+    let new = new.trim();
+    if new.is_empty() {
+        bail!("el nombre no puede estar vacío");
+    }
+    if new == old {
+        return Ok(());
+    }
+    if cfg.sources.iter().any(|s| s.name == new) {
+        bail!("ya hay una fuente llamada «{new}»");
+    }
+    let src = cfg.sources.iter_mut().find(|s| s.name == old).ok_or_else(|| anyhow!("no existe la fuente «{old}»"))?;
+    src.name = new.to_owned();
+    for it in cfg.scenes.iter_mut().flat_map(|s| s.items.iter_mut()).filter(|i| i.source == old) {
+        it.source = new.to_owned();
+    }
+    Ok(())
+}
+
+/// Escena nueva y vacía (o copia de `copy_of`). Devuelve su nombre.
+pub fn add_scene(cfg: &mut Config, name: &str, copy_of: Option<&str>) -> Result<String> {
+    let items = match copy_of {
+        Some(src) => cfg.scene(src).ok_or_else(|| anyhow!("no existe la escena «{src}»"))?.items.clone(),
+        None => Vec::new(),
+    };
+    let name = unique_name(cfg.scenes.iter().map(|s| s.name.as_str()), name);
+    cfg.scenes.push(Scene { name: name.clone(), items });
+    Ok(name)
+}
+
+pub fn rename_scene(cfg: &mut Config, old: &str, new: &str) -> Result<()> {
+    let new = new.trim();
+    if new.is_empty() {
+        bail!("el nombre no puede estar vacío");
+    }
+    if new == old {
+        return Ok(());
+    }
+    if cfg.scene(new).is_some() {
+        bail!("ya hay una escena llamada «{new}»");
+    }
+    scene_mut(cfg, old)?.name = new.to_owned();
+    if cfg.current_scene == old {
+        cfg.current_scene = new.to_owned();
+    }
+    Ok(())
+}
+
+/// Borra la escena (no puede quedarse sin ninguna). Las fuentes que solo usaba ella se borran.
+pub fn delete_scene(cfg: &mut Config, name: &str) -> Result<()> {
+    if cfg.scenes.len() <= 1 {
+        bail!("tiene que quedar al menos una escena");
+    }
+    let pos = cfg.scenes.iter().position(|s| s.name == name).ok_or_else(|| anyhow!("no existe la escena «{name}»"))?;
+    let removed = cfg.scenes.remove(pos);
+    let used = |n: &str| cfg.scenes.iter().any(|s| s.items.iter().any(|i| i.source == n));
+    let orphans: Vec<String> = removed.items.iter().map(|i| i.source.clone()).filter(|n| !used(n)).collect();
+    cfg.sources.retain(|s| !orphans.contains(&s.name));
+    if cfg.current_scene == name {
+        cfg.current_scene = cfg.scenes[pos.min(cfg.scenes.len() - 1)].name.clone();
+    }
+    Ok(())
+}
+
+pub fn move_scene(cfg: &mut Config, name: &str, delta: isize) -> Result<()> {
+    let pos = cfg.scenes.iter().position(|s| s.name == name).ok_or_else(|| anyhow!("no existe la escena «{name}»"))?;
+    let to = (pos as isize + delta).clamp(0, cfg.scenes.len() as isize - 1) as usize;
+    let s = cfg.scenes.remove(pos);
+    cfg.scenes.insert(to, s);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::SourceKind;
+
+    fn cfg() -> Config {
+        Config::default()
+    }
+
+    fn color(name: &str) -> SourceConfig {
+        SourceConfig { name: name.into(), kind: SourceKind::Color { bgra: [0, 0, 0, 255] } }
+    }
+
+    #[test]
+    fn nombres_unicos() {
+        let taken = ["Cámara", "Cámara 2"];
+        assert_eq!(unique_name(taken.iter().copied(), "Cámara"), "Cámara 3");
+        assert_eq!(unique_name(taken.iter().copied(), "Web"), "Web");
+        assert_eq!(unique_name(taken.iter().copied(), "  "), "Fuente");
+    }
+
+    #[test]
+    fn ajustar_al_lienzo() {
+        assert_eq!(fit((1920, 1080), (1280, 720)), (0.0, 0.0, 1920.0, 1080.0));
+        assert_eq!(fit((1920, 1080), (1080, 1080)), (420.0, 0.0, 1080.0, 1080.0));
+    }
+
+    #[test]
+    fn anadir_quitar_y_huerfanas() {
+        let mut c = cfg();
+        let n = add_source(&mut c, "Escena", color("Pantalla"), (0.0, 0.0, 10.0, 10.0)).unwrap();
+        assert_eq!(n, "Pantalla 2");
+        assert_eq!(c.scenes[0].items.last().unwrap().source, "Pantalla 2");
+        c.validate().unwrap();
+        // La segunda escena reutiliza la fuente: quitarla de una no la borra.
+        add_scene(&mut c, "Otra", Some("Escena")).unwrap();
+        remove_item(&mut c, "Escena", 1).unwrap();
+        assert!(c.sources.iter().any(|s| s.name == "Pantalla 2"));
+        remove_item(&mut c, "Otra", 1).unwrap();
+        assert!(!c.sources.iter().any(|s| s.name == "Pantalla 2"));
+        c.validate().unwrap();
+    }
+
+    #[test]
+    fn ordenar_y_renombrar() {
+        let mut c = cfg();
+        add_source(&mut c, "Escena", color("A"), (0.0, 0.0, 1.0, 1.0)).unwrap();
+        add_source(&mut c, "Escena", color("B"), (0.0, 0.0, 1.0, 1.0)).unwrap();
+        assert_eq!(move_item(&mut c, "Escena", 2, -5).unwrap(), 0);
+        let order: Vec<_> = c.scenes[0].items.iter().map(|i| i.source.as_str()).collect();
+        assert_eq!(order, ["B", "Pantalla", "A"]);
+        rename_source(&mut c, "B", "Fondo").unwrap();
+        assert_eq!(c.scenes[0].items[0].source, "Fondo");
+        assert!(rename_source(&mut c, "Fondo", "A").is_err());
+        c.validate().unwrap();
+    }
+
+    #[test]
+    fn escenas() {
+        let mut c = cfg();
+        let n = add_scene(&mut c, "Escena", None).unwrap();
+        assert_eq!(n, "Escena 2");
+        rename_scene(&mut c, "Escena", "Juego").unwrap();
+        assert_eq!(c.current_scene, "Juego");
+        move_scene(&mut c, "Escena 2", -1).unwrap();
+        assert_eq!(c.scenes[0].name, "Escena 2");
+        delete_scene(&mut c, "Juego").unwrap();
+        assert_eq!(c.current_scene, "Escena 2");
+        // «Pantalla» solo estaba en la escena borrada.
+        assert!(c.sources.is_empty());
+        assert!(delete_scene(&mut c, "Escena 2").is_err());
+        c.validate().unwrap();
+    }
+}

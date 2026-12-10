@@ -2,7 +2,8 @@
 //! emitir, grabar y claves. Sin WebView ni frameworks: arranca al instante y apenas pesa.
 
 use crate::compositor::{Compositor, Crop, DrawItem, Rect, texture_from_pixels};
-use crate::config::Config;
+use crate::config::{Config, SourceConfig, SourceKind};
+use crate::editor;
 use crate::engine::{Engine, Event};
 use crate::output::DestState;
 use crate::secrets::Secrets;
@@ -18,7 +19,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_SHIFT};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, w};
@@ -269,9 +270,9 @@ impl App {
 
     fn create_controls(&mut self) {
         let h = self.hwnd;
-        child(h, w!("STATIC"), "Escenas", WINDOW_STYLE(0), 90);
+        child(h, w!("STATIC"), "Escenas (clic derecho para editar)", WINDOW_STYLE(0), 90);
         child(h, w!("LISTBOX"), "", WS_BORDER | WS_VSCROLL | WINDOW_STYLE(LBS_NOTIFY as u32), ID_SCENES);
-        child(h, w!("STATIC"), "Fuentes (arrastra en la vista previa)", WINDOW_STYLE(0), 91);
+        child(h, w!("STATIC"), "Fuentes (arrastra; clic derecho para editar)", WINDOW_STYLE(0), 91);
         let lv = child(h, WC_LISTVIEWW, "", WS_BORDER | WINDOW_STYLE((LVS_REPORT | LVS_NOCOLUMNHEADER | LVS_SINGLESEL | LVS_SHOWSELALWAYS) as u32), ID_SOURCES);
         unsafe {
             SendMessageW(lv, LVM_SETEXTENDEDLISTVIEWSTYLE, Some(WPARAM(0)), Some(LPARAM((LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT) as isize)));
@@ -578,6 +579,14 @@ impl App {
             let s = since.elapsed().as_secs();
             parts.push(format!("GRABANDO {:02}:{:02}", s / 60, s % 60));
         }
+        if let Some(sel) = self.preview.as_ref().and_then(|p| p.selected) {
+            let cfg = e.config();
+            if let Some(it) = cfg.scene(&cfg.current_scene).and_then(|s| s.items.get(sel))
+                && let Some(err) = e.source_error(&it.source)
+            {
+                parts.push(format!("«{}» no se ve: {err}", it.source));
+            }
+        }
         if st.encoder_dropped > 0 {
             parts.push(format!("{} frames perdidos en el codificador", st.encoder_dropped));
         }
@@ -702,6 +711,25 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             WM_COMMAND => {
                 if let Some(a) = app(hwnd) {
                     a.on_command(loword(wparam.0) as i32, hiword(wparam.0) as u32);
+                }
+                LRESULT(0)
+            }
+            WM_CONTEXTMENU => {
+                if let Some(a) = app(hwnd) {
+                    let keyboard = lparam.0 as i32 == -1;
+                    let at = if keyboard {
+                        let mut r = RECT::default();
+                        let _ = GetWindowRect(HWND(wparam.0 as *mut _), &mut r);
+                        (r.left + 20, r.top + 20)
+                    } else {
+                        ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32)
+                    };
+                    let from = HWND(wparam.0 as *mut _);
+                    if from == item(hwnd, ID_SOURCES) {
+                        a.source_menu(at, keyboard);
+                    } else if from == item(hwnd, ID_SCENES) {
+                        a.scene_menu(at, keyboard);
+                    }
                 }
                 LRESULT(0)
             }
@@ -860,6 +888,7 @@ pub fn run() -> Result<()> {
     register(w!("NoOBSMain"), Some(main_proc), unsafe { GetSysColorBrush(COLOR_BTNFACE) })?;
     register(w!("NoOBSPreview"), Some(preview_proc), HBRUSH::default())?;
     register(w!("NoOBSKeys"), Some(keys_proc), unsafe { GetSysColorBrush(COLOR_WINDOW) })?;
+    register(w!("NoOBSPrompt"), Some(prompt_proc), unsafe { GetSysColorBrush(COLOR_WINDOW) })?;
     let hwnd = unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
@@ -947,4 +976,572 @@ pub fn run() -> Result<()> {
     }
     engine.shutdown();
     Ok(())
+}
+
+// ------------------------------------------------------------------ editor de escenas
+
+const MENU_MONITOR: u32 = 1000;
+const MENU_WINDOW: u32 = 1100;
+const MENU_CAMERA: u32 = 1200;
+const MENU_IMAGE: u32 = 1300;
+const MENU_COLOR: u32 = 1301;
+const MENU_WEB: u32 = 1302;
+const MENU_EXISTING: u32 = 1400;
+const MENU_UP: u32 = 1500;
+const MENU_DOWN: u32 = 1501;
+const MENU_TOP: u32 = 1502;
+const MENU_BOTTOM: u32 = 1503;
+const MENU_FIT: u32 = 1504;
+const MENU_NATIVE: u32 = 1505;
+const MENU_RENAME: u32 = 1506;
+const MENU_PROPS: u32 = 1507;
+const MENU_REMOVE: u32 = 1508;
+const MENU_SCENE_NEW: u32 = 2000;
+const MENU_SCENE_DUP: u32 = 2001;
+const MENU_SCENE_RENAME: u32 = 2002;
+const MENU_SCENE_UP: u32 = 2003;
+const MENU_SCENE_DOWN: u32 = 2004;
+const MENU_SCENE_DELETE: u32 = 2005;
+const MAX_MENU_ITEMS: usize = 40;
+
+fn get_text(h: HWND) -> String {
+    let n = unsafe { GetWindowTextLengthW(h) } as usize;
+    let mut buf = vec![0u16; n + 1];
+    let got = unsafe { GetWindowTextW(h, &mut buf) } as usize;
+    String::from_utf16_lossy(&buf[..got])
+}
+
+fn short(s: &str, n: usize) -> String {
+    if s.chars().count() <= n { s.to_owned() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
+}
+
+fn menu_add(menu: HMENU, id: u32, text: &str, enabled: bool) {
+    let flags = if enabled { MF_STRING } else { MF_STRING | MF_GRAYED };
+    unsafe {
+        let _ = AppendMenuW(menu, flags, id as usize, &wide(text));
+    }
+}
+
+fn menu_sub(menu: HMENU, sub: HMENU, text: &str) {
+    unsafe {
+        let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, &wide(text));
+    }
+}
+
+fn menu_sep(menu: HMENU) {
+    unsafe {
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+    }
+}
+
+fn popup(owner: HWND, menu: HMENU, at: (i32, i32)) -> u32 {
+    unsafe {
+        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.0, at.1, None, owner, None);
+        let _ = DestroyMenu(menu);
+        cmd.0 as u32
+    }
+}
+
+/// Estado del diálogo de texto modal.
+struct PromptState {
+    result: Option<String>,
+    done: bool,
+}
+
+const ID_PROMPT_EDIT: i32 = 10;
+
+/// Pide una línea de texto. Bloquea la ventana principal hasta aceptar o cancelar.
+fn prompt(owner: HWND, font: HFONT, scale: f32, title: &str, label: &str, initial: &str) -> Option<String> {
+    let px = |v: i32| (v as f32 * scale) as i32;
+    let mut state = PromptState { result: None, done: false };
+    unsafe {
+        let mut r = RECT::default();
+        let _ = GetWindowRect(owner, &mut r);
+        let (w, h) = (px(560), px(170));
+        let dlg = CreateWindowExW(
+            WS_EX_DLGMODALFRAME,
+            w!("NoOBSPrompt"),
+            &wide(title),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+            r.left + ((r.right - r.left) - w) / 2,
+            r.top + ((r.bottom - r.top) - h) / 2,
+            w,
+            h,
+            Some(owner),
+            None,
+            GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0)),
+            None,
+        );
+        let Ok(dlg) = dlg else { return None };
+        SetWindowLongPtrW(dlg, GWLP_USERDATA, &mut state as *mut PromptState as isize);
+        let pad = px(12);
+        let place = |c: HWND, x: i32, y: i32, cw: i32, ch: i32| {
+            let _ = MoveWindow(c, x, y, cw, ch, true);
+        };
+        let mut cr = RECT::default();
+        let _ = GetClientRect(dlg, &mut cr);
+        let cw = cr.right - 2 * pad;
+        place(child(dlg, w!("STATIC"), label, WINDOW_STYLE(0), 0), pad, pad, cw, px(22));
+        let edit = child(dlg, w!("EDIT"), initial, WS_BORDER | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32), ID_PROMPT_EDIT);
+        place(edit, pad, pad + px(26), cw, px(26));
+        let by = cr.bottom - pad - px(30);
+        place(child(dlg, w!("BUTTON"), "Aceptar", WS_TABSTOP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32), IDOK.0), cr.right - pad - px(220), by, px(105), px(30));
+        place(child(dlg, w!("BUTTON"), "Cancelar", WS_TABSTOP | WINDOW_STYLE(BS_PUSHBUTTON as u32), IDCANCEL.0), cr.right - pad - px(105), by, px(105), px(30));
+        let _ = EnumChildWindows(Some(dlg), Some(set_font_proc), LPARAM(font.0 as isize));
+        let _ = SetFocus(Some(edit));
+        SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+        let _ = EnableWindow(owner, false);
+        let mut msg = MSG::default();
+        while !state.done {
+            if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                PostQuitMessage(msg.wParam.0 as i32);
+                break;
+            }
+            if !IsDialogMessageW(dlg, &msg).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        let _ = EnableWindow(owner, true);
+        let _ = SetForegroundWindow(owner);
+        if IsWindow(Some(dlg)).as_bool() {
+            SetWindowLongPtrW(dlg, GWLP_USERDATA, 0);
+            let _ = DestroyWindow(dlg);
+        }
+    }
+    state.result
+}
+
+unsafe extern "system" fn prompt_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PromptState;
+        match msg {
+            WM_COMMAND if !p.is_null() && (loword(wparam.0) as i32 == IDOK.0 || loword(wparam.0) as i32 == IDCANCEL.0) => {
+                if loword(wparam.0) as i32 == IDOK.0 {
+                    (*p).result = Some(get_text(item(hwnd, ID_PROMPT_EDIT)));
+                }
+                (*p).done = true;
+                LRESULT(0)
+            }
+            WM_CLOSE => {
+                if !p.is_null() {
+                    (*p).done = true;
+                }
+                LRESULT(0)
+            }
+            WM_CTLCOLORSTATIC => {
+                SetBkMode(HDC(wparam.0 as *mut _), TRANSPARENT);
+                LRESULT(GetSysColorBrush(COLOR_WINDOW).0 as isize)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+fn pick_image(owner: HWND) -> Option<String> {
+    use windows::Win32::UI::Controls::Dialogs::*;
+    let mut file = vec![0u16; 1024];
+    let filter: Vec<u16> = "Imágenes\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp\0Todos\0*.*\0\0".encode_utf16().collect();
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: owner,
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        lpstrFile: windows::core::PWSTR(file.as_mut_ptr()),
+        nMaxFile: file.len() as u32,
+        Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+    if !unsafe { GetOpenFileNameW(&mut ofn) }.as_bool() {
+        return None;
+    }
+    let n = file.iter().position(|&c| c == 0).unwrap_or(0);
+    Some(String::from_utf16_lossy(&file[..n]))
+}
+
+fn pick_color(owner: HWND, initial: [u8; 4]) -> Option<[u8; 4]> {
+    use windows::Win32::UI::Controls::Dialogs::*;
+    let mut custom = [COLORREF(0x00FF_FFFF); 16];
+    let [b, g, r, _] = initial;
+    let mut cc = CHOOSECOLORW {
+        lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
+        hwndOwner: owner,
+        rgbResult: COLORREF(r as u32 | (g as u32) << 8 | (b as u32) << 16),
+        lpCustColors: custom.as_mut_ptr(),
+        Flags: CC_RGBINIT | CC_FULLOPEN,
+        ..Default::default()
+    };
+    if !unsafe { ChooseColorW(&mut cc) }.as_bool() {
+        return None;
+    }
+    let c = cc.rgbResult.0;
+    Some([(c >> 16) as u8, (c >> 8) as u8, c as u8, 255])
+}
+
+fn monitor_size(m: HMONITOR) -> (u32, u32) {
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe {
+        let _ = GetMonitorInfoW(m, &mut mi);
+    }
+    let r = mi.rcMonitor;
+    ((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32)
+}
+
+/// Nombre corto para una fuente web a partir de su URL.
+fn web_name(url: &str) -> String {
+    let rest = url.split("://").nth(1).unwrap_or(url);
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest).trim_end_matches('/');
+    let last = rest.rsplit('/').next().unwrap_or(rest);
+    format!("Web {}", short(if last.is_empty() { rest } else { last }, 24))
+}
+
+fn parse_size(s: &str) -> Option<(u32, u32)> {
+    let (w, h) = s.trim().split_once(['x', 'X', '×'])?;
+    let (w, h) = (w.trim().parse().ok()?, h.trim().parse().ok()?);
+    (w >= 16 && h >= 16 && w <= 7680 && h <= 4320).then_some((w, h))
+}
+
+impl App {
+    /// Aplica un cambio del editor sobre una copia: si falla, la configuración no se toca.
+    fn edit<T>(&self, f: impl FnOnce(&mut Config) -> Result<T>) -> Result<T> {
+        let mut out = None;
+        self.engine.update_config(|c| {
+            let mut copy = c.clone();
+            match f(&mut copy) {
+                Ok(v) => {
+                    *c = copy;
+                    out = Some(Ok(v));
+                }
+                Err(e) => out = Some(Err(e)),
+            }
+        })?;
+        out.unwrap()
+    }
+
+    fn ask(&self, title: &str, label: &str, initial: &str) -> Option<String> {
+        prompt(self.hwnd, self.font, self.scale, title, label, initial).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+    }
+
+    fn select_item(&mut self, index: Option<usize>) {
+        if let Some(p) = &mut self.preview {
+            p.selected = index;
+        }
+        self.refresh_lists();
+        let Some(index) = index else { return };
+        let cfg = self.engine.config();
+        let n = cfg.scene(&cfg.current_scene).map_or(0, |s| s.items.len());
+        if index < n {
+            let row = n - 1 - index;
+            let st = LVITEMW { stateMask: LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0), state: LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0), ..Default::default() };
+            self.updating = true;
+            unsafe { SendMessageW(item(self.hwnd, ID_SOURCES), LVM_SETITEMSTATE, Some(WPARAM(row)), Some(LPARAM(&st as *const _ as isize))) };
+            self.updating = false;
+        }
+    }
+
+    /// Menú contextual de la lista de fuentes. `at` en coordenadas de pantalla.
+    fn source_menu(&mut self, at: (i32, i32), keyboard: bool) {
+        let lv = item(self.hwnd, ID_SOURCES);
+        let row = if keyboard {
+            let r = unsafe { SendMessageW(lv, LVM_GETNEXTITEM, Some(WPARAM(usize::MAX)), Some(LPARAM(LVNI_SELECTED as isize))) }.0;
+            (r >= 0).then_some(r as usize)
+        } else {
+            let mut pt = POINT { x: at.0, y: at.1 };
+            unsafe {
+                let _ = ScreenToClient(lv, &mut pt);
+            }
+            let mut hit = LVHITTESTINFO { pt, ..Default::default() };
+            let r = unsafe { SendMessageW(lv, LVM_HITTEST, None, Some(LPARAM(&mut hit as *mut _ as isize))) }.0;
+            (r >= 0).then_some(r as usize)
+        };
+        let index = row.and_then(|r| self.source_row_to_index(r));
+        if index.is_some() {
+            self.select_item(index);
+        }
+        let cfg = self.engine.config();
+        let scene = cfg.current_scene.clone();
+        let current = index.and_then(|i| cfg.scene(&scene)?.items.get(i).cloned());
+        let kind = current.as_ref().and_then(|it| cfg.sources.iter().find(|s| s.name == it.source)).map(|s| s.kind.clone());
+
+        let own = std::process::id();
+        let mut windows: Vec<(HWND, String, String)> = crate::capture::list_windows()
+            .into_iter()
+            .filter(|(h, exe, _)| {
+                let mut pid = 0;
+                unsafe { GetWindowThreadProcessId(*h, Some(&mut pid)) };
+                pid != own && exe != "explorer.exe" && exe != "textinputhost.exe" && exe != "applicationframehost.exe"
+            })
+            .collect();
+        windows.truncate(MAX_MENU_ITEMS);
+        let cameras = crate::sources::list_cameras();
+        let monitors = crate::capture::monitors();
+        let in_scene: Vec<String> = cfg.scene(&scene).map(|s| s.items.iter().map(|i| i.source.clone()).collect()).unwrap_or_default();
+        let mut existing: Vec<String> = cfg.sources.iter().map(|s| s.name.clone()).filter(|n| !in_scene.contains(n)).collect();
+        existing.truncate(MAX_MENU_ITEMS);
+
+        let cmd = unsafe {
+            let menu = CreatePopupMenu().unwrap_or_default();
+            let add = CreatePopupMenu().unwrap_or_default();
+            let mon = CreatePopupMenu().unwrap_or_default();
+            for (i, m) in monitors.iter().enumerate() {
+                let (w, h) = monitor_size(*m);
+                menu_add(mon, MENU_MONITOR + i as u32, &format!("Pantalla {} ({w}×{h}){}", i + 1, if i == 0 { " — principal" } else { "" }), true);
+            }
+            menu_sub(add, mon, "Pantalla");
+            let win = CreatePopupMenu().unwrap_or_default();
+            for (i, (_, exe, title)) in windows.iter().enumerate() {
+                menu_add(win, MENU_WINDOW + i as u32, &format!("[{exe}] {}", short(title, 50)), true);
+            }
+            if windows.is_empty() {
+                menu_add(win, 0, "(no hay ventanas visibles)", false);
+            }
+            menu_sub(add, win, "Ventana");
+            let cam = CreatePopupMenu().unwrap_or_default();
+            for (i, c) in cameras.iter().enumerate().take(MAX_MENU_ITEMS) {
+                menu_add(cam, MENU_CAMERA + i as u32, c, true);
+            }
+            if cameras.is_empty() {
+                menu_add(cam, 0, "(no hay cámaras)", false);
+            }
+            menu_sub(add, cam, "Cámara");
+            menu_add(add, MENU_IMAGE, "Imagen…", true);
+            menu_add(add, MENU_COLOR, "Color…", true);
+            menu_add(add, MENU_WEB, "Página web (overlay)…", true);
+            if !existing.is_empty() {
+                menu_sep(add);
+                let ex = CreatePopupMenu().unwrap_or_default();
+                for (i, n) in existing.iter().enumerate() {
+                    menu_add(ex, MENU_EXISTING + i as u32, n, true);
+                }
+                menu_sub(add, ex, "Fuente de otra escena");
+            }
+            menu_sub(menu, add, "Añadir");
+            let has = current.is_some();
+            menu_sep(menu);
+            let props = matches!(kind, Some(SourceKind::Web { .. } | SourceKind::Window { .. } | SourceKind::Image { .. } | SourceKind::Color { .. }));
+            menu_add(menu, MENU_PROPS, "Propiedades…", props);
+            menu_add(menu, MENU_RENAME, "Renombrar…", has);
+            menu_sep(menu);
+            menu_add(menu, MENU_UP, "Subir", has);
+            menu_add(menu, MENU_DOWN, "Bajar", has);
+            menu_add(menu, MENU_TOP, "Arriba del todo", has);
+            menu_add(menu, MENU_BOTTOM, "Abajo del todo", has);
+            menu_sep(menu);
+            menu_add(menu, MENU_FIT, "Ajustar al lienzo", has);
+            menu_add(menu, MENU_NATIVE, "Tamaño original", has);
+            menu_sep(menu);
+            menu_add(menu, MENU_REMOVE, "Quitar de la escena", has);
+            popup(self.hwnd, menu, at)
+        };
+        if cmd == 0 {
+            return;
+        }
+        let canvas = self.engine.canvas_size();
+        let result: Result<()> = (|| {
+            let add_new = |this: &mut Self, src: SourceConfig, rect: (f32, f32, f32, f32)| -> Result<()> {
+                this.edit(|c| editor::add_source(c, &scene, src, rect))?;
+                let n = this.engine.config().scene(&scene).map_or(0, |s| s.items.len());
+                this.select_item(n.checked_sub(1));
+                Ok(())
+            };
+            match cmd {
+                _ if (MENU_MONITOR..MENU_MONITOR + 100).contains(&cmd) => {
+                    let i = (cmd - MENU_MONITOR) as usize;
+                    let rect = editor::fit(canvas, monitor_size(monitors[i]));
+                    add_new(self, SourceConfig { name: format!("Pantalla {}", i + 1), kind: SourceKind::Monitor { index: i } }, rect)?;
+                }
+                _ if (MENU_WINDOW..MENU_WINDOW + 100).contains(&cmd) => {
+                    let (h, exe, title) = &windows[(cmd - MENU_WINDOW) as usize];
+                    let mut r = RECT::default();
+                    unsafe {
+                        let _ = GetClientRect(*h, &mut r);
+                    }
+                    let rect = editor::fit(canvas, ((r.right - r.left) as u32, (r.bottom - r.top) as u32));
+                    let matches = if exe.is_empty() { title.clone() } else { exe.clone() };
+                    add_new(self, SourceConfig { name: short(title, 30), kind: SourceKind::Window { matches } }, rect)?;
+                }
+                _ if (MENU_CAMERA..MENU_CAMERA + 100).contains(&cmd) => {
+                    let name = &cameras[(cmd - MENU_CAMERA) as usize];
+                    // Pequeña, abajo a la derecha, como suele ir una webcam.
+                    let (w, h) = (canvas.0 as f32 / 4.0, canvas.1 as f32 / 4.0);
+                    let m = canvas.0 as f32 / 80.0;
+                    let rect = ((canvas.0 as f32 - w - m).round(), (canvas.1 as f32 - h - m).round(), w.round(), h.round());
+                    add_new(self, SourceConfig { name: "Cámara".into(), kind: SourceKind::Camera { device: Some(name.clone()) } }, rect)?;
+                }
+                MENU_IMAGE => {
+                    let Some(path) = pick_image(self.hwnd) else { return Ok(()) };
+                    let (w, h, _) = crate::sources::load_image(&path)?;
+                    let rect = if w <= canvas.0 && h <= canvas.1 { (0.0, 0.0, w as f32, h as f32) } else { editor::fit(canvas, (w, h)) };
+                    let stem = std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imagen".into());
+                    add_new(self, SourceConfig { name: stem, kind: SourceKind::Image { path } }, rect)?;
+                }
+                MENU_COLOR => {
+                    let Some(bgra) = pick_color(self.hwnd, [0, 0, 0, 255]) else { return Ok(()) };
+                    add_new(self, SourceConfig { name: "Color".into(), kind: SourceKind::Color { bgra } }, (0.0, 0.0, canvas.0 as f32, canvas.1 as f32))?;
+                }
+                MENU_WEB => {
+                    let Some(url) = self.ask("Página web", "Dirección de la página (overlay, alertas, chat…):", "http://localhost:8787/") else { return Ok(()) };
+                    let kind = SourceKind::Web { url: url.clone(), width: canvas.0, height: canvas.1, css: None, shutdown: false };
+                    add_new(self, SourceConfig { name: web_name(&url), kind }, (0.0, 0.0, canvas.0 as f32, canvas.1 as f32))?;
+                }
+                _ if (MENU_EXISTING..MENU_EXISTING + 100).contains(&cmd) => {
+                    let name = existing[(cmd - MENU_EXISTING) as usize].clone();
+                    // Mismo sitio que en la escena donde ya estaba.
+                    let rect = cfg.scenes.iter().flat_map(|s| &s.items).find(|i| i.source == name).map_or((0.0, 0.0, canvas.0 as f32, canvas.1 as f32), |i| (i.x, i.y, i.w, i.h));
+                    self.edit(|c| editor::add_existing(c, &scene, &name, rect))?;
+                    let n = self.engine.config().scene(&scene).map_or(0, |s| s.items.len());
+                    self.select_item(n.checked_sub(1));
+                }
+                MENU_UP | MENU_DOWN | MENU_TOP | MENU_BOTTOM => {
+                    let i = index.unwrap();
+                    let delta = match cmd {
+                        MENU_UP => 1,
+                        MENU_DOWN => -1,
+                        MENU_TOP => isize::MAX / 2,
+                        _ => -(isize::MAX / 2),
+                    };
+                    let to = self.edit(|c| editor::move_item(c, &scene, i, delta))?;
+                    self.select_item(Some(to));
+                }
+                MENU_FIT | MENU_NATIVE => {
+                    let i = index.unwrap();
+                    let it = current.clone().unwrap();
+                    let size = self.engine.source_size(&it.source).unwrap_or((it.w.max(1.0) as u32, it.h.max(1.0) as u32));
+                    let rect = if cmd == MENU_FIT { editor::fit(canvas, size) } else { (it.x, it.y, size.0 as f32, size.1 as f32) };
+                    self.edit(|c| {
+                        let it = c.scene_mut(&scene).and_then(|s| s.items.get_mut(i)).ok_or_else(|| anyhow::anyhow!("el elemento ya no existe"))?;
+                        (it.x, it.y, it.w, it.h) = rect;
+                        Ok(())
+                    })?;
+                }
+                MENU_RENAME => {
+                    let old = current.clone().unwrap().source;
+                    let Some(new) = self.ask("Renombrar fuente", "Nombre nuevo (cambia en todas las escenas):", &old) else { return Ok(()) };
+                    self.edit(|c| editor::rename_source(c, &old, &new))?;
+                    self.select_item(index);
+                }
+                MENU_PROPS => self.source_props(&current.clone().unwrap().source, kind.clone().unwrap())?,
+                MENU_REMOVE => {
+                    let i = index.unwrap();
+                    self.edit(|c| editor::remove_item(c, &scene, i))?;
+                    self.select_item(None);
+                }
+                _ => {}
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            message_box(self.hwnd, &format!("{e:#}"));
+        }
+    }
+
+    fn source_props(&mut self, name: &str, kind: SourceKind) -> Result<()> {
+        let new_kind = match kind {
+            SourceKind::Web { url, width, height, css, shutdown } => {
+                let Some(url) = self.ask("Página web", "Dirección de la página:", &url) else { return Ok(()) };
+                let size = self.ask("Página web", "Tamaño de la página (ancho×alto):", &format!("{width}x{height}"));
+                let (width, height) = match size {
+                    Some(s) => parse_size(&s).ok_or_else(|| anyhow::anyhow!("tamaño no válido: «{s}» (ejemplo: 1920x1080)"))?,
+                    None => (width, height),
+                };
+                SourceKind::Web { url, width, height, css, shutdown }
+            }
+            SourceKind::Window { matches } => {
+                let Some(m) = self.ask("Ventana", "Texto del ejecutable o del título de la ventana (ej. league of legends.exe):", &matches) else { return Ok(()) };
+                SourceKind::Window { matches: m }
+            }
+            SourceKind::Image { .. } => {
+                let Some(path) = pick_image(self.hwnd) else { return Ok(()) };
+                crate::sources::load_image(&path)?;
+                SourceKind::Image { path }
+            }
+            SourceKind::Color { bgra } => {
+                let Some(bgra) = pick_color(self.hwnd, bgra) else { return Ok(()) };
+                SourceKind::Color { bgra }
+            }
+            other => other,
+        };
+        self.edit(|c| {
+            let s = c.sources.iter_mut().find(|s| s.name == name).ok_or_else(|| anyhow::anyhow!("la fuente ya no existe"))?;
+            s.kind = new_kind;
+            Ok(())
+        })
+    }
+
+    /// Menú contextual de la lista de escenas.
+    fn scene_menu(&mut self, at: (i32, i32), keyboard: bool) {
+        let lb = item(self.hwnd, ID_SCENES);
+        let cfg = self.engine.config();
+        let idx = if keyboard {
+            let r = unsafe { SendMessageW(lb, LB_GETCURSEL, None, None) }.0;
+            (r >= 0).then_some(r as usize)
+        } else {
+            let mut pt = POINT { x: at.0, y: at.1 };
+            unsafe {
+                let _ = ScreenToClient(lb, &mut pt);
+            }
+            let r = unsafe { SendMessageW(lb, LB_ITEMFROMPOINT, None, Some(LPARAM(((pt.y as u16 as isize) << 16) | pt.x as u16 as isize))) }.0 as usize;
+            // Palabra alta = 1 si el punto cae fuera de los elementos.
+            (r >> 16 == 0 && (r & 0xFFFF) < cfg.scenes.len()).then_some(r & 0xFFFF)
+        };
+        let target = idx.and_then(|i| cfg.scenes.get(i)).map(|s| s.name.clone());
+        let has = target.is_some();
+        let cmd = unsafe {
+            let menu = CreatePopupMenu().unwrap_or_default();
+            menu_add(menu, MENU_SCENE_NEW, "Nueva escena…", true);
+            menu_add(menu, MENU_SCENE_DUP, "Duplicar…", has);
+            menu_add(menu, MENU_SCENE_RENAME, "Renombrar…", has);
+            menu_sep(menu);
+            menu_add(menu, MENU_SCENE_UP, "Subir", has);
+            menu_add(menu, MENU_SCENE_DOWN, "Bajar", has);
+            menu_sep(menu);
+            menu_add(menu, MENU_SCENE_DELETE, "Borrar", has && cfg.scenes.len() > 1);
+            popup(self.hwnd, menu, at)
+        };
+        let before = cfg.current_scene.clone();
+        let result: Result<()> = (|| {
+            match cmd {
+                MENU_SCENE_NEW | MENU_SCENE_DUP => {
+                    let copy = if cmd == MENU_SCENE_DUP { target.clone() } else { None };
+                    let initial = copy.as_deref().map_or("Escena".to_owned(), |c| format!("{c} (copia)"));
+                    let Some(name) = self.ask("Escena", "Nombre de la escena:", &initial) else { return Ok(()) };
+                    self.edit(|c| {
+                        let n = editor::add_scene(c, &name, copy.as_deref())?;
+                        c.current_scene = n;
+                        Ok(())
+                    })?;
+                }
+                MENU_SCENE_RENAME => {
+                    let old = target.clone().unwrap();
+                    let Some(new) = self.ask("Renombrar escena", "Nombre nuevo:", &old) else { return Ok(()) };
+                    self.edit(|c| editor::rename_scene(c, &old, &new))?;
+                }
+                MENU_SCENE_UP | MENU_SCENE_DOWN => {
+                    let name = target.clone().unwrap();
+                    self.edit(|c| editor::move_scene(c, &name, if cmd == MENU_SCENE_UP { -1 } else { 1 }))?;
+                }
+                MENU_SCENE_DELETE => {
+                    let name = target.clone().unwrap();
+                    let q = wide(&format!("¿Borrar la escena «{name}»? Las fuentes que solo usa ella también se borran."));
+                    if unsafe { MessageBoxW(Some(self.hwnd), &q, w!("NoOBS"), MB_YESNO | MB_ICONQUESTION) } != IDYES {
+                        return Ok(());
+                    }
+                    self.edit(|c| editor::delete_scene(c, &name))?;
+                }
+                _ => return Ok(()),
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            message_box(self.hwnd, &format!("{e:#}"));
+        }
+        let now = self.engine.current_scene();
+        if now != before {
+            // Avisar al deck / obs-websocket de que la escena activa es otra.
+            let _ = self.engine.set_scene(&now);
+            if let Some(p) = &mut self.preview {
+                p.selected = None;
+            }
+        }
+        self.refresh_lists();
+    }
 }

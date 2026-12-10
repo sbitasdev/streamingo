@@ -12,6 +12,7 @@ mod chat;
 mod compositor;
 mod config;
 mod convert;
+mod editor;
 mod encoder;
 mod engine;
 mod flv;
