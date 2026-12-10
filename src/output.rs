@@ -117,6 +117,17 @@ impl Broadcaster {
         self.workers.iter().map(|w| w.status.clone()).collect()
     }
 
+    /// Paquetes esperando en la cola del destino en directo más atascado.
+    /// (Los que están reconectando no cuentan: su cola se vacía sola.)
+    pub fn worst_backlog(&self) -> usize {
+        self.workers.iter().filter(|w| matches!(*w.status.state.lock(), DestState::Live)).map(|w| w.tx.len()).max().unwrap_or(0)
+    }
+
+    /// Frames de vídeo tirados en total por todos los destinos.
+    pub fn total_dropped(&self) -> u64 {
+        self.workers.iter().map(|w| w.status.dropped_frames.load(Ordering::Relaxed)).sum()
+    }
+
     pub fn push(&self, p: &MediaPacket) {
         if p.is_header {
             // NVENC repite SPS/PPS en cada keyframe: solo se reenvía si cambió.

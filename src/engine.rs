@@ -16,6 +16,7 @@ use crate::gpu::Gpu;
 use crate::output::{Broadcaster, DestStatus, Destination};
 use crate::recorder::Recorder;
 use crate::secrets::Secrets;
+use crate::abr::BitrateController;
 use crate::sources::{self, VideoSource};
 use anyhow::{Context, Result, anyhow, bail};
 use crossbeam_channel::{Receiver, Sender, unbounded};
@@ -50,6 +51,9 @@ pub struct Stats {
     pub frames_rendered: u64,
     pub frames_skipped_unchanged: u64,
     pub encoder_dropped: u64,
+    /// Bitrate de vídeo en uso y el configurado (difieren si el adaptativo lo bajó).
+    pub video_kbps: u32,
+    pub video_target_kbps: u32,
 }
 
 /// Codificador y reparto activos (mientras se emite o se graba).
@@ -484,6 +488,42 @@ impl Inner {
         self.sources.write().retain(|name, _| cfg.sources.iter().any(|s| &s.name == name));
     }
 
+    /// Una vez por segundo: ajusta el bitrate a lo que aguanta la conexión (ver `abr.rs`).
+    fn adapt_bitrate(&self, abr: &mut Option<BitrateController>) {
+        let v = self.config.read().video.clone();
+        let guard = self.session.lock();
+        let Some(s) = guard.as_ref() else {
+            *abr = None;
+            return;
+        };
+        let b = s.outputs.broadcaster.read();
+        let current = match (b.as_ref(), v.adaptive) {
+            (Some(b), true) => {
+                let ctl = abr.get_or_insert_with(|| BitrateController::new(v.kbps));
+                let packets_per_sec = v.fps as f32 + SAMPLE_RATE as f32 / AAC_FRAME as f32;
+                if let Some(k) = ctl.tick(b.worst_backlog() as f32 / packets_per_sec, b.total_dropped()) {
+                    log::warn!("la conexión no da abasto: vídeo a {k} de {} kbps", v.kbps);
+                    if let Some(e) = &s.encoder {
+                        e.set_kbps(k);
+                    }
+                }
+                ctl.current
+            }
+            _ => {
+                // Sin emisión (solo grabando) o adaptativo apagado: bitrate completo.
+                if abr.take().is_some_and(|c| c.current != v.kbps)
+                    && let Some(e) = &s.encoder
+                {
+                    e.set_kbps(v.kbps);
+                }
+                v.kbps
+            }
+        };
+        let mut st = self.stats.lock();
+        st.video_kbps = current;
+        st.video_target_kbps = v.kbps;
+    }
+
     fn video_loop(self: Arc<Self>) {
         let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
         let fps = self.config.read().video.fps.max(1);
@@ -493,6 +533,7 @@ impl Inner {
         let mut last_sig = 0u64;
         let mut last_retry = Instant::now();
         let mut window = (Instant::now(), 0u64);
+        let mut abr: Option<BitrateController> = None;
         while !self.stop.load(Ordering::Relaxed) {
             let due = start + frame_dur * n as u32;
             let now = Instant::now();
@@ -514,6 +555,7 @@ impl Inner {
             if window.0.elapsed() >= Duration::from_secs(1) {
                 self.stats.lock().fps = window.1 as f64 / window.0.elapsed().as_secs_f64();
                 window = (Instant::now(), 0);
+                self.adapt_bitrate(&mut abr);
             }
         }
     }

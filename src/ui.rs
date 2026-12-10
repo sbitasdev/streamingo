@@ -574,6 +574,9 @@ impl App {
                 let dropped = d.dropped_frames.load(Ordering::Relaxed);
                 parts.push(format!("{}: {state}{}", d.name, if dropped > 0 { format!(", {dropped} perdidos") } else { String::new() }));
             }
+            if st.video_kbps > 0 && st.video_kbps < st.video_target_kbps {
+                parts.push(format!("conexión lenta: vídeo a {} de {} kbps", st.video_kbps, st.video_target_kbps));
+            }
         }
         if let Some((since, _)) = e.record_since() {
             let s = since.elapsed().as_secs();

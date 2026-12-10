@@ -5,6 +5,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod aac;
+mod abr;
 mod amf;
 mod audio;
 mod capture;

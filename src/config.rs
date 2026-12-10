@@ -43,6 +43,8 @@ pub struct VideoSettings {
     pub height: u32,
     pub fps: u32,
     pub kbps: u32,
+    /// Bajar el bitrate solo si la conexión no da abasto (y volver a subirlo después).
+    pub adaptive: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -160,7 +162,7 @@ pub struct RecordingSettings {
 
 impl Default for VideoSettings {
     fn default() -> Self {
-        Self { width: 1920, height: 1080, fps: 60, kbps: 6000 }
+        Self { width: 1920, height: 1080, fps: 60, kbps: 6000, adaptive: true }
     }
 }
 

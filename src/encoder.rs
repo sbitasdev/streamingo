@@ -8,6 +8,8 @@ use crate::gpu::Gpu;
 use anyhow::{Context, Result, anyhow, bail};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 use std::mem::ManuallyDrop;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::JoinHandle;
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Media::MediaFoundation::*;
@@ -43,6 +45,8 @@ unsafe impl Send for Input {}
 
 pub struct VideoEncoder {
     tx: Sender<Input>,
+    /// Bitrate pedido (kbps); el hilo lo aplica en el siguiente frame si cambió.
+    kbps: Arc<AtomicU32>,
     thread: Option<JoinHandle<()>>,
     pub name: String,
 }
@@ -110,6 +114,7 @@ fn friendly_name(a: &IMFActivate) -> String {
 
 struct Mft {
     transform: IMFTransform,
+    codec: Option<ICodecAPI>,
     events: IMFMediaEventGenerator,
     provides_samples: bool,
     output_size: u32,
@@ -150,7 +155,8 @@ fn configure(gpu: &Gpu, cfg: &VideoConfig, activate: &IMFActivate) -> Result<Mft
         transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize).context("el codificador no acepta texturas D3D11")?;
 
         // Los ajustes del códec van antes de fijar los tipos: NVENC no los aplica después.
-        if let Ok(codec) = transform.cast::<ICodecAPI>() {
+        let codec = transform.cast::<ICodecAPI>().ok();
+        if let Some(codec) = &codec {
             let set = |api: &GUID, v: u32, what: &str| {
                 if let Err(e) = codec.SetValue(api, &variant_u32(v)) {
                     log::warn!("el codificador ignora {what}: {e}");
@@ -158,6 +164,11 @@ fn configure(gpu: &Gpu, cfg: &VideoConfig, activate: &IMFActivate) -> Result<Mft
             };
             set(&CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_CBR.0 as u32, "CBR");
             set(&CODECAPI_AVEncCommonMeanBitRate, cfg.kbps * 1000, "bitrate");
+            // Búfer VBV de un segundo y techo = media, como OBS para Twitch.
+            set(&CODECAPI_AVEncCommonMaxBitRate, cfg.kbps * 1000, "bitrate máximo");
+            set(&CODECAPI_AVEncCommonBufferSize, cfg.kbps * 1000, "búfer VBV");
+            // Que pueda bajar la calidad todo lo necesario para respetar el bitrate.
+            set(&CODECAPI_AVEncVideoMaxQP, 51, "QP máximo");
             set(&CODECAPI_AVEncMPVGOPSize, cfg.fps * cfg.keyframe_secs, "intervalo de keyframes");
             // Sin B-frames: PTS = DTS, menos latencia y nada que reordenar.
             set(&CODECAPI_AVEncMPVDefaultBPictureCount, 0, "B-frames");
@@ -183,13 +194,21 @@ fn configure(gpu: &Gpu, cfg: &VideoConfig, activate: &IMFActivate) -> Result<Mft
         input.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
         input.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
         transform.SetInputType(0, &input, 0).context("tipo de entrada NV12")?;
+        // Por si el codificador rehace el control de bitrate al fijar los tipos.
+        if let Some(codec) = &codec {
+            for (api, v) in [(&CODECAPI_AVEncCommonMeanBitRate, cfg.kbps * 1000), (&CODECAPI_AVEncCommonMaxBitRate, cfg.kbps * 1000), (&CODECAPI_AVEncCommonBufferSize, cfg.kbps * 1000)] {
+                if let Err(e) = codec.SetValue(api, &variant_u32(v)) {
+                    log::warn!("bitrate tras los tipos: {e}");
+                }
+            }
+        }
 
         let info = transform.GetOutputStreamInfo(0)?;
         let provides_samples = info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0 as u32) != 0;
         transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
         transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
         let events: IMFMediaEventGenerator = transform.cast().context("el codificador no es asíncrono")?;
-        Ok(Mft { transform, events, provides_samples, output_size: info.cbSize.max(4 * 1024 * 1024) })
+        Ok(Mft { transform, codec, events, provides_samples, output_size: info.cbSize.max(4 * 1024 * 1024) })
     }
 }
 
@@ -199,6 +218,8 @@ impl VideoEncoder {
         let (ready_tx, ready_rx) = bounded::<Result<String>>(1);
         let log_cfg = cfg.clone();
         let gpu = gpu.clone();
+        let kbps = Arc::new(AtomicU32::new(cfg.kbps));
+        let wanted = kbps.clone();
         let thread = std::thread::Builder::new()
             .name("codificador".into())
             .spawn(move || {
@@ -213,7 +234,7 @@ impl VideoEncoder {
                         return;
                     }
                 };
-                if let Err(e) = run(&mft, &cfg, &rx, &mut on_frame) {
+                if let Err(e) = run(&mft, &cfg, &rx, &wanted, &mut on_frame) {
                     log::error!("codificador: {e:#}");
                 }
                 unsafe {
@@ -222,7 +243,7 @@ impl VideoEncoder {
             })?;
         let name = ready_rx.recv().map_err(|_| anyhow!("el hilo del codificador terminó"))??;
         log::info!("codificador: {name} ({}x{}@{} {} kbps)", log_cfg.width, log_cfg.height, log_cfg.fps, log_cfg.kbps);
-        Ok(Self { tx, thread: Some(thread), name })
+        Ok(Self { tx, kbps, thread: Some(thread), name })
     }
 
     /// Entrega un frame NV12. Si el codificador va atrasado, el frame se descarta.
@@ -234,6 +255,11 @@ impl VideoEncoder {
         }
     }
 
+    /// Cambia el bitrate en caliente (bitrate adaptativo). NVENC lo admite sin reiniciar.
+    pub fn set_kbps(&self, kbps: u32) {
+        self.kbps.store(kbps, Ordering::Relaxed);
+    }
+
     pub fn stop(mut self) {
         let _ = self.tx.send(Input::Stop);
         if let Some(t) = self.thread.take() {
@@ -242,8 +268,9 @@ impl VideoEncoder {
     }
 }
 
-fn run(mft: &Mft, cfg: &VideoConfig, rx: &Receiver<Input>, on_frame: &mut dyn FnMut(EncodedFrame)) -> Result<()> {
+fn run(mft: &Mft, cfg: &VideoConfig, rx: &Receiver<Input>, wanted: &AtomicU32, on_frame: &mut dyn FnMut(EncodedFrame)) -> Result<()> {
     let duration = 10_000_000 / cfg.fps as i64;
+    let mut applied = cfg.kbps;
     let mut draining = false;
     let mut sent_header = false;
     loop {
@@ -252,6 +279,16 @@ fn run(mft: &Mft, cfg: &VideoConfig, rx: &Receiver<Input>, on_frame: &mut dyn Fn
         if kind == METransformNeedInput.0 as u32 {
             if draining {
                 continue;
+            }
+            let kbps = wanted.load(Ordering::Relaxed);
+            if kbps != applied {
+                applied = kbps;
+                if let Some(codec) = &mft.codec {
+                    match unsafe { codec.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &variant_u32(kbps * 1000)) } {
+                        Ok(()) => log::info!("bitrate de vídeo: {kbps} kbps"),
+                        Err(e) => log::warn!("el codificador no deja cambiar el bitrate en marcha: {e}"),
+                    }
+                }
             }
             match rx.recv() {
                 Ok(Input::Frame { texture, pts_100ns }) => unsafe {
