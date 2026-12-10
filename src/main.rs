@@ -4,6 +4,7 @@ mod aac;
 mod amf;
 mod audio;
 mod capture;
+mod compositor;
 mod convert;
 mod encoder;
 mod flv;
