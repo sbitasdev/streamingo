@@ -1,0 +1,622 @@
+//! Motor de directo: fuentes, escena activa, compositor, codificadores y salidas.
+//!
+//! Un hilo de vídeo compone la escena al ritmo del lienzo (y solo redibuja si alguna
+//! fuente cambió). Mientras se emite o se graba, cada frame del lienzo pasa a NV12 y
+//! va al codificador; el audio va por su propio hilo con el mismo reloj.
+
+use crate::aac::AacEncoder;
+use crate::audio::{self, AudioSource, CHANNELS, SAMPLE_RATE};
+use crate::capture::{self, Target};
+use crate::compositor::{Compositor, DrawItem};
+use crate::config::{AudioKind, Config, SourceKind};
+use crate::convert::Converter;
+use crate::encoder::{VideoConfig, VideoEncoder};
+use crate::flv::{self, MediaPacket, PacketKind, StreamInfo};
+use crate::gpu::Gpu;
+use crate::output::{Broadcaster, DestStatus, Destination};
+use crate::recorder::Recorder;
+use crate::secrets::Secrets;
+use crate::sources::{self, VideoSource};
+use anyhow::{Context, Result, anyhow, bail};
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use parking_lot::{Mutex, RwLock};
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, ID3D11Texture2D, ID3D11VideoProcessorOutputView};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
+
+const AAC_FRAME: usize = 1024;
+
+/// Lo que pasa en el motor, para la interfaz y para obs-websocket.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    SceneChanged(String),
+    StreamStarted,
+    StreamStopped,
+    RecordStarted(String),
+    RecordStopped(String),
+    SourceVisibility { scene: String, source: String, visible: bool },
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Stats {
+    pub fps: f64,
+    pub render_ms: f64,
+    pub frames_rendered: u64,
+    pub frames_skipped_unchanged: u64,
+    pub encoder_dropped: u64,
+}
+
+/// Codificador y reparto activos (mientras se emite o se graba).
+struct Session {
+    encoder: Option<VideoEncoder>,
+    stop_audio: Arc<AtomicBool>,
+    mixer: Option<JoinHandle<()>>,
+    router: Option<JoinHandle<()>>,
+    started: Instant,
+    ring: Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
+    converter: Converter,
+    frame: u64,
+    last_slot: i64,
+    outputs: Arc<Outputs>,
+}
+
+unsafe impl Send for Session {}
+
+/// Dónde van los paquetes: directo y/o grabación. Se pueden encender y apagar por separado.
+#[derive(Default)]
+struct Outputs {
+    broadcaster: RwLock<Option<Broadcaster>>,
+    recorder: Mutex<Option<Recorder>>,
+    headers: Mutex<Vec<MediaPacket>>,
+}
+
+struct Inner {
+    gpu: Gpu,
+    config: RwLock<Config>,
+    sources: RwLock<HashMap<String, Arc<dyn VideoSource>>>,
+    audio: Mutex<Vec<(String, AudioSource)>>,
+    compositor: Mutex<Compositor>,
+    session: Mutex<Option<Session>>,
+    subscribers: Mutex<Vec<Sender<Event>>>,
+    stats: Mutex<Stats>,
+    /// Sube con cada cambio de escena o de elementos: obliga a redibujar.
+    revision: AtomicU64,
+    stop: AtomicBool,
+}
+
+#[derive(Clone)]
+pub struct Engine {
+    inner: Arc<Inner>,
+    thread: Arc<Mutex<Option<JoinHandle<()>>>>,
+}
+
+fn db_to_gain(db: f32) -> f32 {
+    10f32.powf(db / 20.0)
+}
+
+impl Engine {
+    pub fn start(config: Config) -> Result<Self> {
+        crate::encoder::startup()?;
+        let gpu = Gpu::new()?;
+        let compositor = Compositor::new(&gpu, config.video.width, config.video.height)?;
+        let inner = Arc::new(Inner {
+            gpu,
+            config: RwLock::new(config),
+            sources: RwLock::new(HashMap::new()),
+            audio: Mutex::new(Vec::new()),
+            compositor: Mutex::new(compositor),
+            session: Mutex::new(None),
+            subscribers: Mutex::new(Vec::new()),
+            stats: Mutex::new(Stats::default()),
+            revision: AtomicU64::new(1),
+            stop: AtomicBool::new(false),
+        });
+        inner.open_audio();
+        inner.open_missing_sources();
+        let i2 = inner.clone();
+        let thread = std::thread::Builder::new().name("vídeo".into()).spawn(move || i2.video_loop())?;
+        Ok(Self { inner, thread: Arc::new(Mutex::new(Some(thread))) })
+    }
+
+    pub fn gpu(&self) -> &Gpu {
+        &self.inner.gpu
+    }
+
+    pub fn config(&self) -> Config {
+        self.inner.config.read().clone()
+    }
+
+    pub fn canvas(&self) -> ID3D11Texture2D {
+        self.inner.compositor.lock().canvas.clone()
+    }
+
+    pub fn canvas_size(&self) -> (u32, u32) {
+        let c = self.inner.compositor.lock();
+        (c.width, c.height)
+    }
+
+    pub fn stats(&self) -> Stats {
+        self.inner.stats.lock().clone()
+    }
+
+    pub fn subscribe(&self) -> Receiver<Event> {
+        let (tx, rx) = unbounded();
+        self.inner.subscribers.lock().push(tx);
+        rx
+    }
+
+    fn emit(&self, e: Event) {
+        self.inner.emit(e);
+    }
+
+    /// Cambia la configuración entera (editor de escenas) y la guarda.
+    pub fn update_config(&self, f: impl FnOnce(&mut Config)) -> Result<()> {
+        let mut cfg = self.inner.config.read().clone();
+        f(&mut cfg);
+        cfg.validate()?;
+        let audio_changed = cfg.audio != self.inner.config.read().audio;
+        *self.inner.config.write() = cfg.clone();
+        self.inner.revision.fetch_add(1, Ordering::Relaxed);
+        if std::env::var_os("NOOBS_NO_SAVE").is_none() {
+            cfg.save()?;
+        }
+        if audio_changed {
+            self.inner.apply_audio_settings();
+        }
+        self.inner.open_missing_sources();
+        Ok(())
+    }
+
+    pub fn current_scene(&self) -> String {
+        self.inner.config.read().current_scene.clone()
+    }
+
+    pub fn set_scene(&self, name: &str) -> Result<()> {
+        if self.inner.config.read().scene(name).is_none() {
+            bail!("no existe la escena «{name}»");
+        }
+        self.update_config(|c| c.current_scene = name.to_owned())?;
+        self.emit(Event::SceneChanged(name.to_owned()));
+        Ok(())
+    }
+
+    pub fn set_item_visible(&self, scene: &str, source: &str, visible: bool) -> Result<()> {
+        let mut found = false;
+        self.update_config(|c| {
+            if let Some(s) = c.scene_mut(scene) {
+                for i in s.items.iter_mut().filter(|i| i.source == source) {
+                    i.visible = visible;
+                    found = true;
+                }
+            }
+        })?;
+        if !found {
+            bail!("«{source}» no está en «{scene}»");
+        }
+        self.emit(Event::SourceVisibility { scene: scene.into(), source: source.into(), visible });
+        Ok(())
+    }
+
+    /// Nivel de pico reciente de cada entrada de audio (0–1).
+    pub fn audio_levels(&self) -> Vec<(String, f32)> {
+        self.inner.audio.lock().iter().map(|(n, s)| (n.clone(), f32::from_bits(s.buffer.peak.load(Ordering::Relaxed)))).collect()
+    }
+
+    pub fn set_audio_muted(&self, input: &str, muted: bool) -> Result<()> {
+        self.update_config(|c| {
+            for i in c.audio.inputs.iter_mut().filter(|i| i.name == input) {
+                i.muted = muted;
+            }
+        })
+    }
+
+    pub fn is_streaming(&self) -> bool {
+        self.inner.session.lock().as_ref().is_some_and(|s| s.outputs.broadcaster.read().is_some())
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.inner.session.lock().as_ref().is_some_and(|s| s.outputs.recorder.lock().is_some())
+    }
+
+    pub fn stream_statuses(&self) -> Vec<Arc<DestStatus>> {
+        self.inner.session.lock().as_ref().and_then(|s| s.outputs.broadcaster.read().as_ref().map(|b| b.statuses())).unwrap_or_default()
+    }
+
+    pub fn stream_duration(&self) -> Option<Duration> {
+        self.inner.session.lock().as_ref().map(|s| s.started.elapsed())
+    }
+
+    pub fn start_stream(&self) -> Result<()> {
+        if self.is_streaming() {
+            return Ok(());
+        }
+        let cfg = self.config();
+        let secrets = Secrets::load()?;
+        let mut dests = Vec::new();
+        for d in cfg.destinations.iter().filter(|d| d.enabled) {
+            let key = secrets.get(&d.name).ok_or_else(|| anyhow!("falta la clave de {} (Ajustes → Emisión)", d.name))?;
+            dests.push(Destination { name: d.name.clone(), url: d.url.clone(), key: key.to_owned() });
+        }
+        if dests.is_empty() {
+            bail!("no hay ningún destino activado");
+        }
+        self.start_with_destinations(dests)
+    }
+
+    /// Emite a destinos concretos (también para pruebas y para `noobs run`).
+    pub fn start_with_destinations(&self, dests: Vec<Destination>) -> Result<()> {
+        let outputs = self.inner.ensure_session()?;
+        let b = Broadcaster::start(dests);
+        for h in outputs.headers.lock().iter() {
+            b.push(h);
+        }
+        *outputs.broadcaster.write() = Some(b);
+        log::info!("emisión iniciada");
+        self.emit(Event::StreamStarted);
+        Ok(())
+    }
+
+    pub fn stop_stream(&self) {
+        let b = self.inner.session.lock().as_ref().and_then(|s| s.outputs.broadcaster.write().take());
+        if let Some(b) = b {
+            b.stop();
+            log::info!("emisión detenida");
+            self.emit(Event::StreamStopped);
+        }
+        self.inner.end_session_if_idle();
+    }
+
+    pub fn start_recording(&self) -> Result<String> {
+        if self.is_recording() {
+            bail!("ya se está grabando");
+        }
+        let cfg = self.config();
+        std::fs::create_dir_all(&cfg.recording.folder).ok();
+        let name = chrono_like_now();
+        let path = std::path::Path::new(&cfg.recording.folder).join(format!("NoOBS {name}.mp4"));
+        let outputs = self.inner.ensure_session()?;
+        let rec = Recorder::create(&path, cfg.video.width, cfg.video.height, cfg.video.fps, SAMPLE_RATE, CHANNELS as u16)?;
+        for h in outputs.headers.lock().iter() {
+            rec.push(h);
+        }
+        *outputs.recorder.lock() = Some(rec);
+        let p = path.display().to_string();
+        log::info!("grabando en {p}");
+        self.emit(Event::RecordStarted(p.clone()));
+        Ok(p)
+    }
+
+    pub fn stop_recording(&self) -> Option<String> {
+        let rec = self.inner.session.lock().as_ref().and_then(|s| s.outputs.recorder.lock().take());
+        let path = rec.map(|r| r.finish());
+        if let Some(Ok(p)) = &path {
+            self.emit(Event::RecordStopped(p.clone()));
+        }
+        self.inner.end_session_if_idle();
+        path.and_then(|r| r.map_err(|e| log::error!("grabación: {e:#}")).ok())
+    }
+
+    /// PNG del lienzo actual.
+    pub fn snapshot(&self, path: &str) -> Result<()> {
+        let comp = self.inner.compositor.lock();
+        let px = comp.read_pixels()?;
+        sources::save_png(path, comp.width, comp.height, &px)
+    }
+
+    pub fn shutdown(&self) {
+        self.stop_stream();
+        self.stop_recording();
+        self.inner.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.lock().take() {
+            let _ = t.join();
+        }
+        self.inner.audio.lock().clear();
+        self.inner.sources.write().clear();
+    }
+}
+
+/// Fecha y hora local para nombres de archivo (2026-12-10 17-30-05).
+fn chrono_like_now() -> String {
+    use windows::Win32::System::SystemInformation::GetLocalTime;
+    let t = unsafe { GetLocalTime() };
+    format!("{:04}-{:02}-{:02} {:02}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+}
+
+impl Inner {
+    fn emit(&self, e: Event) {
+        self.subscribers.lock().retain(|s| s.send(e.clone()).is_ok());
+    }
+
+    fn open_audio(&self) {
+        let cfg = self.config.read().audio.clone();
+        let mut list = self.audio.lock();
+        list.clear();
+        for input in &cfg.inputs {
+            let kind = match &input.kind {
+                AudioKind::Mic => audio::Input::Mic,
+                AudioKind::Desktop => audio::Input::Desktop,
+                AudioKind::App { exe } => audio::Input::App(exe.clone()),
+            };
+            let src = AudioSource::start(kind);
+            *src.buffer.gain.lock() = db_to_gain(input.gain_db);
+            src.buffer.muted.store(input.muted, Ordering::Relaxed);
+            list.push((input.name.clone(), src));
+        }
+    }
+
+    /// Volumen y silencio se aplican en caliente; si cambian las entradas, se reabren.
+    fn apply_audio_settings(&self) {
+        let cfg = self.config.read().audio.clone();
+        let same_inputs = {
+            let list = self.audio.lock();
+            list.len() == cfg.inputs.len() && list.iter().zip(&cfg.inputs).all(|((n, s), i)| *n == i.name && s.label == input_label(&i.kind))
+        };
+        if same_inputs {
+            for ((_, s), i) in self.audio.lock().iter().zip(&cfg.inputs) {
+                *s.buffer.gain.lock() = db_to_gain(i.gain_db);
+                s.buffer.muted.store(i.muted, Ordering::Relaxed);
+            }
+        } else if self.session.lock().is_none() {
+            self.open_audio();
+        } else {
+            log::warn!("las entradas de audio nuevas se aplicarán al terminar el directo");
+        }
+    }
+
+    fn open_missing_sources(&self) {
+        let cfg = self.config.read().clone();
+        for s in &cfg.sources {
+            if self.sources.read().contains_key(&s.name) {
+                continue;
+            }
+            let opened: Result<Arc<dyn VideoSource>> = (|| {
+                Ok(match &s.kind {
+                    SourceKind::Monitor { index } => {
+                        let m = *capture::monitors().get(*index).ok_or_else(|| anyhow!("no hay monitor {index}"))?;
+                        Arc::from(sources::capture_source(&self.gpu, Target::Monitor(m))?)
+                    }
+                    SourceKind::Window { matches } => {
+                        let w = capture::find_window(matches).ok_or_else(|| anyhow!("no hay ninguna ventana de «{matches}»"))?;
+                        Arc::from(sources::capture_source(&self.gpu, Target::Window(w))?)
+                    }
+                    SourceKind::Camera { device } => Arc::new(sources::camera_source(&self.gpu, device.as_deref())?) as Arc<dyn VideoSource>,
+                    SourceKind::Image { path } => Arc::from(sources::image_source(&self.gpu, path)?),
+                    SourceKind::Color { bgra } => Arc::from(sources::color_source(&self.gpu, *bgra)?),
+                    SourceKind::Web { url, width, height } => Arc::new(crate::web::WebSource::open(&self.gpu, url, *width, *height)?),
+                })
+            })();
+            match opened {
+                Ok(src) => {
+                    log::info!("fuente «{}» abierta", s.name);
+                    self.sources.write().insert(s.name.clone(), src);
+                }
+                Err(e) => log::debug!("fuente «{}» no disponible: {e:#}", s.name),
+            }
+        }
+        // Fuentes que ya no están en la configuración.
+        self.sources.write().retain(|name, _| cfg.sources.iter().any(|s| &s.name == name));
+    }
+
+    fn video_loop(self: Arc<Self>) {
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        let fps = self.config.read().video.fps.max(1);
+        let frame_dur = Duration::from_nanos(1_000_000_000 / fps as u64);
+        let start = Instant::now();
+        let mut n: u64 = 0;
+        let mut last_sig = 0u64;
+        let mut last_retry = Instant::now();
+        let mut window = (Instant::now(), 0u64);
+        while !self.stop.load(Ordering::Relaxed) {
+            let due = start + frame_dur * n as u32;
+            let now = Instant::now();
+            if due > now {
+                std::thread::sleep(due - now);
+            } else if now - due > frame_dur * 4 {
+                // Muy atrasados (PC suspendido, depurador…): se recoloca el reloj sin acumular.
+                n = ((now - start).as_nanos() / frame_dur.as_nanos()) as u64;
+            }
+            n += 1;
+            if last_retry.elapsed() > Duration::from_secs(2) {
+                last_retry = Instant::now();
+                self.open_missing_sources();
+            }
+            if let Err(e) = self.tick(&mut last_sig) {
+                log::error!("vídeo: {e:#}");
+            }
+            window.1 += 1;
+            if window.0.elapsed() >= Duration::from_secs(1) {
+                self.stats.lock().fps = window.1 as f64 / window.0.elapsed().as_secs_f64();
+                window = (Instant::now(), 0);
+            }
+        }
+    }
+
+    fn tick(&self, last_sig: &mut u64) -> Result<()> {
+        let cfg = self.config.read();
+        let scene = cfg.scene(&cfg.current_scene);
+        let sources = self.sources.read();
+        let mut items = Vec::new();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.revision.load(Ordering::Relaxed).hash(&mut hasher);
+        if let Some(scene) = scene {
+            for it in scene.items.iter().filter(|i| i.visible) {
+                let Some(src) = sources.get(&it.source) else { continue };
+                let Some((texture, frame_id)) = src.frame() else { continue };
+                (it.source.as_str(), frame_id).hash(&mut hasher);
+                items.push(DrawItem { texture, rect: it.rect(), crop: it.crop(), opacity: it.opacity });
+            }
+        }
+        drop(sources);
+        drop(cfg);
+        let sig = hasher.finish();
+        let t = Instant::now();
+        if sig != *last_sig {
+            *last_sig = sig;
+            self.compositor.lock().render(&items, [0.0, 0.0, 0.0, 1.0])?;
+            let mut st = self.stats.lock();
+            st.frames_rendered += 1;
+            st.render_ms = t.elapsed().as_secs_f64() * 1000.0;
+        } else {
+            self.stats.lock().frames_skipped_unchanged += 1;
+        }
+        // El codificador recibe un frame en cada tick aunque no haya cambiado nada.
+        let mut session = self.session.lock();
+        if let Some(s) = session.as_mut() {
+            let canvas = self.compositor.lock().canvas.clone();
+            let (tex, view) = &s.ring[(s.frame % s.ring.len() as u64) as usize];
+            s.converter.convert(&canvas, view)?;
+            // PTS en la rejilla de frames del lienzo, siempre creciente: duraciones regulares.
+            let fps = self.config.read().video.fps.max(1) as i64;
+            let slot = (s.started.elapsed().as_nanos() as i64 * fps + 500_000_000) / 1_000_000_000;
+            let slot = slot.max(s.last_slot + 1);
+            s.last_slot = slot;
+            let pts = slot * 10_000_000 / fps;
+            if let Some(enc) = &s.encoder
+                && !enc.push(tex.clone(), pts)
+            {
+                self.stats.lock().encoder_dropped += 1;
+            }
+            s.frame += 1;
+        }
+        Ok(())
+    }
+
+    /// Arranca codificadores y reparto si no estaban ya (los comparten directo y grabación).
+    fn ensure_session(&self) -> Result<Arc<Outputs>> {
+        let mut guard = self.session.lock();
+        if let Some(s) = guard.as_ref() {
+            return Ok(s.outputs.clone());
+        }
+        let cfg = self.config.read().clone();
+        let v = &cfg.video;
+        let mut converter = Converter::new(&self.gpu, (v.width, v.height), (v.width, v.height), v.fps)?;
+        let ring = (0..12)
+            .map(|_| -> Result<_> {
+                let t = self.gpu.texture(v.width, v.height, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE)?;
+                let view = converter.output_view(&t)?;
+                Ok((t, view))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let _ = &mut converter;
+        let outputs = Arc::new(Outputs::default());
+        let info = StreamInfo {
+            width: v.width,
+            height: v.height,
+            fps: v.fps as f64,
+            video_kbps: v.kbps,
+            audio_kbps: cfg.audio.kbps,
+            sample_rate: SAMPLE_RATE,
+            channels: CHANNELS as u8,
+        };
+        *outputs.headers.lock() = vec![
+            MediaPacket { kind: PacketKind::Script, timestamp_ms: 0, keyframe: false, is_header: true, data: flv::metadata(&info) },
+            MediaPacket { kind: PacketKind::Audio, timestamp_ms: 0, keyframe: false, is_header: true, data: flv::aac_sequence_header(SAMPLE_RATE, CHANNELS as u8) },
+        ];
+        let (tx, rx) = unbounded::<MediaPacket>();
+        let started = Instant::now();
+        let video_tx = tx.clone();
+        let encoder = VideoEncoder::start(&self.gpu, VideoConfig { width: v.width, height: v.height, fps: v.fps, kbps: v.kbps, keyframe_secs: 2 }, move |frame| {
+            let ts = (frame.pts_100ns / 10_000) as u32;
+            let avc = flv::avc_frame(&frame.data, 0);
+            let header = avc.header.or_else(|| flv::avc_frame(frame.sequence_header.as_ref()?, 0).header);
+            if let Some(h) = header {
+                let _ = video_tx.send(MediaPacket { kind: PacketKind::Video, timestamp_ms: ts, keyframe: true, is_header: true, data: h });
+            }
+            if let Some(data) = avc.frame {
+                let _ = video_tx.send(MediaPacket { kind: PacketKind::Video, timestamp_ms: ts, keyframe: avc.keyframe, is_header: false, data });
+            }
+        })
+        .context("codificador de vídeo")?;
+        let stop_audio = Arc::new(AtomicBool::new(false));
+        let buffers: Vec<_> = self.audio.lock().iter().map(|(_, s)| s.buffer.clone()).collect();
+        let mixer = if buffers.is_empty() {
+            None
+        } else {
+            let mut aac = AacEncoder::new(SAMPLE_RATE, CHANNELS as u32, cfg.audio.kbps)?;
+            let audio_tx = tx.clone();
+            let block = (AAC_FRAME as i64 * 10_000_000) / SAMPLE_RATE as i64;
+            Some(audio::run_mixer(buffers, AAC_FRAME, started, stop_audio.clone(), move |pcm, pts| {
+                for f in aac.encode(&pcm, pts, block)? {
+                    let _ = audio_tx.send(MediaPacket {
+                        kind: PacketKind::Audio,
+                        timestamp_ms: (f.pts_100ns / 10_000) as u32,
+                        keyframe: false,
+                        is_header: false,
+                        data: flv::aac_frame(&f.data),
+                    });
+                }
+                Ok(())
+            })?)
+        };
+        drop(tx);
+        let out2 = outputs.clone();
+        let router = std::thread::Builder::new().name("reparto".into()).spawn(move || route(rx, &out2))?;
+        *guard = Some(Session {
+            encoder: Some(encoder),
+            stop_audio,
+            mixer,
+            router: Some(router),
+            started,
+            ring,
+            converter,
+            frame: 0,
+            last_slot: -1,
+            outputs: outputs.clone(),
+        });
+        Ok(outputs)
+    }
+
+    fn end_session_if_idle(&self) {
+        let mut guard = self.session.lock();
+        let idle = guard.as_ref().is_some_and(|s| s.outputs.broadcaster.read().is_none() && s.outputs.recorder.lock().is_none());
+        if !idle {
+            return;
+        }
+        let mut s = guard.take().unwrap();
+        drop(guard);
+        s.stop_audio.store(true, Ordering::Relaxed);
+        if let Some(m) = s.mixer.take() {
+            let _ = m.join();
+        }
+        if let Some(e) = s.encoder.take() {
+            e.stop();
+        }
+        if let Some(r) = s.router.take() {
+            let _ = r.join();
+        }
+    }
+}
+
+fn input_label(kind: &AudioKind) -> String {
+    match kind {
+        AudioKind::Mic => audio::Input::Mic.label(),
+        AudioKind::Desktop => audio::Input::Desktop.label(),
+        AudioKind::App { exe } => audio::Input::App(exe.clone()).label(),
+    }
+}
+
+/// Reparte cada paquete a la emisión y a la grabación. No sale nada hasta la primera cabecera AVC.
+fn route(rx: Receiver<MediaPacket>, outputs: &Outputs) {
+    let mut have_video_header = false;
+    for p in rx {
+        if p.kind == PacketKind::Video && p.is_header {
+            have_video_header = true;
+            let mut h = outputs.headers.lock();
+            h.retain(|x| x.kind != PacketKind::Video);
+            h.push(p.clone());
+        } else if !have_video_header {
+            continue;
+        }
+        if let Some(b) = outputs.broadcaster.read().as_ref() {
+            b.push(&p);
+        }
+        if let Some(r) = outputs.recorder.lock().as_ref() {
+            r.push(&p);
+        }
+    }
+}

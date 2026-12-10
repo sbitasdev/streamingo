@@ -112,3 +112,73 @@ impl Drop for Capture {
         let _ = self.pool.Close();
     }
 }
+
+/// Monitores en el orden de Windows (el 0 es el principal).
+pub fn monitors() -> Vec<HMONITOR> {
+    use windows::Win32::Foundation::{LPARAM, RECT};
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, MONITORINFO};
+    use windows::core::BOOL;
+    unsafe extern "system" fn cb(m: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+        unsafe { (*(data.0 as *mut Vec<HMONITOR>)).push(m) };
+        true.into()
+    }
+    let mut list: Vec<HMONITOR> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(cb), LPARAM(&mut list as *mut _ as isize));
+        // El principal primero (MONITORINFOF_PRIMARY = 1).
+        list.sort_by_key(|m| {
+            let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(*m, &mut info);
+            info.dwFlags & 1 == 0
+        });
+    }
+    list
+}
+
+/// Ventana visible cuyo ejecutable o título contiene `matches` (sin distinguir mayúsculas).
+pub fn find_window(matches: &str) -> Option<HWND> {
+    use windows::Win32::Foundation::{CloseHandle, LPARAM};
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible};
+    use windows::core::{BOOL, PWSTR};
+    struct Search {
+        needle: String,
+        found: Option<HWND>,
+    }
+    unsafe extern "system" fn cb(hwnd: HWND, data: LPARAM) -> BOOL {
+        unsafe {
+            let s = &mut *(data.0 as *mut Search);
+            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                return true.into();
+            }
+            let mut title = [0u16; 256];
+            let n = GetWindowTextW(hwnd, &mut title);
+            if n == 0 {
+                return true.into();
+            }
+            let title = String::from_utf16_lossy(&title[..n as usize]).to_lowercase();
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            let mut exe = String::new();
+            if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                let mut buf = [0u16; 512];
+                let mut len = buf.len() as u32;
+                if QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok() {
+                    let path = String::from_utf16_lossy(&buf[..len as usize]);
+                    exe = path.rsplit('\\').next().unwrap_or("").to_lowercase();
+                }
+                let _ = CloseHandle(h);
+            }
+            if exe.contains(&s.needle) || title.contains(&s.needle) {
+                s.found = Some(hwnd);
+                return false.into();
+            }
+            true.into()
+        }
+    }
+    let mut s = Search { needle: matches.to_lowercase(), found: None };
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut s as *mut _ as isize));
+    }
+    s.found
+}

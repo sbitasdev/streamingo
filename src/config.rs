@@ -1,0 +1,262 @@
+//! Configuración: escenas, fuentes, audio y destinos, en `%APPDATA%\NoOBS\config.json`.
+//! Las claves de emisión no van aquí: ver `secrets.rs`.
+
+use crate::compositor::{Crop, Rect};
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Config {
+    pub video: VideoSettings,
+    pub audio: AudioSettings,
+    pub sources: Vec<SourceConfig>,
+    pub scenes: Vec<Scene>,
+    pub current_scene: String,
+    pub destinations: Vec<DestinationConfig>,
+    pub recording: RecordingSettings,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct VideoSettings {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub kbps: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AudioSettings {
+    pub kbps: u32,
+    pub inputs: Vec<AudioInputConfig>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AudioKind {
+    Mic,
+    Desktop,
+    App { exe: String },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct AudioInputConfig {
+    pub name: String,
+    #[serde(flatten)]
+    pub kind: AudioKind,
+    #[serde(default)]
+    pub gain_db: f32,
+    #[serde(default)]
+    pub muted: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SourceKind {
+    /// Monitor por índice (0 = principal).
+    Monitor { index: usize },
+    /// Ventana cuyo ejecutable (o título) contiene el texto.
+    Window { matches: String },
+    Camera { device: Option<String> },
+    Image { path: String },
+    Color { bgra: [u8; 4] },
+    Web { url: String, width: u32, height: u32 },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct SourceConfig {
+    pub name: String,
+    #[serde(flatten)]
+    pub kind: SourceKind,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Scene {
+    pub name: String,
+    pub items: Vec<SceneItem>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct SceneItem {
+    pub source: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    #[serde(default)]
+    pub crop: [u32; 4],
+    #[serde(default = "one")]
+    pub opacity: f32,
+    #[serde(default = "yes")]
+    pub visible: bool,
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl SceneItem {
+    pub fn rect(&self) -> Rect {
+        Rect { x: self.x, y: self.y, w: self.w, h: self.h }
+    }
+
+    pub fn crop(&self) -> Crop {
+        let [left, top, right, bottom] = self.crop;
+        Crop { left, top, right, bottom }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct DestinationConfig {
+    pub name: String,
+    pub url: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RecordingSettings {
+    pub folder: String,
+}
+
+impl Default for VideoSettings {
+    fn default() -> Self {
+        Self { width: 1920, height: 1080, fps: 60, kbps: 6000 }
+    }
+}
+
+impl Default for AudioSettings {
+    fn default() -> Self {
+        Self { kbps: 160, inputs: vec![AudioInputConfig { name: "Micro".into(), kind: AudioKind::Mic, gain_db: 0.0, muted: false }] }
+    }
+}
+
+impl Default for RecordingSettings {
+    fn default() -> Self {
+        let videos = std::env::var("USERPROFILE").map(|p| format!("{p}\\Videos")).unwrap_or_else(|_| ".".into());
+        Self { folder: videos }
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            video: VideoSettings::default(),
+            audio: AudioSettings::default(),
+            sources: vec![SourceConfig { name: "Pantalla".into(), kind: SourceKind::Monitor { index: 0 } }],
+            scenes: vec![Scene {
+                name: "Escena".into(),
+                items: vec![SceneItem { source: "Pantalla".into(), x: 0.0, y: 0.0, w: 1920.0, h: 1080.0, crop: [0; 4], opacity: 1.0, visible: true }],
+            }],
+            current_scene: "Escena".into(),
+            destinations: vec![
+                DestinationConfig { name: "Twitch".into(), url: "rtmp://live.twitch.tv/app".into(), enabled: true },
+                DestinationConfig { name: "Kick".into(), url: "rtmps://fa723fc1b171.global-contribute.live-video.net/app".into(), enabled: false },
+            ],
+            recording: RecordingSettings::default(),
+        }
+    }
+}
+
+pub fn config_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("NOOBS_CONFIG_DIR") {
+        return d.into();
+    }
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| ".".into());
+    base.join("NoOBS")
+}
+
+impl Config {
+    pub fn load_from(path: &std::path::Path) -> Result<Self> {
+        let text = std::fs::read_to_string(path).with_context(|| format!("no se pudo leer {}", path.display()))?;
+        let cfg: Config = serde_json::from_str(&text).with_context(|| format!("{} no es válido", path.display()))?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Carga la configuración; si no existe, crea la de por defecto.
+    pub fn load() -> Result<Self> {
+        let path = config_dir().join("config.json");
+        if !path.exists() {
+            let cfg = Config::default();
+            cfg.save()?;
+            return Ok(cfg);
+        }
+        Self::load_from(&path)
+    }
+
+    /// Guarda de forma atómica (archivo temporal + renombrar): nunca queda a medias.
+    pub fn save(&self) -> Result<()> {
+        let dir = config_dir();
+        std::fs::create_dir_all(&dir)?;
+        let tmp = dir.join("config.json.tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
+        std::fs::rename(&tmp, dir.join("config.json"))?;
+        Ok(())
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        for s in &self.scenes {
+            for i in &s.items {
+                if !self.sources.iter().any(|src| src.name == i.source) {
+                    anyhow::bail!("la escena «{}» usa la fuente «{}», que no existe", s.name, i.source);
+                }
+            }
+        }
+        if !self.scenes.iter().any(|s| s.name == self.current_scene) && !self.scenes.is_empty() {
+            anyhow::bail!("la escena actual «{}» no existe", self.current_scene);
+        }
+        Ok(())
+    }
+
+    pub fn scene(&self, name: &str) -> Option<&Scene> {
+        self.scenes.iter().find(|s| s.name == name)
+    }
+
+    pub fn scene_mut(&mut self, name: &str) -> Option<&mut Scene> {
+        self.scenes.iter_mut().find(|s| s.name == name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_ida_y_vuelta() {
+        let mut cfg = Config::default();
+        cfg.sources.push(SourceConfig { name: "Cam".into(), kind: SourceKind::Camera { device: Some("NVIDIA".into()) } });
+        cfg.audio.inputs.push(AudioInputConfig { name: "Juego".into(), kind: AudioKind::App { exe: "League of Legends.exe".into() }, gain_db: -6.0, muted: false });
+        let text = serde_json::to_string_pretty(&cfg).unwrap();
+        assert!(text.contains("\"kind\": \"camera\""));
+        assert!(text.contains("\"exe\": \"League of Legends.exe\""));
+        let back: Config = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, cfg);
+    }
+
+    #[test]
+    fn campos_que_faltan_toman_su_valor_por_defecto() {
+        let cfg: Config = serde_json::from_str(r#"{"sources":[{"name":"P","kind":"monitor","index":0}],
+            "scenes":[{"name":"A","items":[{"source":"P","x":0,"y":0,"w":10,"h":10}]}],"current_scene":"A"}"#)
+        .unwrap();
+        assert_eq!(cfg.video.fps, 60);
+        assert_eq!(cfg.scenes[0].items[0].opacity, 1.0);
+        assert!(cfg.scenes[0].items[0].visible);
+        cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn detecta_fuentes_que_no_existen() {
+        let mut cfg = Config::default();
+        cfg.scenes[0].items[0].source = "Nada".into();
+        assert!(cfg.validate().is_err());
+    }
+}

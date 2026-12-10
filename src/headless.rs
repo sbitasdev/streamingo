@@ -1,0 +1,77 @@
+//! `noobs run`: el motor sin interfaz, para pruebas y para automatizar.
+//!
+//!   noobs run --config escena.json --secs 10 --snapshot lienzo.png --record
+//!   noobs run --secs 30 --rtmp rtmp://127.0.0.1:1935/app        (clave en NOOBS_STREAM_KEY)
+
+use crate::config::Config;
+use crate::engine::Engine;
+use crate::output::Destination;
+use anyhow::{Context, Result};
+use std::time::{Duration, Instant};
+
+pub fn run(args: &[String]) -> Result<()> {
+    let mut config = None;
+    let mut secs = 5u64;
+    let mut snapshot = None;
+    let mut record = false;
+    let mut rtmp = Vec::new();
+    let mut scene_after = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut val = || it.next().cloned().with_context(|| format!("falta el valor de {a}"));
+        match a.as_str() {
+            "--config" => config = Some(val()?),
+            "--secs" => secs = val()?.parse()?,
+            "--snapshot" => snapshot = Some(val()?),
+            "--record" => record = true,
+            "--rtmp" => rtmp.push(val()?),
+            // Cambia de escena a mitad de la prueba: --switch "Nombre"
+            "--switch" => scene_after = Some(val()?),
+            other => anyhow::bail!("opción desconocida: {other}"),
+        }
+    }
+    let cfg = match &config {
+        Some(p) => Config::load_from(std::path::Path::new(p))?,
+        None => Config::load()?,
+    };
+    // En pruebas no se toca la configuración guardada del usuario.
+    unsafe { std::env::set_var("NOOBS_NO_SAVE", "1") };
+    let engine = Engine::start(cfg)?;
+    if !rtmp.is_empty() {
+        let key = std::env::var("NOOBS_STREAM_KEY").unwrap_or_else(|_| "prueba".into());
+        let dests = rtmp.iter().map(|u| Destination { name: u.clone(), url: u.clone(), key: key.clone() }).collect();
+        engine.start_with_destinations(dests)?;
+    }
+    if record {
+        println!("Grabando en {}", engine.start_recording()?);
+    }
+    let start = Instant::now();
+    let mut switched = false;
+    while start.elapsed() < Duration::from_secs(secs) {
+        std::thread::sleep(Duration::from_millis(250));
+        if !switched && start.elapsed() > Duration::from_secs(secs / 2) {
+            switched = true;
+            if let Some(s) = &scene_after {
+                engine.set_scene(s)?;
+                println!("Escena → {s}");
+            }
+        }
+    }
+    if let Some(p) = &snapshot {
+        engine.snapshot(p)?;
+        println!("Lienzo guardado en {p}");
+    }
+    let stats = engine.stats();
+    if let Some(p) = engine.stop_recording() {
+        println!("Grabación: {p}");
+    }
+    for s in engine.stream_statuses() {
+        println!("{}: {} kB, {} descartados", s.name, s.bytes_sent.load(std::sync::atomic::Ordering::Relaxed) / 1000, s.dropped_frames.load(std::sync::atomic::Ordering::Relaxed));
+    }
+    engine.shutdown();
+    println!(
+        "Motor: {:.1} fps, {} frames dibujados, {} sin cambios (no redibujados), último dibujo {:.2} ms, {} descartados por el codificador",
+        stats.fps, stats.frames_rendered, stats.frames_skipped_unchanged, stats.render_ms, stats.encoder_dropped
+    );
+    Ok(())
+}
