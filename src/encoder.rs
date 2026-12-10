@@ -103,6 +103,20 @@ fn find_encoders() -> Result<Vec<IMFActivate>> {
     }
 }
 
+/// Fabricante de la gráfica del dispositivo D3D11, como "VEN_10DE" (NVIDIA).
+fn adapter_vendor(gpu: &Gpu) -> Option<String> {
+    use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+    let desc = unsafe { gpu.device.cast::<IDXGIDevice>().ok()?.GetAdapter().ok()?.GetDesc().ok()? };
+    Some(format!("VEN_{:04X}", desc.VendorId))
+}
+
+fn vendor_of(a: &IMFActivate) -> Option<String> {
+    let mut buf = [0u16; 64];
+    let mut len = 0u32;
+    unsafe { a.GetString(&MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, &mut buf, Some(&mut len)) }.ok()?;
+    Some(String::from_utf16_lossy(&buf[..len as usize]))
+}
+
 fn friendly_name(a: &IMFActivate) -> String {
     let mut buf = [0u16; 256];
     let mut len = 0u32;
@@ -121,17 +135,27 @@ struct Mft {
 }
 
 fn create_mft(gpu: &Gpu, cfg: &VideoConfig) -> Result<(Mft, String)> {
-    let encoders = find_encoders()?;
+    let mut encoders = find_encoders()?;
+    // Primero el codificador de la gráfica donde se dibuja (con varias GPU, los de las
+    // otras fallan al recibir nuestras texturas).
+    let ours = adapter_vendor(gpu);
+    let on_our_gpu = |a: &IMFActivate| ours.as_ref().is_some_and(|v| vendor_of(a).is_some_and(|x| x.eq_ignore_ascii_case(v)));
+    encoders.sort_by_key(|a| !on_our_gpu(a));
     if encoders.is_empty() {
         bail!("no hay codificador H.264 por hardware (¿drivers de la gráfica?)");
     }
     let mut last = anyhow!("ningún codificador aceptó la configuración");
     for activate in encoders {
         let name = friendly_name(&activate);
+        let ours = on_our_gpu(&activate);
         match configure(gpu, cfg, &activate) {
             Ok(mft) => return Ok((mft, name)),
             Err(e) => {
-                log::warn!("{name} no sirve: {e:#}");
+                if ours {
+                    log::warn!("{name} no sirve: {e:#}");
+                } else {
+                    log::debug!("{name} (otra gráfica) no sirve: {e:#}");
+                }
                 last = e;
                 let _ = unsafe { activate.ShutdownObject() };
             }
@@ -171,7 +195,10 @@ fn configure(gpu: &Gpu, cfg: &VideoConfig, activate: &IMFActivate) -> Result<Mft
             set(&CODECAPI_AVEncVideoMaxQP, 51, "QP máximo");
             set(&CODECAPI_AVEncMPVGOPSize, cfg.fps * cfg.keyframe_secs, "intervalo de keyframes");
             // Sin B-frames: PTS = DTS, menos latencia y nada que reordenar.
-            set(&CODECAPI_AVEncMPVDefaultBPictureCount, 0, "B-frames");
+            // (NVENC no deja tocarlo, pero ya viene sin B-frames: no es un error.)
+            if codec.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &variant_u32(0)).is_err() {
+                log::debug!("el codificador no deja fijar los B-frames");
+            }
         }
 
         // El tipo de salida va antes que el de entrada en los codificadores.
