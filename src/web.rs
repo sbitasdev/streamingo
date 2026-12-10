@@ -19,7 +19,9 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 use webview2_com::Microsoft::Web::WebView2::Win32 as wv;
-use webview2_com::{CoreWebView2EnvironmentOptions, CreateCoreWebView2CompositionControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler};
+use std::cell::Cell;
+use std::rc::Rc;
+use webview2_com::{CoreWebView2EnvironmentOptions, CreateCoreWebView2CompositionControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler};
 use windows::Foundation::Numerics::Vector2;
 use windows::Graphics::Capture::GraphicsCaptureItem;
 use windows::UI::Composition::{Compositor, Visual};
@@ -66,6 +68,11 @@ impl Drop for WebSource {
     }
 }
 
+/// La URL sin parámetros, para el registro: los parámetros pueden llevar sesiones privadas.
+fn short(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or(url)
+}
+
 fn wv_err(e: webview2_com::Error) -> anyhow::Error {
     anyhow!("WebView2: {e:?}")
 }
@@ -76,16 +83,16 @@ fn user_data_folder() -> String {
 }
 
 impl WebSource {
-    pub fn open(gpu: &Gpu, url: &str, width: u32, height: u32) -> Result<Self> {
+    pub fn open(gpu: &Gpu, url: &str, width: u32, height: u32, css: Option<&str>) -> Result<Self> {
         let capture = Arc::new(Mutex::new(None));
         let (ready_tx, ready_rx) = mpsc::channel::<Result<u32>>();
-        let (cap, g, u) = (capture.clone(), gpu.clone(), url.to_owned());
-        let thread = std::thread::Builder::new().name(format!("web {url}")).spawn(move || {
+        let (cap, g, u, css) = (capture.clone(), gpu.clone(), url.to_owned(), css.map(str::to_owned));
+        let thread = std::thread::Builder::new().name(format!("web {}", short(url))).spawn(move || {
             let tid = unsafe { GetCurrentThreadId() };
-            match host(&g, &u, width, height, &cap) {
+            match host(&g, &u, width, height, css.as_deref(), &cap) {
                 Ok(guard) => {
                     let _ = ready_tx.send(Ok(tid));
-                    pump();
+                    pump(&guard);
                     drop(guard);
                 }
                 Err(e) => {
@@ -95,24 +102,37 @@ impl WebSource {
             cap.lock().take();
         })?;
         let thread_id = ready_rx.recv_timeout(Duration::from_secs(20)).map_err(|_| anyhow!("WebView2 no arrancó a tiempo"))??;
-        log::info!("fuente web {url} ({width}x{height})");
+        log::info!("fuente web {} ({width}x{height})", short(url));
         Ok(Self { capture, thread_id, thread: Some(thread) })
     }
 }
 
-fn pump() {
+/// Bucle de mensajes del hilo. Cada 5 s, si la página no cargó (servidor de overlays
+/// aún apagado, sin internet…), se vuelve a intentar.
+fn pump(h: &Hosted) {
     let mut msg = MSG::default();
     unsafe {
+        let timer = SetTimer(None, 0, 5000, None);
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if msg.message == WM_TIMER && msg.hwnd.is_invalid() {
+                if h.failed.get() {
+                    let _ = h.webview.Navigate(&windows62::core::HSTRING::from(h.url.as_str()));
+                }
+                continue;
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        let _ = KillTimer(None, timer);
     }
 }
 
 /// Lo que hay que mantener vivo mientras la fuente existe.
 struct Hosted {
     controller: wv::ICoreWebView2Controller,
+    webview: wv::ICoreWebView2,
+    url: String,
+    failed: Rc<Cell<bool>>,
     _composition: wv::ICoreWebView2CompositionController,
     _target: windows::UI::Composition::Desktop::DesktopWindowTarget,
     _queue: windows::System::DispatcherQueueController,
@@ -128,7 +148,7 @@ impl Drop for Hosted {
     }
 }
 
-fn host(gpu: &Gpu, url: &str, width: u32, height: u32, capture: &Mutex<Option<Capture>>) -> Result<Hosted> {
+fn host(gpu: &Gpu, url: &str, width: u32, height: u32, css: Option<&str>, capture: &Mutex<Option<Capture>>) -> Result<Hosted> {
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().context("COM STA")?;
         let queue = CreateDispatcherQueueController(DispatcherQueueOptions {
@@ -204,11 +224,44 @@ fn host(gpu: &Gpu, url: &str, width: u32, height: u32, capture: &Mutex<Option<Ca
         composition.SetRootVisualTarget(&root62)?;
 
         let webview = controller.CoreWebView2()?;
+        // El "CSS personalizado" de OBS: se inyecta en cada documento antes de que cargue.
+        if let Some(css) = css {
+            let js = format!(
+                "(()=>{{const s=document.createElement('style');s.textContent={};const add=()=>(document.head||document.documentElement).appendChild(s);document.readyState==='loading'?document.addEventListener('DOMContentLoaded',add):add();}})();",
+                serde_json::to_string(css)?
+            );
+            webview.AddScriptToExecuteOnDocumentCreated(&windows62::core::HSTRING::from(js), None)?;
+        }
+        // Si la página falla, se deja en blanco (transparente) en vez de la página de error.
+        let failed = Rc::new(Cell::new(false));
+        let f2 = failed.clone();
+        let handler = NavigationCompletedEventHandler::create(Box::new(move |wv: Option<wv::ICoreWebView2>, args: Option<wv::ICoreWebView2NavigationCompletedEventArgs>| {
+            let (Some(wv), Some(args)) = (wv, args) else { return Ok(()) };
+            let mut ok = windows62::core::BOOL(0);
+            args.IsSuccess(&mut ok)?;
+            if !ok.as_bool() {
+                if !f2.get() {
+                    log::warn!("fuente web sin cargar; se reintenta cada 5 s");
+                }
+                f2.set(true);
+                wv.Navigate(&windows62::core::HSTRING::from("about:blank"))?;
+            } else {
+                let mut src = windows62::core::PWSTR::null();
+                wv.Source(&mut src)?;
+                let source = webview2_com::take_pwstr(src);
+                if source != "about:blank" {
+                    f2.set(false);
+                }
+            }
+            Ok(())
+        }));
+        let mut token = 0i64;
+        webview.add_NavigationCompleted(&handler, &mut token)?;
         webview.Navigate(&windows62::core::HSTRING::from(url))?;
 
         let visual: Visual = root.cast()?;
         let item = GraphicsCaptureItem::CreateFromVisual(&visual)?;
         *capture.lock() = Some(Capture::start(gpu, Target::Item(item))?);
-        Ok(Hosted { controller, _composition: composition, _target: target, _queue: queue, hwnd })
+        Ok(Hosted { controller, webview, url: url.to_owned(), failed, _composition: composition, _target: target, _queue: queue, hwnd })
     }
 }

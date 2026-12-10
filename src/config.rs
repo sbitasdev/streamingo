@@ -65,7 +65,18 @@ pub enum SourceKind {
     Camera { device: Option<String> },
     Image { path: String },
     Color { bgra: [u8; 4] },
-    Web { url: String, width: u32, height: u32 },
+    Web {
+        url: String,
+        width: u32,
+        height: u32,
+        /// CSS que se inyecta en la página (el "CSS personalizado" de OBS).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        css: Option<String>,
+        /// Como «apagar la fuente cuando no está visible» de OBS: solo existe mientras
+        /// se ve en la escena activa (ahorra memoria y conexiones).
+        #[serde(default)]
+        shutdown: bool,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

@@ -420,8 +420,12 @@ impl Inner {
 
     fn open_missing_sources(&self) {
         let cfg = self.config.read().clone();
+        // Lo que se ve ahora mismo: las fuentes web con «shutdown» solo viven mientras tanto.
+        let on_screen: Vec<&str> = cfg.scene(&cfg.current_scene).map(|s| s.items.iter().filter(|i| i.visible).map(|i| i.source.as_str()).collect()).unwrap_or_default();
+        let lazy = |s: &crate::config::SourceConfig| matches!(s.kind, SourceKind::Web { shutdown: true, .. }) && !on_screen.contains(&s.name.as_str());
+        self.sources.write().retain(|name, _| !cfg.sources.iter().any(|s| &s.name == name && lazy(s)));
         for s in &cfg.sources {
-            if self.sources.read().contains_key(&s.name) {
+            if self.sources.read().contains_key(&s.name) || lazy(s) {
                 continue;
             }
             let opened: Result<Arc<dyn VideoSource>> = (|| {
@@ -437,7 +441,7 @@ impl Inner {
                     SourceKind::Camera { device } => Arc::new(sources::camera_source(&self.gpu, device.as_deref())?) as Arc<dyn VideoSource>,
                     SourceKind::Image { path } => Arc::from(sources::image_source(&self.gpu, path)?),
                     SourceKind::Color { bgra } => Arc::from(sources::color_source(&self.gpu, *bgra)?),
-                    SourceKind::Web { url, width, height } => Arc::new(crate::web::WebSource::open(&self.gpu, url, *width, *height)?),
+                    SourceKind::Web { url, width, height, css, .. } => Arc::new(crate::web::WebSource::open(&self.gpu, url, *width, *height, css.as_deref())?),
                 })
             })();
             match opened {

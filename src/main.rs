@@ -17,6 +17,7 @@ mod flv;
 mod gpu;
 mod headless;
 mod logging;
+mod obs_import;
 mod obsws;
 mod output;
 mod recorder;
@@ -34,7 +35,8 @@ const HELP: &str = "Uso:
   noobs run [--config archivo] [--secs N] [--snapshot lienzo.png] [--record] [--rtmp url] [--ws] [--switch escena]
   noobs selftest --secs 10 --flv prueba.flv [--mic] [--desktop] [--app programa.exe] [--rtmp url]
   noobs sink --port 1935 --dir carpeta        receptor RTMP local para pruebas
-  noobs devices                               cámaras y monitores";
+  noobs devices                               cámaras y monitores
+  noobs import-obs [--coleccion X] [--perfil Y] [--salida archivo] [--claves]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -49,6 +51,7 @@ fn main() {
         Some("selftest") => selftest::Options::parse(&args[1..]).and_then(selftest::run),
         Some("sink") => sink::run(&args[1..]),
         Some("run") => headless::run(&args[1..]),
+        Some("import-obs") => obs_import::run(&args[1..]),
         Some("devices") => {
             println!("Cámaras: {:?}", sources::list_cameras());
             println!("Monitores: {}", capture::monitors().len());
