@@ -57,7 +57,11 @@ pub struct AudioSettings {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AudioKind {
-    Mic,
+    /// `device`: id o parte del nombre; sin él, el micro predeterminado de Windows.
+    Mic {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
+    },
     Desktop,
     App { exe: String },
     /// El sonido de las fuentes web (alertas, música de los overlays).
@@ -168,7 +172,7 @@ impl Default for VideoSettings {
 
 impl Default for AudioSettings {
     fn default() -> Self {
-        Self { kbps: 160, inputs: vec![AudioInputConfig { name: "Micro".into(), kind: AudioKind::Mic, gain_db: 0.0, muted: false }] }
+        Self { kbps: 160, inputs: vec![AudioInputConfig { name: "Micro".into(), kind: AudioKind::Mic { device: None }, gain_db: 0.0, muted: false }] }
     }
 }
 
@@ -262,6 +266,16 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn micro_antiguo_y_concreto() {
+        let old: AudioInputConfig = serde_json::from_str(r#"{"name":"Micro","kind":"mic"}"#).unwrap();
+        assert_eq!(old.kind, AudioKind::Mic { device: None });
+        let new: AudioInputConfig = serde_json::from_str(r#"{"name":"Micro","kind":"mic","device":"NVIDIA Broadcast"}"#).unwrap();
+        assert_eq!(new.kind, AudioKind::Mic { device: Some("NVIDIA Broadcast".into()) });
+        // Sin dispositivo no se escribe el campo: el JSON queda como antes.
+        assert!(!serde_json::to_string(&old).unwrap().contains("device"));
+    }
+
     use super::*;
 
     #[test]

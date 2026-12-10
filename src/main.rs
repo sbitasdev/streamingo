@@ -78,6 +78,10 @@ fn main() {
         Some("devices") => {
             println!("Cámaras: {:?}", sources::list_cameras());
             println!("Monitores: {}", capture::monitors().len());
+            println!("Micros:");
+            for (id, name) in audio::capture_devices() {
+                println!("  {name}    ({id})");
+            }
             Ok(())
         }
         _ => {

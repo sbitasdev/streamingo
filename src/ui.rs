@@ -2,7 +2,7 @@
 //! emitir, grabar y claves. Sin WebView ni frameworks: arranca al instante y apenas pesa.
 
 use crate::compositor::{Compositor, Crop, DrawItem, Rect, texture_from_pixels};
-use crate::config::{Config, SourceConfig, SourceKind};
+use crate::config::{AudioKind, Config, SourceConfig, SourceKind};
 use crate::editor;
 use crate::engine::{Engine, Event};
 use crate::output::DestState;
@@ -302,7 +302,8 @@ impl App {
         let cfg = self.engine.config();
         for (i, input) in cfg.audio.inputs.iter().enumerate() {
             let i = i as i32;
-            child(self.hwnd, w!("STATIC"), &input.name, WINDOW_STYLE(0x0C), ID_AUDIO_LABEL + i);
+            // SS_NOTIFY (0x100): para que el clic derecho llegue con el menú de la entrada.
+            child(self.hwnd, w!("STATIC"), &format!("{}  ▾", input.name), WINDOW_STYLE(0x0C | 0x100), ID_AUDIO_LABEL + i);
             let meter = child(self.hwnd, PROGRESS_CLASSW, "", WINDOW_STYLE(PBS_SMOOTH), ID_AUDIO_METER + i);
             unsafe {
                 SendMessageW(meter, PBM_SETRANGE32, Some(WPARAM(0)), Some(LPARAM(1000)));
@@ -452,6 +453,14 @@ impl App {
                     engine.update_config(|c| *c = cfg)?;
                     self.refresh_lists();
                     self.rebuild_audio();
+                }
+                _ if (ID_AUDIO_LABEL..ID_AUDIO_LABEL + 100).contains(&id) && code == 0 => {
+                    // Clic normal en el nombre: el mismo menú, bajo el ratón.
+                    let mut pt = POINT::default();
+                    unsafe {
+                        let _ = GetCursorPos(&mut pt);
+                    }
+                    self.audio_menu((id - ID_AUDIO_LABEL) as usize, (pt.x, pt.y));
                 }
                 _ if (ID_AUDIO_MUTE..ID_AUDIO_MUTE + 100).contains(&id) => {
                     let i = (id - ID_AUDIO_MUTE) as usize;
@@ -732,6 +741,8 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                         a.source_menu(at, keyboard);
                     } else if from == item(hwnd, ID_SCENES) {
                         a.scene_menu(at, keyboard);
+                    } else if let Some(i) = (0..a.audio_rows as i32).find(|i| from == item(hwnd, ID_AUDIO_LABEL + i)) {
+                        a.audio_menu(i as usize, at);
                     }
                 }
                 LRESULT(0)
@@ -1546,5 +1557,150 @@ impl App {
             }
         }
         self.refresh_lists();
+    }
+}
+
+// ------------------------------------------------------------------ mezclador
+
+const MENU_AUDIO_DEFAULT_MIC: u32 = 3000;
+const MENU_AUDIO_MIC: u32 = 3001;
+const MENU_AUDIO_VOLUME: u32 = 3100;
+const MENU_AUDIO_RENAME: u32 = 3101;
+const MENU_AUDIO_REMOVE: u32 = 3102;
+const MENU_AUDIO_ADD_MIC: u32 = 3103;
+const MENU_AUDIO_ADD_DESKTOP: u32 = 3104;
+const MENU_AUDIO_ADD_WEB: u32 = 3105;
+const MENU_AUDIO_ADD_APP: u32 = 3200;
+
+impl App {
+    /// Menú de una entrada del mezclador: dispositivo, volumen, nombre, añadir y quitar.
+    fn audio_menu(&mut self, row: usize, at: (i32, i32)) {
+        let cfg = self.engine.config();
+        let Some(input) = cfg.audio.inputs.get(row).cloned() else { return };
+        let mics = crate::audio::capture_devices();
+        // Programas con ventana, para capturar solo su sonido.
+        let own = std::process::id();
+        let mut apps: Vec<String> = crate::capture::list_windows()
+            .into_iter()
+            .filter(|(h, exe, _)| {
+                let mut pid = 0;
+                unsafe { GetWindowThreadProcessId(*h, Some(&mut pid)) };
+                pid != own && !exe.is_empty() && exe != "explorer.exe" && exe != "textinputhost.exe" && exe != "applicationframehost.exe"
+            })
+            .map(|(_, exe, _)| exe)
+            .collect();
+        apps.sort();
+        apps.dedup();
+        apps.truncate(MAX_MENU_ITEMS);
+        let has_web = cfg.audio.inputs.iter().any(|i| i.kind == AudioKind::Web);
+        let cmd = unsafe {
+            let menu = CreatePopupMenu().unwrap_or_default();
+            if let AudioKind::Mic { device } = &input.kind {
+                let sub = CreatePopupMenu().unwrap_or_default();
+                menu_add(sub, MENU_AUDIO_DEFAULT_MIC, "Predeterminado de Windows", true);
+                if device.is_none() {
+                    let _ = CheckMenuItem(sub, MENU_AUDIO_DEFAULT_MIC, MF_CHECKED.0);
+                }
+                menu_sep(sub);
+                for (i, (id, name)) in mics.iter().enumerate().take(MAX_MENU_ITEMS) {
+                    let cmd = MENU_AUDIO_MIC + i as u32;
+                    menu_add(sub, cmd, name, true);
+                    if device.as_deref().is_some_and(|d| d == id || name.to_lowercase().contains(&d.to_lowercase())) {
+                        let _ = CheckMenuItem(sub, cmd, MF_CHECKED.0);
+                    }
+                }
+                menu_sub(menu, sub, "Micrófono");
+                menu_sep(menu);
+            }
+            menu_add(menu, MENU_AUDIO_VOLUME, &format!("Volumen… ({:+.1} dB)", input.gain_db), true);
+            menu_add(menu, MENU_AUDIO_RENAME, "Renombrar…", true);
+            menu_sep(menu);
+            let add = CreatePopupMenu().unwrap_or_default();
+            menu_add(add, MENU_AUDIO_ADD_MIC, "Micrófono", true);
+            menu_add(add, MENU_AUDIO_ADD_DESKTOP, "Sonido del escritorio (todo)", true);
+            menu_add(add, MENU_AUDIO_ADD_WEB, "Sonido de las fuentes web", !has_web);
+            let app = CreatePopupMenu().unwrap_or_default();
+            for (i, exe) in apps.iter().enumerate() {
+                menu_add(app, MENU_AUDIO_ADD_APP + i as u32, exe, true);
+            }
+            if apps.is_empty() {
+                menu_add(app, 0, "(no hay programas con ventana)", false);
+            }
+            menu_sub(add, app, "Solo un programa");
+            menu_sub(menu, add, "Añadir entrada");
+            menu_add(menu, MENU_AUDIO_REMOVE, &format!("Quitar «{}»", input.name), true);
+            popup(self.hwnd, menu, at)
+        };
+        if cmd == 0 {
+            return;
+        }
+        let name = input.name.clone();
+        let result: Result<()> = (|| {
+            let set_kind = |this: &Self, kind: AudioKind| {
+                this.edit(|c| {
+                    let i = c.audio.inputs.iter_mut().find(|i| i.name == name).ok_or_else(|| anyhow::anyhow!("la entrada ya no existe"))?;
+                    i.kind = kind;
+                    Ok(())
+                })
+            };
+            let add = |this: &Self, base: &str, kind: AudioKind| {
+                this.edit(|c| {
+                    let n = editor::unique_name(c.audio.inputs.iter().map(|i| i.name.as_str()), base);
+                    c.audio.inputs.push(crate::config::AudioInputConfig { name: n, kind, gain_db: 0.0, muted: false });
+                    Ok(())
+                })
+            };
+            match cmd {
+                MENU_AUDIO_DEFAULT_MIC => set_kind(self, AudioKind::Mic { device: None })?,
+                _ if (MENU_AUDIO_MIC..MENU_AUDIO_MIC + 99).contains(&cmd) => {
+                    let (id, _) = &mics[(cmd - MENU_AUDIO_MIC) as usize];
+                    set_kind(self, AudioKind::Mic { device: Some(id.clone()) })?;
+                }
+                MENU_AUDIO_VOLUME => {
+                    let Some(v) = self.ask("Volumen", &format!("Volumen de «{name}» en dB (0 = sin cambio, −6 = la mitad, +6 = el doble):"), &format!("{:.1}", input.gain_db)) else { return Ok(()) };
+                    let db: f32 = v.replace(',', ".").replace('−', "-").trim_end_matches("dB").trim().parse().map_err(|_| anyhow::anyhow!("«{v}» no es un número"))?;
+                    self.engine.set_audio_volume_db(&name, db)?;
+                }
+                MENU_AUDIO_RENAME => {
+                    let Some(new) = self.ask("Renombrar entrada", "Nombre nuevo:", &name) else { return Ok(()) };
+                    self.edit(|c| {
+                        if c.audio.inputs.iter().any(|i| i.name == new) && new != name {
+                            anyhow::bail!("ya hay una entrada llamada «{new}»");
+                        }
+                        let i = c.audio.inputs.iter_mut().find(|i| i.name == name).ok_or_else(|| anyhow::anyhow!("la entrada ya no existe"))?;
+                        i.name = new.clone();
+                        Ok(())
+                    })?;
+                }
+                MENU_AUDIO_REMOVE => {
+                    let q = wide(&format!("¿Quitar la entrada de audio «{name}»?"));
+                    if unsafe { MessageBoxW(Some(self.hwnd), &q, w!("NoOBS"), MB_YESNO | MB_ICONQUESTION) } != IDYES {
+                        return Ok(());
+                    }
+                    self.edit(|c| {
+                        c.audio.inputs.retain(|i| i.name != name);
+                        Ok(())
+                    })?;
+                }
+                MENU_AUDIO_ADD_MIC => add(self, "Micro", AudioKind::Mic { device: None })?,
+                MENU_AUDIO_ADD_DESKTOP => add(self, "Escritorio", AudioKind::Desktop)?,
+                MENU_AUDIO_ADD_WEB => add(self, "Fuentes web", AudioKind::Web)?,
+                _ if (MENU_AUDIO_ADD_APP..MENU_AUDIO_ADD_APP + 99).contains(&cmd) => {
+                    let exe = apps[(cmd - MENU_AUDIO_ADD_APP) as usize].clone();
+                    let base = exe.trim_end_matches(".exe").to_owned();
+                    add(self, &base, AudioKind::App { exe })?;
+                }
+                _ => {}
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            message_box(self.hwnd, &format!("{e:#}"));
+        }
+        let changed_inputs = self.engine.config().audio.inputs.iter().map(|i| (&i.name, &i.kind)).ne(cfg.audio.inputs.iter().map(|i| (&i.name, &i.kind)));
+        if changed_inputs && self.engine.is_busy() {
+            message_box(self.hwnd, "Guardado. Los cambios de entradas de audio se aplican al terminar la emisión y la grabación.");
+        }
+        self.rebuild_audio();
     }
 }

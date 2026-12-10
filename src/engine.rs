@@ -259,6 +259,11 @@ impl Engine {
         Ok(())
     }
 
+    /// ¿Hay emisión o grabación en marcha? (las entradas de audio nuevas esperan a que acabe)
+    pub fn is_busy(&self) -> bool {
+        self.inner.session.lock().is_some()
+    }
+
     pub fn set_audio_volume_db(&self, input: &str, db: f32) -> Result<()> {
         if !self.inner.config.read().audio.inputs.iter().any(|i| i.name == input) {
             bail!("no existe la entrada de audio «{input}»");
@@ -408,7 +413,7 @@ impl Inner {
         list.clear();
         for input in &cfg.inputs {
             let kind = match &input.kind {
-                AudioKind::Mic => audio::Input::Mic,
+                AudioKind::Mic { device } => audio::Input::Mic(device.clone()),
                 AudioKind::Desktop => audio::Input::Desktop,
                 AudioKind::App { exe } => audio::Input::App(exe.clone()),
                 AudioKind::Web => audio::Input::Process(std::process::id()),
@@ -713,12 +718,14 @@ impl Inner {
         if let Some(r) = s.router.take() {
             let _ = r.join();
         }
+        // Entradas de audio cambiadas durante el directo: ahora ya se pueden abrir.
+        self.apply_audio_settings();
     }
 }
 
 fn input_label(kind: &AudioKind) -> String {
     match kind {
-        AudioKind::Mic => audio::Input::Mic.label(),
+        AudioKind::Mic { device } => audio::Input::Mic(device.clone()).label(),
         AudioKind::Desktop => audio::Input::Desktop.label(),
         AudioKind::App { exe } => audio::Input::App(exe.clone()).label(),
         AudioKind::Web => audio::Input::Process(0).label(),

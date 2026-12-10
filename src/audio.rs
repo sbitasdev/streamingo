@@ -1,6 +1,6 @@
 //! Entradas de audio con WASAPI y mezclador.
 //!
-//! - Micro (o cualquier entrada): el dispositivo de captura por defecto.
+//! - Micro (o cualquier entrada): el de captura por defecto, o uno concreto por id o nombre.
 //! - Escritorio: loopback del dispositivo de salida por defecto (todo lo que suena).
 //! - Aplicación: loopback **por proceso** (Windows 10 2004+). Solo el audio de ese
 //!   programa y sus procesos hijos: el juego, Discord o la música por separado.
@@ -32,7 +32,8 @@ const MAX_BUFFERED_FRAMES: usize = SAMPLE_RATE as usize / 5;
 
 #[derive(Clone, Debug)]
 pub enum Input {
-    Mic,
+    /// `None` = el predeterminado de Windows; si no, id del dispositivo o parte de su nombre.
+    Mic(Option<String>),
     Desktop,
     App(String),
     /// Un proceso concreto y sus hijos (las fuentes web cuelgan del propio NoOBS).
@@ -42,7 +43,8 @@ pub enum Input {
 impl Input {
     pub fn label(&self) -> String {
         match self {
-            Input::Mic => "micro".into(),
+            Input::Mic(None) => "micro".into(),
+            Input::Mic(Some(d)) => format!("micro {d}"),
             Input::Desktop => "escritorio".into(),
             Input::App(exe) => exe.clone(),
             Input::Process(_) => "fuentes web".into(),
@@ -269,6 +271,50 @@ fn process_loopback_client(pid: u32) -> Result<IAudioClient> {
     Ok(unk.ok_or_else(|| anyhow!("sin interfaz de audio"))?.cast()?)
 }
 
+/// Micros conectados: (id, nombre), como en Configuración de sonido.
+pub fn capture_devices() -> Vec<(String, String)> {
+    capture_endpoints().map(|v| v.into_iter().map(|(_, id, name)| (id, name)).collect()).unwrap_or_default()
+}
+
+fn capture_endpoints() -> Result<Vec<(IMMDevice, String, String)>> {
+    use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+    use windows::Win32::System::Com::{CoTaskMemFree, STGM_READ};
+    let mut out = Vec::new();
+    unsafe {
+        // Por si se llama desde un hilo sin COM (la línea de comandos); si ya estaba, no hace nada.
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let list = enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)?;
+        for i in 0..list.GetCount()? {
+            let device = list.Item(i)?;
+            let id_ptr = device.GetId()?;
+            let id = id_ptr.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(id_ptr.0 as *const _));
+            let name = device
+                .OpenPropertyStore(STGM_READ)
+                .and_then(|store| store.GetValue(&PKEY_Device_FriendlyName))
+                .ok()
+                .and_then(|v| {
+                    let p = v.Anonymous.Anonymous.Anonymous.pwszVal;
+                    (!p.is_null()).then(|| p.to_string().unwrap_or_default())
+                })
+                .unwrap_or_else(|| id.clone());
+            out.push((device, id, name));
+        }
+    }
+    Ok(out)
+}
+
+/// El micro cuyo id es `wanted` o cuyo nombre lo contiene (sin distinguir mayúsculas).
+fn find_capture_device(wanted: &str) -> Result<IMMDevice> {
+    let needle = wanted.to_lowercase();
+    capture_endpoints()?
+        .into_iter()
+        .find(|(_, id, name)| id == wanted || name.to_lowercase().contains(&needle))
+        .map(|(d, _, _)| d)
+        .ok_or_else(|| anyhow!("no está conectado el micro «{wanted}»"))
+}
+
 fn open(input: &Input) -> Result<(IAudioClient, bool)> {
     unsafe {
         match input {
@@ -282,9 +328,13 @@ fn open(input: &Input) -> Result<(IAudioClient, bool)> {
                 let child = child_process(*pid, "msedgewebview2.exe").ok_or_else(|| anyhow!("aún no hay fuentes web abiertas"))?;
                 Ok((process_loopback_client(child)?, true))
             }
-            Input::Mic | Input::Desktop => {
+            Input::Mic(Some(wanted)) => {
+                let device = find_capture_device(wanted)?;
+                Ok((device.Activate(CLSCTX_ALL, None)?, false))
+            }
+            Input::Mic(None) | Input::Desktop => {
                 let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-                let flow = if matches!(input, Input::Mic) { eCapture } else { eRender };
+                let flow = if matches!(input, Input::Mic(_)) { eCapture } else { eRender };
                 let device = enumerator.GetDefaultAudioEndpoint(flow, eConsole).context("no hay dispositivo por defecto")?;
                 Ok((device.Activate(CLSCTX_ALL, None)?, matches!(input, Input::Desktop)))
             }

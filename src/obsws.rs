@@ -224,7 +224,7 @@ fn input_kind(kind: &SourceKind) -> &'static str {
 
 fn audio_kind(kind: &AudioKind) -> &'static str {
     match kind {
-        AudioKind::Mic => "wasapi_input_capture",
+        AudioKind::Mic { .. } => "wasapi_input_capture",
         AudioKind::Desktop => "wasapi_output_capture",
         AudioKind::App { .. } => "wasapi_process_output_capture",
         AudioKind::Web => "browser_source_audio",

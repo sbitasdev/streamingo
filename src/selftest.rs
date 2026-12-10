@@ -58,7 +58,7 @@ impl Options {
                 "--kbps" => o.kbps = val()?.parse()?,
                 "--audio-kbps" => o.audio_kbps = aac::valid_kbps(val()?.parse()?),
                 "--720p" => (o.width, o.height) = (1280, 720),
-                "--mic" => o.audio.push(audio::Input::Mic),
+                "--mic" => o.audio.push(audio::Input::Mic(None)),
                 "--desktop" => o.audio.push(audio::Input::Desktop),
                 "--app" => o.audio.push(audio::Input::App(val()?)),
                 "--flv" => o.flv = Some(val()?),

@@ -1,4 +1,4 @@
-﻿//! Importa una colecciÃ³n de escenas de OBS a la configuraciÃ³n de NoOBS.
+//! Importa una colección de escenas de OBS a la configuración de NoOBS.
 //!
 //!   noobs import-obs [--coleccion Multistream] [--perfil Multistream] [--salida config.json] [--claves]
 //!
@@ -6,8 +6,8 @@
 //! - Grupos: OBS guarda una copia de sus elementos en la escena (`group_item_backup`) con
 //!   coordenadas absolutas; se usan esas y se ignora el grupo.
 //! - Audio: todas las fuentes de audio pasan al mezclador global con su volumen.
-//! - `--claves`: copia las claves de emisiÃ³n de OBS (y las salidas de Aitum Multistream) al
-//!   almacÃ©n cifrado de NoOBS. Nunca se muestran.
+//! - `--claves`: copia las claves de emisión de OBS (y las salidas de Aitum Multistream) al
+//!   almacén cifrado de NoOBS. Nunca se muestran.
 
 use crate::compositor::Rect;
 use crate::config::{AudioInputConfig, AudioKind, Config, DestinationConfig, Scene, SceneItem, SourceConfig, SourceKind};
@@ -25,7 +25,7 @@ fn ini_value(text: &str, key: &str) -> Option<String> {
     text.lines().find_map(|l| l.strip_prefix(&format!("{key}=")).map(|v| v.trim().to_owned()))
 }
 
-/// Ejecutable de la cadena "TÃ­tulo:Clase:programa.exe" que guarda OBS.
+/// Ejecutable de la cadena "Título:Clase:programa.exe" que guarda OBS.
 fn exe_of(window: &str) -> Option<String> {
     let exe = window.rsplit(':').next()?.trim();
     exe.to_lowercase().ends_with(".exe").then(|| exe.to_owned())
@@ -47,7 +47,7 @@ impl<'a> Obs<'a> {
         self.sources.get(name).and_then(|s| s["id"].as_str()).unwrap_or("")
     }
 
-    /// TamaÃ±o "natural" de una fuente (lo que mide sin escalar).
+    /// Tamaño "natural" de una fuente (lo que mide sin escalar).
     fn source_size(&mut self, name: &str) -> (f32, f32) {
         let Some(src) = self.sources.get(name).copied() else { return self.canvas };
         let st = &src["settings"];
@@ -72,13 +72,13 @@ impl<'a> Obs<'a> {
         }
     }
 
-    /// Las escenas anidadas de OBS 30 pueden tener su propio tamaÃ±o (el `scale_ref` de sus elementos).
+    /// Las escenas anidadas de OBS 30 pueden tener su propio tamaño (el `scale_ref` de sus elementos).
     fn scene_size(&self, scene: &str) -> (f32, f32) {
         let items = self.sources.get(scene).and_then(|s| s["settings"]["items"].as_array());
         items.and_then(|i| i.first()).and_then(|it| v2(&it["scale_ref"])).unwrap_or(self.canvas)
     }
 
-    /// RectÃ¡ngulo final de un elemento (en coordenadas de su escena) y recorte de la fuente.
+    /// Rectángulo final de un elemento (en coordenadas de su escena) y recorte de la fuente.
     fn place(&mut self, it: &Value, scene_ref: (f32, f32)) -> (Rect, [u32; 4]) {
         let name = it["name"].as_str().unwrap_or("");
         let (sw, sh) = self.source_size(name);
@@ -176,7 +176,7 @@ impl<'a> Obs<'a> {
             "game_capture" | "window_capture" => match st["window"].as_str().and_then(exe_of) {
                 Some(exe) => SourceKind::Window { matches: exe },
                 None => {
-                    self.warnings.push(format!("Â«{name}Â»: captura sin ventana elegida; se omite"));
+                    self.warnings.push(format!("«{name}»: captura sin ventana elegida; se omite"));
                     return None;
                 }
             },
@@ -192,14 +192,14 @@ impl<'a> Obs<'a> {
                 SourceKind::Color { bgra: [(c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8] }
             }
             other => {
-                self.warnings.push(format!("Â«{name}Â»: tipo Â«{other}Â» aÃºn no soportado; se omite"));
+                self.warnings.push(format!("«{name}»: tipo «{other}» aún no soportado; se omite"));
                 return None;
             }
         })
     }
 }
 
-/// Kick (Amazon IVS) da el servidor sin aplicaciÃ³n; la suya es Â«appÂ».
+/// Kick (Amazon IVS) da el servidor sin aplicación; la suya es «app».
 fn with_app(server: &str) -> String {
     let s = server.trim().trim_end_matches('/');
     let path = s.splitn(4, '/').nth(3).unwrap_or("");
@@ -227,18 +227,18 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
     let encoder: Value = std::fs::read_to_string(profile_dir.join("streamEncoder.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
     let kbps = encoder["bitrate"].as_u64().unwrap_or(6000) as u32;
 
-    let all = j["sources"].as_array().ok_or_else(|| anyhow!("la colecciÃ³n no tiene fuentes"))?;
+    let all = j["sources"].as_array().ok_or_else(|| anyhow!("la colección no tiene fuentes"))?;
     let mut obs = Obs { sources: all.iter().filter_map(|s| Some((s["name"].as_str()?, s))).collect(), canvas, image_sizes: HashMap::new(), warnings: Vec::new() };
 
-    // Escenas "de verdad": las del orden de escenas de OBS (las anidadas tambiÃ©n salen, como en OBS).
+    // Escenas "de verdad": las del orden de escenas de OBS (las anidadas también salen, como en OBS).
     let order: Vec<String> = j["scene_order"].as_array().map(|a| a.iter().filter_map(|s| s["name"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
     let mut cfg = Config { sources: Vec::new(), scenes: Vec::new(), ..Config::default() };
     cfg.video.width = canvas.0 as u32;
     cfg.video.height = canvas.1 as u32;
     cfg.video.fps = fps;
     cfg.video.kbps = kbps;
-    // Las escenas que solo se usan dentro de otras (marcos de cÃ¡mara, audio) se aplanan
-    // allÃ­ y no hace falta listarlas aparte.
+    // Las escenas que solo se usan dentro de otras (marcos de cámara, audio) se aplanan
+    // allí y no hace falta listarlas aparte.
     let nested: Vec<String> = order
         .iter()
         .flat_map(|s| obs.sources.get(s.as_str()).and_then(|v| v["settings"]["items"].as_array()).cloned().unwrap_or_default())
@@ -272,7 +272,8 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
     for src in all {
         let (Some(id), Some(name)) = (src["id"].as_str(), src["name"].as_str()) else { continue };
         let kind = match id {
-            "wasapi_input_capture" => AudioKind::Mic,
+            // OBS guarda el id del dispositivo de Windows: NoOBS lo entiende tal cual.
+            "wasapi_input_capture" => AudioKind::Mic { device: src["settings"]["device_id"].as_str().filter(|d| *d != "default").map(str::to_owned) },
             "wasapi_output_capture" => AudioKind::Desktop,
             "wasapi_process_output_capture" => match src["settings"]["window"].as_str().and_then(exe_of) {
                 Some(exe) => AudioKind::App { exe },
@@ -280,9 +281,6 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
             },
             _ => continue,
         };
-        if id == "wasapi_input_capture" && src["settings"]["device_id"].as_str().is_some_and(|d| d != "default") {
-            obs.warnings.push(format!("Â«{name}Â»: NoOBS usa el micro predeterminado de Windows; ponlo como predeterminado si no lo es"));
-        }
         let vol = src["volume"].as_f64().unwrap_or(1.0).max(1e-5);
         cfg.audio.inputs.push(AudioInputConfig { name: name.to_owned(), kind, gain_db: (20.0 * vol.log10()) as f32, muted: src["muted"].as_bool().unwrap_or(false) });
     }
@@ -341,10 +339,10 @@ pub fn run(args: &[String]) -> Result<()> {
             "--perfil" => profile = it.next().cloned(),
             "--salida" => out = it.next().map(PathBuf::from),
             "--claves" => with_keys = true,
-            other => bail!("opciÃ³n desconocida: {other}"),
+            other => bail!("opción desconocida: {other}"),
         }
     }
-    let collection = collection.ok_or_else(|| anyhow!("no encuentro la colecciÃ³n de escenas de OBS; usa --coleccion"))?;
+    let collection = collection.ok_or_else(|| anyhow!("no encuentro la colección de escenas de OBS; usa --coleccion"))?;
     let profile = profile.ok_or_else(|| anyhow!("no encuentro el perfil de OBS; usa --perfil"))?;
     let imported = import(&collection, &profile)?;
     let cfg = &imported.config;
@@ -352,16 +350,16 @@ pub fn run(args: &[String]) -> Result<()> {
     if path.exists() {
         let backup = path.with_extension(format!("json.bak-{}", std::process::id()));
         std::fs::copy(&path, &backup)?;
-        println!("Copia de la configuraciÃ³n anterior: {}", backup.display());
+        println!("Copia de la configuración anterior: {}", backup.display());
     }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     std::fs::write(&path, serde_json::to_string_pretty(cfg)?)?;
-    println!("Importado Â«{collection}Â» (perfil Â«{profile}Â») â†’ {}", path.display());
+    println!("Importado «{collection}» (perfil «{profile}») → {}", path.display());
     println!("Lienzo {}x{} a {} fps, {} kbps", cfg.video.width, cfg.video.height, cfg.video.fps, cfg.video.kbps);
     for s in &cfg.scenes {
-        println!("  escena Â«{}Â»: {} elementos", s.name, s.items.len());
+        println!("  escena «{}»: {} elementos", s.name, s.items.len());
     }
     println!("  {} fuentes, {} entradas de audio, destinos: {}", cfg.sources.len(), cfg.audio.inputs.len(), cfg.destinations.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", "));
     for w in &imported.warnings {
@@ -373,7 +371,7 @@ pub fn run(args: &[String]) -> Result<()> {
             secrets.set(name, key)?;
         }
         secrets.save()?;
-        println!("  {} claves copiadas al almacÃ©n cifrado de NoOBS", imported.keys.len());
+        println!("  {} claves copiadas al almacén cifrado de NoOBS", imported.keys.len());
     } else if !imported.keys.is_empty() {
         println!("  hay {} claves en OBS; repite con --claves para copiarlas (cifradas)", imported.keys.len());
     }
@@ -394,7 +392,7 @@ mod tests {
     #[test]
     fn ejecutable_de_ventana() {
         assert_eq!(exe_of("League of Legends (TM) Client:RiotWindowClass:League of Legends.exe").as_deref(), Some("League of Legends.exe"));
-        assert_eq!(exe_of("@Yâ€¦ - Discord:Chrome_WidgetWin_1:Discord.exe").as_deref(), Some("Discord.exe"));
+        assert_eq!(exe_of("@Y… - Discord:Chrome_WidgetWin_1:Discord.exe").as_deref(), Some("Discord.exe"));
         assert_eq!(exe_of(""), None);
     }
 
@@ -418,7 +416,7 @@ mod tests {
         let items = obs.flatten("Madre", 0);
         assert_eq!(items.len(), 2);
         assert_eq!((items[0].x, items[0].y, items[0].w, items[0].h), (1490.0, 220.0, 400.0, 200.0));
-        // La cÃ¡mara (14,14 400x225 dentro de una escena de 428 de ancho) escalada Ã—2 y desplazada 100.
+        // La cámara (14,14 400x225 dentro de una escena de 428 de ancho) escalada ×2 y desplazada 100.
         assert_eq!((items[1].x, items[1].y, items[1].w, items[1].h), (128.0, 128.0, 800.0, 450.0));
     }
 }
