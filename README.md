@@ -11,7 +11,7 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
   cámara, imágenes, colores y **páginas web** (tus overlays de `localhost:8787`, el chat de SSN, VDO.Ninja) con fondo
   transparente y su CSS personalizado.
 - **Editor en la interfaz**: clic derecho en Escenas o Fuentes para añadir (pantalla, ventana, cámara, imagen, color,
-  web o una fuente de otra escena), ordenar, renombrar, ajustar al lienzo, cambiar propiedades y quitar. Las fuentes
+  web o una fuente de otra escena), ordenar, renombrar, ajustar al lienzo, recortar, cambiar propiedades y quitar. Las fuentes
   se arrastran y redimensionan en la vista previa (Mayús para deformar).
 - **Audio por aplicación** (juego, cliente, Discord, música, overlays) más micro y escritorio, con volumen y silencio.
   El micro puede ser uno concreto (p. ej. NVIDIA Broadcast). Clic en el nombre de una entrada del mezclador para
@@ -66,13 +66,13 @@ noobs selftest --secs 10 --flv prueba.flv --mic --app Discord.exe
 noobs sink --port 1935 --dir carpeta [--kbps 3000]   # receptor RTMP local (con subida lenta simulada)
 noobs devices                                 # cámaras, monitores y micros
 noobs chat twitch:canal kick:canal            # muestra el chat en la consola
-cargo test                                    # 40 tests (RTMP, FLV, MP4, compositor en GPU, mezclador, config…)
+cargo test                                    # 41 tests (RTMP, FLV, MP4, compositor en GPU, mezclador, config…)
 ```
 
 ## Pendiente
 
 - Chat en pantalla generado por NoOBS (de momento el de SSN funciona como fuente web) y escribir en el chat.
-- Recortar fuentes desde la vista previa (ahora con `crop` en el JSON) y el CSS de las fuentes web desde la interfaz.
+- Recortar arrastrando en la vista previa (ahora con **Recortar…** en el menú) y el CSS de las fuentes web desde la interfaz.
 - Cambiar de micro o añadir entradas de audio en pleno directo (se guarda y se aplica al terminar).
 - Lienzo vertical 9:16, retardo de audio por fuente, filtros (croma, corrección de color).
 - Juegos en pantalla completa exclusiva: la captura de Windows no los ve; LoL en «sin bordes» sí.

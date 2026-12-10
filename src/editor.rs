@@ -154,8 +154,41 @@ pub fn move_scene(cfg: &mut Config, name: &str, delta: isize) -> Result<()> {
     Ok(())
 }
 
+/// "izq, arriba, der, abajo" → [u32; 4].
+pub fn parse_crop(text: &str) -> Option<[u32; 4]> {
+    let v: Vec<u32> = text.split([',', ';', ' ']).filter(|p| !p.trim().is_empty()).map(|p| p.trim().parse().ok()).collect::<Option<_>>()?;
+    v.try_into().ok()
+}
+
+/// Rectángulo en el lienzo tras cambiar el recorte, sin cambiar la escala de la fuente:
+/// lo que se recorta desaparece de ese borde en vez de estirarse lo que queda.
+/// Sin el tamaño de la fuente (aún no hay imagen) se deja el rectángulo como estaba.
+pub fn recrop_rect(rect: (f32, f32, f32, f32), old: [u32; 4], new: [u32; 4], source: Option<(u32, u32)>) -> (f32, f32, f32, f32) {
+    let Some((sw, sh)) = source else { return rect };
+    let (x, y, w, h) = rect;
+    let vis = |size: u32, a: u32, b: u32| size.saturating_sub(a + b).max(1) as f32;
+    let (old_w, old_h) = (vis(sw, old[0], old[2]), vis(sh, old[1], old[3]));
+    let (sx, sy) = (w / old_w, h / old_h);
+    let (new_w, new_h) = (vis(sw, new[0], new[2]), vis(sh, new[1], new[3]));
+    let nx = x + (new[0] as f32 - old[0] as f32) * sx;
+    let ny = y + (new[1] as f32 - old[1] as f32) * sy;
+    (nx.round(), ny.round(), (new_w * sx).round(), (new_h * sy).round())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recorte_sin_deformar() {
+        assert_eq!(parse_crop("0, 40,0 ,10"), Some([0, 40, 0, 10]));
+        assert_eq!(parse_crop("1,2,3"), None);
+        // Fuente de 1920x1080 dibujada a la mitad: recortar 100 px a la izquierda mueve el borde 50 px.
+        let r = recrop_rect((0.0, 0.0, 960.0, 540.0), [0; 4], [100, 0, 0, 0], Some((1920, 1080)));
+        assert_eq!(r, (50.0, 0.0, 910.0, 540.0));
+        // Y quitar el recorte lo devuelve a como estaba.
+        assert_eq!(recrop_rect(r, [100, 0, 0, 0], [0; 4], Some((1920, 1080))), (0.0, 0.0, 960.0, 540.0));
+        assert_eq!(recrop_rect((1.0, 2.0, 3.0, 4.0), [0; 4], [5; 4], None), (1.0, 2.0, 3.0, 4.0));
+    }
+
     use super::*;
     use crate::config::SourceKind;
 

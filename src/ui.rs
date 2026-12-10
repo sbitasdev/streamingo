@@ -1010,6 +1010,7 @@ const MENU_NATIVE: u32 = 1505;
 const MENU_RENAME: u32 = 1506;
 const MENU_PROPS: u32 = 1507;
 const MENU_REMOVE: u32 = 1508;
+const MENU_CROP: u32 = 1509;
 const MENU_SCENE_NEW: u32 = 2000;
 const MENU_SCENE_DUP: u32 = 2001;
 const MENU_SCENE_RENAME: u32 = 2002;
@@ -1342,6 +1343,7 @@ impl App {
             menu_sep(menu);
             menu_add(menu, MENU_FIT, "Ajustar al lienzo", has);
             menu_add(menu, MENU_NATIVE, "Tamaño original", has);
+            menu_add(menu, MENU_CROP, "Recortar…", has);
             menu_sep(menu);
             menu_add(menu, MENU_REMOVE, "Quitar de la escena", has);
             popup(self.hwnd, menu, at)
@@ -1423,6 +1425,21 @@ impl App {
                     let rect = if cmd == MENU_FIT { editor::fit(canvas, size) } else { (it.x, it.y, size.0 as f32, size.1 as f32) };
                     self.edit(|c| {
                         let it = c.scene_mut(&scene).and_then(|s| s.items.get_mut(i)).ok_or_else(|| anyhow::anyhow!("el elemento ya no existe"))?;
+                        (it.x, it.y, it.w, it.h) = rect;
+                        Ok(())
+                    })?;
+                }
+                MENU_CROP => {
+                    let i = index.unwrap();
+                    let it = current.clone().unwrap();
+                    let [l, t, r, b] = it.crop;
+                    let Some(text) = self.ask("Recortar", "Píxeles de la fuente a recortar: izquierda, arriba, derecha, abajo", &format!("{l}, {t}, {r}, {b}")) else { return Ok(()) };
+                    let crop = editor::parse_crop(&text).ok_or_else(|| anyhow::anyhow!("escribe cuatro números separados por comas, por ejemplo 0, 40, 0, 0"))?;
+                    let size = self.engine.source_size(&it.source);
+                    let rect = editor::recrop_rect((it.x, it.y, it.w, it.h), it.crop, crop, size);
+                    self.edit(|c| {
+                        let it = c.scene_mut(&scene).and_then(|s| s.items.get_mut(i)).ok_or_else(|| anyhow::anyhow!("el elemento ya no existe"))?;
+                        it.crop = crop;
                         (it.x, it.y, it.w, it.h) = rect;
                         Ok(())
                     })?;
