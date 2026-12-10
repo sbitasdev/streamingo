@@ -1,5 +1,9 @@
 //! NoOBS: app de directo nativa para Windows. Ver docs/ARQUITECTURA.md.
 
+// En release es una app de ventana (sin consola); los subcomandos se enganchan a la
+// consola desde la que se lanzan.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod aac;
 mod amf;
 mod audio;
@@ -21,13 +25,27 @@ mod secrets;
 mod selftest;
 mod sink;
 mod sources;
+mod ui;
 mod web;
 mod ws;
 
+const HELP: &str = "Uso:
+  noobs                         abre la aplicación
+  noobs run [--config archivo] [--secs N] [--snapshot lienzo.png] [--record] [--rtmp url] [--ws] [--switch escena]
+  noobs selftest --secs 10 --flv prueba.flv [--mic] [--desktop] [--app programa.exe] [--rtmp url]
+  noobs sink --port 1935 --dir carpeta        receptor RTMP local para pruebas
+  noobs devices                               cámaras y monitores";
+
 fn main() {
-    logging::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        unsafe {
+            let _ = windows::Win32::System::Console::AttachConsole(windows::Win32::System::Console::ATTACH_PARENT_PROCESS);
+        }
+    }
+    logging::init();
     let result = match args.first().map(String::as_str) {
+        None => ui::run(),
         Some("selftest") => selftest::Options::parse(&args[1..]).and_then(selftest::run),
         Some("sink") => sink::run(&args[1..]),
         Some("run") => headless::run(&args[1..]),
@@ -37,12 +55,24 @@ fn main() {
             Ok(())
         }
         _ => {
-            println!("NoOBS {}\n\nUso:\n  noobs selftest --secs 10 --flv prueba.flv\n  noobs selftest --secs 30 --rtmp rtmp://live.twitch.tv/app   (clave en NOOBS_STREAM_KEY)", env!("CARGO_PKG_VERSION"));
+            println!("NoOBS {}\n\n{HELP}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
     };
     if let Err(e) = result {
-        eprintln!("Error: {e:#}");
+        log::error!("{e:#}");
+        if args.is_empty() {
+            unsafe {
+                windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                    None,
+                    &windows::core::HSTRING::from(format!("{e:#}")),
+                    windows::core::w!("NoOBS"),
+                    windows::Win32::UI::WindowsAndMessaging::MB_OK | windows::Win32::UI::WindowsAndMessaging::MB_ICONERROR,
+                );
+            }
+        } else {
+            eprintln!("Error: {e:#}");
+        }
         std::process::exit(1);
     }
 }

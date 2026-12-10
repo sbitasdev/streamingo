@@ -161,13 +161,18 @@ impl Engine {
 
     /// Cambia la configuración entera (editor de escenas) y la guarda.
     pub fn update_config(&self, f: impl FnOnce(&mut Config)) -> Result<()> {
+        self.update_config_with(f, true)
+    }
+
+    /// Igual, pero sin escribir a disco (arrastrar en la vista previa: se guarda al soltar).
+    pub fn update_config_with(&self, f: impl FnOnce(&mut Config), save: bool) -> Result<()> {
         let mut cfg = self.inner.config.read().clone();
         f(&mut cfg);
         cfg.validate()?;
         let audio_changed = cfg.audio != self.inner.config.read().audio;
         *self.inner.config.write() = cfg.clone();
         self.inner.revision.fetch_add(1, Ordering::Relaxed);
-        if std::env::var_os("NOOBS_NO_SAVE").is_none() {
+        if save && std::env::var_os("NOOBS_NO_SAVE").is_none() {
             cfg.save()?;
         }
         if audio_changed {
@@ -175,6 +180,14 @@ impl Engine {
         }
         self.inner.open_missing_sources();
         Ok(())
+    }
+
+    /// Guarda la configuración actual (tras un arrastre, por ejemplo).
+    pub fn save_config(&self) -> Result<()> {
+        if std::env::var_os("NOOBS_NO_SAVE").is_some() {
+            return Ok(());
+        }
+        self.inner.config.read().save()
     }
 
     pub fn current_scene(&self) -> String {

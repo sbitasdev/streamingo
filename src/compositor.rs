@@ -187,15 +187,23 @@ impl Compositor {
 
     /// Dibuja los elementos en orden (el primero queda al fondo).
     pub fn render(&mut self, items: &[DrawItem], background: [f32; 4]) -> Result<()> {
+        let rtv = self.rtv.clone();
+        let (w, h) = (self.width, self.height);
+        self.render_to(&rtv, w, h, items, background)
+    }
+
+    /// Dibuja sobre cualquier destino (la vista previa usa el back buffer de su ventana).
+    /// Los rectángulos de `items` están en píxeles de ese destino.
+    pub fn render_to(&mut self, rtv: &ID3D11RenderTargetView, width: u32, height: u32, items: &[DrawItem], background: [f32; 4]) -> Result<()> {
         let ctx = self.gpu.context.clone();
         unsafe {
-            ctx.ClearRenderTargetView(&self.rtv, &background);
-            ctx.OMSetRenderTargets(Some(&[Some(self.rtv.clone())]), None);
+            ctx.ClearRenderTargetView(rtv, &background);
+            ctx.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
             ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
                 TopLeftX: 0.0,
                 TopLeftY: 0.0,
-                Width: self.width as f32,
-                Height: self.height as f32,
+                Width: width as f32,
+                Height: height as f32,
                 MinDepth: 0.0,
                 MaxDepth: 1.0,
             }]));
@@ -217,7 +225,7 @@ impl Compositor {
             if c.left + c.right >= tw || c.top + c.bottom >= th {
                 continue;
             }
-            let k = self.constants(item, tw, th);
+            let k = Self::constants(item, tw, th, width, height);
             let srv = self.srv(&item.texture)?;
             unsafe {
                 ctx.UpdateSubresource(&self.cbuffer, 0, None, &k as *const _ as *const _, 0, 0);
@@ -229,8 +237,8 @@ impl Compositor {
         Ok(())
     }
 
-    fn constants(&self, item: &DrawItem, tw: u32, th: u32) -> ItemConstants {
-        let (cw, ch) = (self.width as f32, self.height as f32);
+    fn constants(item: &DrawItem, tw: u32, th: u32, width: u32, height: u32) -> ItemConstants {
+        let (cw, ch) = (width as f32, height as f32);
         let r = item.rect;
         let ndc_x = |x: f32| x / cw * 2.0 - 1.0;
         let ndc_y = |y: f32| 1.0 - y / ch * 2.0;
