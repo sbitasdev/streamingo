@@ -90,6 +90,8 @@ struct Inner {
     stop: AtomicBool,
     stream_since: Mutex<Option<Instant>>,
     record_since: Mutex<Option<(Instant, String)>>,
+    /// Último error de cada fuente que no abre: solo se registra cuando cambia.
+    source_errors: Mutex<HashMap<String, String>>,
 }
 
 #[derive(Clone)]
@@ -120,6 +122,7 @@ impl Engine {
             stop: AtomicBool::new(false),
             stream_since: Mutex::new(None),
             record_since: Mutex::new(None),
+            source_errors: Mutex::new(HashMap::new()),
         });
         inner.open_audio();
         inner.open_missing_sources();
@@ -447,9 +450,15 @@ impl Inner {
             match opened {
                 Ok(src) => {
                     log::info!("fuente «{}» abierta", s.name);
+                    self.source_errors.lock().remove(&s.name);
                     self.sources.write().insert(s.name.clone(), src);
                 }
-                Err(e) => log::debug!("fuente «{}» no disponible: {e:#}", s.name),
+                Err(e) => {
+                    let msg = format!("{e:#}");
+                    if self.source_errors.lock().insert(s.name.clone(), msg.clone()).as_deref() != Some(msg.as_str()) {
+                        log::info!("fuente «{}» no disponible: {msg} (se reintenta sola)", s.name);
+                    }
+                }
             }
         }
         // Fuentes que ya no están en la configuración.

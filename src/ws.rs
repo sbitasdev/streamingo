@@ -162,3 +162,105 @@ mod tests {
         assert_eq!(u64::from_be_bytes(out[2..10].try_into().unwrap()), 70_000);
     }
 }
+
+/// Cliente: handshake de upgrade sobre una conexión ya abierta (TCP o TLS).
+pub fn client_handshake<S: Read + Write>(stream: &mut S, host: &str, path: &str) -> Result<()> {
+    let mut key = [0u8; 16];
+    let _ = getrandom::fill(&mut key);
+    let key = base64::engine::general_purpose::STANDARD.encode(key);
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nOrigin: https://{host}\r\nUser-Agent: NoOBS\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes())?;
+    stream.flush()?;
+    // Cabecera de respuesta byte a byte, para no comernos la primera trama.
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut b)?;
+        head.push(b[0]);
+        if head.len() > 16 * 1024 {
+            bail!("respuesta HTTP demasiado larga");
+        }
+    }
+    let text = String::from_utf8_lossy(&head);
+    if !text.starts_with("HTTP/1.1 101") {
+        bail!("el servidor no aceptó el WebSocket: {}", text.lines().next().unwrap_or(""));
+    }
+    let expected = accept_key(&key);
+    if !text.lines().any(|l| l.to_ascii_lowercase().starts_with("sec-websocket-accept:") && l.split(':').nth(1).map(str::trim) == Some(&expected)) {
+        bail!("Sec-WebSocket-Accept incorrecto");
+    }
+    Ok(())
+}
+
+/// Trama de cliente (los clientes deben enmascarar).
+pub fn write_client_text(stream: &mut impl Write, text: &str) -> std::io::Result<()> {
+    let payload = text.as_bytes();
+    let mut mask = [0u8; 4];
+    let _ = getrandom::fill(&mut mask);
+    let mut out = Vec::with_capacity(payload.len() + 14);
+    out.push(0x81);
+    match payload.len() {
+        n if n < 126 => out.push(0x80 | n as u8),
+        n if n <= u16::MAX as usize => {
+            out.push(0x80 | 126);
+            out.extend_from_slice(&(n as u16).to_be_bytes());
+        }
+        n => {
+            out.push(0x80 | 127);
+            out.extend_from_slice(&(n as u64).to_be_bytes());
+        }
+    }
+    out.extend_from_slice(&mask);
+    out.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+    stream.write_all(&out)?;
+    stream.flush()
+}
+
+/// Lee un mensaje de texto del servidor (sin máscara). Contesta pings con pong enmascarado.
+pub fn read_server_message<S: Read + Write>(stream: &mut S) -> Result<Frame> {
+    let mut message = Vec::new();
+    loop {
+        let mut h = [0u8; 2];
+        stream.read_exact(&mut h)?;
+        let (fin, opcode) = (h[0] & 0x80 != 0, h[0] & 0x0F);
+        let mut len = (h[1] & 0x7F) as u64;
+        if len == 126 {
+            let mut x = [0u8; 2];
+            stream.read_exact(&mut x)?;
+            len = u16::from_be_bytes(x) as u64;
+        } else if len == 127 {
+            let mut x = [0u8; 8];
+            stream.read_exact(&mut x)?;
+            len = u64::from_be_bytes(x);
+        }
+        if len > 16 * 1024 * 1024 {
+            bail!("mensaje WebSocket demasiado grande");
+        }
+        let mut payload = vec![0u8; len as usize];
+        stream.read_exact(&mut payload)?;
+        match opcode {
+            0x8 => {
+                let code = payload.get(..2).map(|c| u16::from_be_bytes([c[0], c[1]])).unwrap_or(0);
+                let reason = String::from_utf8_lossy(payload.get(2..).unwrap_or(&[]));
+                bail!("el servidor cerró el WebSocket ({code} {reason})");
+            }
+            0x9 => {
+                let mut mask = [0u8; 4];
+                let _ = getrandom::fill(&mut mask);
+                let mut out = vec![0x8A, 0x80 | payload.len().min(125) as u8];
+                out.extend_from_slice(&mask);
+                out.extend(payload.iter().take(125).enumerate().map(|(i, b)| b ^ mask[i % 4]));
+                stream.write_all(&out)?;
+            }
+            0xA => {}
+            _ => {
+                message.extend_from_slice(&payload);
+                if fin {
+                    return Ok(Frame::Text(String::from_utf8_lossy(&message).into_owned()));
+                }
+            }
+        }
+    }
+}

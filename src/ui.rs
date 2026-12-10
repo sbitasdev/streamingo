@@ -31,6 +31,8 @@ const ID_KEYS: i32 = 104;
 const ID_CONFIG: i32 = 105;
 const ID_RELOAD: i32 = 106;
 const ID_STATUS: i32 = 110;
+const ID_CHAT: i32 = 111;
+const CHAT_LINES: usize = 300;
 const ID_AUDIO_LABEL: i32 = 200;
 const ID_AUDIO_METER: i32 = 300;
 const ID_AUDIO_MUTE: i32 = 400;
@@ -222,6 +224,7 @@ struct App {
     audio_rows: usize,
     last_status: Instant,
     keys_hwnd: Option<HWND>,
+    chat: Option<crate::chat::Chat>,
 }
 
 fn app<'a>(hwnd: HWND) -> Option<&'a mut App> {
@@ -268,7 +271,7 @@ impl App {
         let h = self.hwnd;
         child(h, w!("STATIC"), "Escenas", WINDOW_STYLE(0), 90);
         child(h, w!("LISTBOX"), "", WS_BORDER | WS_VSCROLL | WINDOW_STYLE(LBS_NOTIFY as u32), ID_SCENES);
-        child(h, w!("STATIC"), "Fuentes (arrastra en la vista previa; esquina = tamaño)", WINDOW_STYLE(0), 91);
+        child(h, w!("STATIC"), "Fuentes (arrastra en la vista previa)", WINDOW_STYLE(0), 91);
         let lv = child(h, WC_LISTVIEWW, "", WS_BORDER | WINDOW_STYLE((LVS_REPORT | LVS_NOCOLUMNHEADER | LVS_SINGLESEL | LVS_SHOWSELALWAYS) as u32), ID_SOURCES);
         unsafe {
             SendMessageW(lv, LVM_SETEXTENDEDLISTVIEWSTYLE, Some(WPARAM(0)), Some(LPARAM((LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT) as isize)));
@@ -281,6 +284,8 @@ impl App {
         child(h, w!("BUTTON"), "Editar escenas (JSON)", WINDOW_STYLE(BS_PUSHBUTTON as u32), ID_CONFIG);
         child(h, w!("BUTTON"), "Recargar", WINDOW_STYLE(BS_PUSHBUTTON as u32), ID_RELOAD);
         child(h, w!("STATIC"), "", WINDOW_STYLE(0x0C), ID_STATUS);
+        child(h, w!("STATIC"), "Chat", WINDOW_STYLE(0), 92);
+        child(h, w!("LISTBOX"), "", WS_BORDER | WS_VSCROLL | WINDOW_STYLE((LBS_NOINTEGRALHEIGHT | LBS_NOSEL) as u32), ID_CHAT);
         self.rebuild_audio();
         self.apply_font();
     }
@@ -339,11 +344,15 @@ impl App {
         }
         let sx = w - side + pad;
         let sw = side - 2 * pad;
-        let list_h = (h - bottom - 3 * row - 4 * pad) / 2;
+        // Escenas y fuentes arriba; el chat se queda con el resto de la columna.
+        let list_h = ((h - bottom - 4 * row - 5 * pad) / 4).max(row);
         mv(90, sx, pad, sw, row);
         mv(ID_SCENES, sx, pad + row, sw, list_h);
         mv(91, sx, 2 * pad + row + list_h, sw, row);
         mv(ID_SOURCES, sx, 2 * pad + 2 * row + list_h, sw, list_h);
+        let cy = 3 * pad + 2 * row + 2 * list_h;
+        mv(92, sx, cy, sw, row);
+        mv(ID_CHAT, sx, cy + row, sw, h - bottom - cy - row - pad);
         // Abajo: mezclador a la izquierda, botones a la derecha, estado en la última línea.
         let by = h - bottom + pad;
         let mixer_w = w - side - 2 * pad;
@@ -438,6 +447,7 @@ impl App {
                 }
                 ID_RELOAD => {
                     let cfg = Config::load()?;
+                    self.chat = crate::chat::start(&cfg.chat);
                     engine.update_config(|c| *c = cfg)?;
                     self.refresh_lists();
                     self.rebuild_audio();
@@ -511,9 +521,38 @@ impl App {
             let pos = ((db + 60.0) / 60.0 * 1000.0).clamp(0.0, 1000.0) as usize;
             unsafe { SendMessageW(item(self.hwnd, ID_AUDIO_METER + i as i32), PBM_SETPOS, Some(WPARAM(pos)), None) };
         }
+        self.pump_chat();
         if self.last_status.elapsed().as_millis() >= 500 {
             self.last_status = Instant::now();
             self.update_status();
+        }
+    }
+
+    fn pump_chat(&mut self) {
+        let Some(chat) = &self.chat else { return };
+        let list = item(self.hwnd, ID_CHAT);
+        let mut added = false;
+        while let Ok(ev) = chat.rx.try_recv() {
+            use crate::chat::{ChatEvent, Platform};
+            let tag = |p: Platform| if p == Platform::Twitch { "Twitch" } else { "Kick" };
+            let line = match ev {
+                ChatEvent::Message { platform, user, text, .. } => format!("[{}] {user}: {text}", tag(platform)),
+                ChatEvent::Status { platform, text } => format!("— {} {text}", tag(platform)),
+            };
+            let t = wide(&line);
+            unsafe {
+                SendMessageW(list, LB_ADDSTRING, None, Some(LPARAM(t.as_ptr() as isize)));
+                if SendMessageW(list, LB_GETCOUNT, None, None).0 as usize > CHAT_LINES {
+                    SendMessageW(list, LB_DELETESTRING, Some(WPARAM(0)), None);
+                }
+            }
+            added = true;
+        }
+        if added {
+            unsafe {
+                let n = SendMessageW(list, LB_GETCOUNT, None, None).0;
+                SendMessageW(list, LB_SETTOPINDEX, Some(WPARAM((n - 1).max(0) as usize)), None);
+            }
         }
     }
 
@@ -871,6 +910,7 @@ pub fn run() -> Result<()> {
         audio_rows: 0,
         last_status: Instant::now(),
         keys_hwnd: None,
+        chat: crate::chat::start(&engine.config().chat),
     });
     let app_ptr = Box::into_raw(app_box);
     unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize) };

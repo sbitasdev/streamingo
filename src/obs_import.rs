@@ -237,7 +237,15 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
     cfg.video.height = canvas.1 as u32;
     cfg.video.fps = fps;
     cfg.video.kbps = kbps;
-    for name in &order {
+    // Las escenas que solo se usan dentro de otras (marcos de cámara, audio) se aplanan
+    // allí y no hace falta listarlas aparte.
+    let nested: Vec<String> = order
+        .iter()
+        .flat_map(|s| obs.sources.get(s.as_str()).and_then(|v| v["settings"]["items"].as_array()).cloned().unwrap_or_default())
+        .filter_map(|it| it["name"].as_str().map(str::to_owned))
+        .filter(|n| obs.kind(n) == "scene")
+        .collect();
+    for name in order.iter().filter(|n| !nested.contains(n)) {
         let items = obs.flatten(name, 0);
         cfg.scenes.push(Scene { name: name.clone(), items });
     }

@@ -16,6 +16,24 @@ pub struct Config {
     pub current_scene: String,
     pub destinations: Vec<DestinationConfig>,
     pub recording: RecordingSettings,
+    pub chat: ChatSettings,
+}
+
+/// Canales cuyo chat se muestra en la interfaz (solo lectura, sin cuentas).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ChatSettings {
+    pub twitch: Option<String>,
+    pub kick: Option<String>,
+    /// Si la API de Kick no responde, el id del chatroom puesto a mano.
+    pub kick_chatroom_id: Option<u64>,
+    pub kick_pusher_key: String,
+}
+
+impl Default for ChatSettings {
+    fn default() -> Self {
+        Self { twitch: None, kick: None, kick_chatroom_id: None, kick_pusher_key: "34bf7a0ff419a2a775b9".into() }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -175,6 +193,7 @@ impl Default for Config {
                 DestinationConfig { name: "Kick".into(), url: "rtmps://fa723fc1b171.global-contribute.live-video.net/app".into(), enabled: false },
             ],
             recording: RecordingSettings::default(),
+            chat: ChatSettings::default(),
         }
     }
 }

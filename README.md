@@ -14,6 +14,8 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
 - **Grabación** a MP4 sin recodificar, que sigue siendo reproducible si se corta la luz.
 - **Compatible con obs-websocket v5**: el deck del móvil, `server.js` y `herramientas/obs.js` del kit funcionan sin cambios.
 - **Importa tu colección de OBS** con escenas, fuentes, audio y destinos.
+- **Chat de Twitch y Kick** en un panel, solo lectura y sin cuentas. Se configura en el JSON:
+  `"chat": { "twitch": "sbitas", "kick": "sbitas" }`.
 - Solo vuelve a dibujar el lienzo cuando cambia algo.
 
 ## Consumo medido
@@ -55,12 +57,13 @@ noobs run --config escena.json --secs 10 --snapshot lienzo.png --record [--rtmp 
 noobs selftest --secs 10 --flv prueba.flv --mic --app Discord.exe
 noobs sink --port 1935 --dir carpeta          # receptor RTMP local para pruebas
 noobs devices                                 # cámaras y monitores
-cargo test                                    # 29 tests (RTMP, FLV, MP4, compositor en GPU, mezclador, config…)
+noobs chat twitch:canal kick:canal            # muestra el chat en la consola
+cargo test                                    # 32 tests (RTMP, FLV, MP4, compositor en GPU, mezclador, config…)
 ```
 
 ## Pendiente
 
-- Chat nativo de Twitch y Kick. Mientras tanto, el chat de SSN funciona como fuente web.
+- Chat en pantalla generado por NoOBS (de momento el de SSN funciona como fuente web) y escribir en el chat.
 - Editor de escenas completo en la interfaz: añadir y quitar fuentes. Ahora se hace en el JSON y se pulsa **Recargar**.
 - Lienzo vertical 9:16, bitrate adaptativo, retardo de audio por fuente, filtros (croma, corrección de color).
 - Juegos en pantalla completa exclusiva: la captura de Windows no los ve; LoL en «sin bordes» sí.
