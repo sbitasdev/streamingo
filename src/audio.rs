@@ -1,0 +1,472 @@
+//! Entradas de audio con WASAPI y mezclador.
+//!
+//! - Micro (o cualquier entrada): el dispositivo de captura por defecto.
+//! - Escritorio: loopback del dispositivo de salida por defecto (todo lo que suena).
+//! - Aplicación: loopback **por proceso** (Windows 10 2004+). Solo el audio de ese
+//!   programa y sus procesos hijos: el juego, Discord o la música por separado.
+//!
+//! Todas se piden a WASAPI ya en f32 a 48 kHz estéreo (AUTOCONVERTPCM), así el
+//! mezclador no tiene que remuestrear. Si un dispositivo desaparece, se reabre solo.
+
+use anyhow::{Context, Result, anyhow, bail};
+use parking_lot::Mutex;
+use std::collections::VecDeque;
+use std::mem::ManuallyDrop;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Media::Audio::*;
+use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0};
+use windows::Win32::System::Com::{BLOB, CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::Win32::System::Variant::VT_BLOB;
+use windows::core::{IUnknown, Interface, implement};
+
+pub const SAMPLE_RATE: u32 = 48_000;
+pub const CHANNELS: usize = 2;
+/// Lo que una fuente puede acumular antes de tirar lo más viejo (deriva de reloj, cuelgues).
+const MAX_BUFFERED_FRAMES: usize = SAMPLE_RATE as usize / 5;
+
+#[derive(Clone, Debug)]
+pub enum Input {
+    Mic,
+    Desktop,
+    App(String),
+}
+
+impl Input {
+    pub fn label(&self) -> String {
+        match self {
+            Input::Mic => "micro".into(),
+            Input::Desktop => "escritorio".into(),
+            Input::App(exe) => exe.clone(),
+        }
+    }
+}
+
+/// Muestras intercaladas (L, R, L, R…) que la captura deja y el mezclador recoge.
+pub struct SourceBuffer {
+    samples: Mutex<VecDeque<f32>>,
+    /// Nivel de pico de la última lectura (0–1, en bits de f32), para los medidores.
+    pub peak: AtomicU32,
+    pub gain: Mutex<f32>,
+    pub muted: AtomicBool,
+}
+
+pub struct AudioSource {
+    pub label: String,
+    pub buffer: Arc<SourceBuffer>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl AudioSource {
+    pub fn start(input: Input) -> Self {
+        let buffer = Arc::new(SourceBuffer {
+            samples: Mutex::new(VecDeque::with_capacity(MAX_BUFFERED_FRAMES * CHANNELS)),
+            peak: AtomicU32::new(0),
+            gain: Mutex::new(1.0),
+            muted: AtomicBool::new(false),
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let label = input.label();
+        let (b, s, l) = (buffer.clone(), stop.clone(), label.clone());
+        let thread = std::thread::Builder::new()
+            .name(format!("audio {label}"))
+            .spawn(move || {
+                let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                let mut warned = false;
+                while !s.load(Ordering::Relaxed) {
+                    match capture_loop(&input, &b, &s) {
+                        Ok(()) => break,
+                        Err(e) => {
+                            // Programa cerrado, micro desenchufado…: se reintenta cada 2 s.
+                            if !warned {
+                                log::warn!("audio {l}: {e:#}; reintentando");
+                                warned = true;
+                            }
+                            for _ in 0..20 {
+                                if s.load(Ordering::Relaxed) {
+                                    return;
+                                }
+                                std::thread::sleep(Duration::from_millis(100));
+                            }
+                        }
+                    }
+                }
+            })
+            .expect("hilo de audio");
+        Self { label, buffer, stop, thread: Some(thread) }
+    }
+}
+
+impl Drop for AudioSource {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn float_format() -> WAVEFORMATEX {
+    WAVEFORMATEX {
+        wFormatTag: 3, // WAVE_FORMAT_IEEE_FLOAT
+        nChannels: CHANNELS as u16,
+        nSamplesPerSec: SAMPLE_RATE,
+        nAvgBytesPerSec: SAMPLE_RATE * 4 * CHANNELS as u32,
+        nBlockAlign: 4 * CHANNELS as u16,
+        wBitsPerSample: 32,
+        cbSize: 0,
+    }
+}
+
+/// Busca el proceso raíz de un ejecutable (el que no tiene por padre a otro igual).
+pub fn find_process(exe: &str) -> Option<u32> {
+    let mut procs = Vec::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        if Process32FirstW(snap, &mut e).is_ok() {
+            loop {
+                let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+                procs.push((e.th32ProcessID, e.th32ParentProcessID, String::from_utf16_lossy(&e.szExeFile[..len])));
+                if Process32NextW(snap, &mut e).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+    }
+    pick_process(&procs, &audio_session_pids(), exe)
+}
+
+/// Elige qué proceso capturar entre `(pid, padre, nombre)`.
+///
+/// Si hay varias instancias, gana la que tiene una sesión de audio (la que suena);
+/// de ella se sube hasta el antepasado más alto con el mismo nombre, para que el
+/// loopback incluya todo el árbol (Chrome y Discord reproducen desde procesos hijos).
+fn pick_process(procs: &[(u32, u32, String)], session_pids: &[u32], exe: &str) -> Option<u32> {
+    let find = |pid: u32| procs.iter().find(|(p, _, _)| *p == pid);
+    let top_ancestor = |pid: u32| -> Option<u32> {
+        let mut best = None;
+        let mut cur = pid;
+        for _ in 0..16 {
+            let Some((p, parent, name)) = find(cur) else { break };
+            if name.eq_ignore_ascii_case(exe) {
+                best = Some(*p);
+            }
+            if *parent == 0 || *parent == *p {
+                break;
+            }
+            cur = *parent;
+        }
+        best
+    };
+    if let Some(pid) = session_pids.iter().find_map(|&s| top_ancestor(s)) {
+        return Some(pid);
+    }
+    let matching: Vec<_> = procs.iter().filter(|(_, _, n)| n.eq_ignore_ascii_case(exe)).collect();
+    matching
+        .iter()
+        .find(|(_, parent, _)| !matching.iter().any(|(pid, _, _)| pid == parent))
+        .or(matching.first())
+        .map(|(pid, _, _)| *pid)
+}
+
+/// Procesos con una sesión de audio en el dispositivo de salida por defecto.
+fn audio_session_pids() -> Vec<u32> {
+    let res = (|| -> Result<Vec<u32>> {
+        unsafe {
+            let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
+            let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
+            let sessions = manager.GetSessionEnumerator()?;
+            let mut pids = Vec::new();
+            for i in 0..sessions.GetCount()? {
+                let control: IAudioSessionControl2 = sessions.GetSession(i)?.cast()?;
+                if let Ok(pid) = control.GetProcessId() {
+                    // Las sesiones activas primero: son las que están sonando ahora.
+                    if control.GetState().map(|s| s == AudioSessionStateActive).unwrap_or(false) {
+                        pids.insert(0, pid);
+                    } else {
+                        pids.push(pid);
+                    }
+                }
+            }
+            Ok(pids)
+        }
+    })();
+    res.unwrap_or_default()
+}
+
+// `implement` ya hace el objeto ágil (IAgileObject), que es lo que pide ActivateAudioInterfaceAsync.
+#[implement(IActivateAudioInterfaceCompletionHandler)]
+struct Activated(Mutex<Option<std::sync::mpsc::Sender<()>>>);
+
+impl IActivateAudioInterfaceCompletionHandler_Impl for Activated_Impl {
+    fn ActivateCompleted(&self, _op: windows::core::Ref<IActivateAudioInterfaceAsyncOperation>) -> windows::core::Result<()> {
+        if let Some(tx) = self.0.lock().take() {
+            let _ = tx.send(());
+        }
+        Ok(())
+    }
+}
+
+fn process_loopback_client(pid: u32) -> Result<IAudioClient> {
+    let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
+        ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+        Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+            ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
+                TargetProcessId: pid,
+                ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+            },
+        },
+    };
+    // ManuallyDrop: el blob apunta a `params` (en la pila); PropVariantClear intentaría liberarlo.
+    let prop = ManuallyDrop::new(PROPVARIANT {
+        Anonymous: PROPVARIANT_0 {
+            Anonymous: ManuallyDrop::new(PROPVARIANT_0_0 {
+                vt: VT_BLOB,
+                wReserved1: 0,
+                wReserved2: 0,
+                wReserved3: 0,
+                Anonymous: PROPVARIANT_0_0_0 {
+                    blob: BLOB {
+                        cbSize: std::mem::size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
+                        pBlobData: &mut params as *mut _ as *mut u8,
+                    },
+                },
+            }),
+        },
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handler: IActivateAudioInterfaceCompletionHandler = Activated(Mutex::new(Some(tx))).into();
+    let op = unsafe {
+        ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&*prop as *const _), &handler)?
+    };
+    rx.recv_timeout(Duration::from_secs(5)).map_err(|_| anyhow!("Windows no respondió al pedir el audio del proceso"))?;
+    let mut hr = windows::core::HRESULT(0);
+    let mut unk: Option<IUnknown> = None;
+    unsafe { op.GetActivateResult(&mut hr, &mut unk)? };
+    hr.ok().context("activar el loopback del proceso")?;
+    Ok(unk.ok_or_else(|| anyhow!("sin interfaz de audio"))?.cast()?)
+}
+
+fn open(input: &Input) -> Result<(IAudioClient, bool)> {
+    unsafe {
+        match input {
+            Input::App(exe) => {
+                let pid = find_process(exe).ok_or_else(|| anyhow!("{exe} no está abierto"))?;
+                Ok((process_loopback_client(pid)?, true))
+            }
+            Input::Mic | Input::Desktop => {
+                let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+                let flow = if matches!(input, Input::Mic) { eCapture } else { eRender };
+                let device = enumerator.GetDefaultAudioEndpoint(flow, eConsole).context("no hay dispositivo por defecto")?;
+                Ok((device.Activate(CLSCTX_ALL, None)?, matches!(input, Input::Desktop)))
+            }
+        }
+    }
+}
+
+fn capture_loop(input: &Input, buf: &SourceBuffer, stop: &AtomicBool) -> Result<()> {
+    let (client, loopback) = open(input)?;
+    let fmt = float_format();
+    let mut flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+    if loopback {
+        flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
+    }
+    unsafe {
+        client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 200 * 10_000, 0, &fmt, None).context("IAudioClient::Initialize")?;
+        let event = CreateEventW(None, false, false, None)?;
+        let _guard = EventGuard(event);
+        client.SetEventHandle(event)?;
+        let capture: IAudioCaptureClient = client.GetService()?;
+        client.Start()?;
+        log::info!("audio {}: capturando", input.label());
+        let res = (|| -> Result<()> {
+            while !stop.load(Ordering::Relaxed) {
+                // El loopback no avisa mientras no suena nada: se mira cada 20 ms de todos modos.
+                let _ = WaitForSingleObject(event, 20) == WAIT_OBJECT_0;
+                loop {
+                    let n = capture.GetNextPacketSize()?;
+                    if n == 0 {
+                        break;
+                    }
+                    let mut data = std::ptr::null_mut();
+                    let mut frames = 0u32;
+                    let mut pflags = 0u32;
+                    capture.GetBuffer(&mut data, &mut frames, &mut pflags, None, None)?;
+                    let count = frames as usize * CHANNELS;
+                    let silent = pflags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null();
+                    let mut q = buf.samples.lock();
+                    let mut peak = 0f32;
+                    if silent {
+                        q.extend(std::iter::repeat_n(0.0, count));
+                    } else {
+                        let s = std::slice::from_raw_parts(data as *const f32, count);
+                        for &v in s {
+                            peak = peak.max(v.abs());
+                        }
+                        q.extend(s);
+                    }
+                    let excess = q.len().saturating_sub(MAX_BUFFERED_FRAMES * CHANNELS);
+                    q.drain(..excess);
+                    drop(q);
+                    buf.peak.store(peak.to_bits(), Ordering::Relaxed);
+                    capture.ReleaseBuffer(frames)?;
+                }
+            }
+            Ok(())
+        })();
+        let _ = client.Stop();
+        res
+    }
+}
+
+struct EventGuard(HANDLE);
+
+impl Drop for EventGuard {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Une las fuentes en bloques de `frames` muestras estéreo, al ritmo del reloj del sistema.
+///
+/// Cada fuente lleva su propio reloj (el de su tarjeta); para que no se desfasen con el
+/// vídeo, el mezclador mantiene cada búfer en torno a `TARGET` y tira o rellena lo que sobre.
+pub struct Mixer {
+    sources: Vec<Arc<SourceBuffer>>,
+    frames: usize,
+    started: bool,
+}
+
+const TARGET_FRAMES: usize = SAMPLE_RATE as usize * 40 / 1000;
+const DRIFT_FRAMES: usize = SAMPLE_RATE as usize * 120 / 1000;
+
+impl Mixer {
+    pub fn new(sources: Vec<Arc<SourceBuffer>>, frames: usize) -> Self {
+        Self { sources, frames, started: false }
+    }
+
+    /// Mezcla el siguiente bloque a 16 bits intercalados (lo que pide el codificador AAC).
+    pub fn mix(&mut self) -> Vec<i16> {
+        let n = self.frames * CHANNELS;
+        let mut acc = vec![0f32; n];
+        for src in &self.sources {
+            let mut q = src.samples.lock();
+            if !self.started {
+                // Al empezar se descarta lo acumulado más allá del objetivo: menos retraso.
+                let excess = q.len().saturating_sub(TARGET_FRAMES * CHANNELS);
+                q.drain(..excess);
+            } else if q.len() > (DRIFT_FRAMES + self.frames) * CHANNELS {
+                let excess = q.len() - (TARGET_FRAMES + self.frames) * CHANNELS;
+                q.drain(..excess);
+            }
+            let take = q.len().min(n);
+            let gain = if src.muted.load(Ordering::Relaxed) { 0.0 } else { *src.gain.lock() };
+            for (a, s) in acc.iter_mut().zip(q.drain(..take)) {
+                *a += s * gain;
+            }
+        }
+        self.started = true;
+        acc.into_iter().map(|v| (v.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).collect()
+    }
+}
+
+/// Lanza el hilo del mezclador: entrega un bloque cada `frames / 48 kHz` con su PTS.
+pub fn run_mixer(
+    sources: Vec<Arc<SourceBuffer>>,
+    frames: usize,
+    start: Instant,
+    stop: Arc<AtomicBool>,
+    mut sink: impl FnMut(Vec<i16>, i64) -> Result<()> + Send + 'static,
+) -> Result<JoinHandle<()>> {
+    if sources.is_empty() {
+        bail!("no hay fuentes de audio");
+    }
+    Ok(std::thread::Builder::new().name("mezclador".into()).spawn(move || {
+        let mut mixer = Mixer::new(sources, frames);
+        let block = Duration::from_secs_f64(frames as f64 / SAMPLE_RATE as f64);
+        let mut k: u64 = 0;
+        while !stop.load(Ordering::Relaxed) {
+            let due = start + block * k as u32;
+            let now = Instant::now();
+            if due > now {
+                std::thread::sleep(due - now);
+            }
+            let pcm = mixer.mix();
+            let pts = (k as i64 * frames as i64 * 10_000_000) / SAMPLE_RATE as i64;
+            if let Err(e) = sink(pcm, pts) {
+                log::error!("mezclador: {e:#}");
+                break;
+            }
+            k += 1;
+        }
+    })?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source(samples: &[f32]) -> Arc<SourceBuffer> {
+        Arc::new(SourceBuffer {
+            samples: Mutex::new(samples.iter().copied().collect()),
+            peak: AtomicU32::new(0),
+            gain: Mutex::new(1.0),
+            muted: AtomicBool::new(false),
+        })
+    }
+
+    #[test]
+    fn mezcla_suma_y_rellena_con_silencio() {
+        let a = source(&[0.25; 8]);
+        let b = source(&[0.25; 4]);
+        let mut m = Mixer::new(vec![a, b], 4);
+        let out = m.mix();
+        assert_eq!(out.len(), 8);
+        assert_eq!(out[0], (0.5 * i16::MAX as f32) as i16);
+        assert_eq!(out[7], (0.25 * i16::MAX as f32) as i16);
+    }
+
+    #[test]
+    fn mezcla_recorta_y_silencia() {
+        let a = source(&[0.9; 4]);
+        let b = source(&[0.9; 4]);
+        let c = source(&[0.5; 4]);
+        c.muted.store(true, Ordering::Relaxed);
+        let mut m = Mixer::new(vec![a, b, c], 2);
+        assert!(m.mix().iter().all(|&s| s == i16::MAX));
+    }
+
+    #[test]
+    fn elige_la_instancia_que_suena() {
+        let p = |pid, parent, name: &str| (pid, parent, name.to_string());
+        let procs = vec![
+            p(1, 0, "explorer.exe"),
+            p(10, 1, "powershell.exe"), // otra consola, callada
+            p(20, 1, "powershell.exe"),
+            p(21, 20, "powershell.exe"),
+            p(30, 1, "chrome.exe"),
+            p(31, 30, "chrome.exe"), // servicio de audio de Chrome
+        ];
+        assert_eq!(pick_process(&procs, &[21], "powershell.exe"), Some(20));
+        assert_eq!(pick_process(&procs, &[31], "Chrome.exe"), Some(30));
+        assert_eq!(pick_process(&procs, &[], "chrome.exe"), Some(30));
+        assert_eq!(pick_process(&procs, &[31], "discord.exe"), None);
+    }
+
+    #[test]
+    fn mezcla_corrige_deriva() {
+        let a = source(&vec![0.1; (DRIFT_FRAMES + 2000) * CHANNELS]);
+        let mut m = Mixer::new(vec![a.clone()], 1024);
+        m.mix();
+        assert!(a.samples.lock().len() <= TARGET_FRAMES * CHANNELS);
+    }
+}
