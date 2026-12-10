@@ -10,7 +10,15 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
 - **Escenas** con fuentes de pantalla, ventana o juego (por ejecutable, se engancha sola cuando el programa se abre),
   cámara, imágenes, colores y **páginas web** (tus overlays de `localhost:8787`, el chat de SSN, VDO.Ninja) con fondo
   transparente y su CSS personalizado.
+- **Editor en la interfaz**: clic derecho en Escenas o Fuentes para añadir (pantalla, ventana, cámara, imagen, color,
+  web o una fuente de otra escena), ordenar, renombrar, ajustar al lienzo, cambiar propiedades y quitar. Las fuentes
+  se arrastran y redimensionan en la vista previa (Mayús para deformar).
 - **Audio por aplicación** (juego, cliente, Discord, música, overlays) más micro y escritorio, con volumen y silencio.
+  El micro puede ser uno concreto (p. ej. NVIDIA Broadcast). Clic en el nombre de una entrada del mezclador para
+  elegir micro, volumen en dB, renombrar, añadir o quitar entradas.
+- **Bitrate adaptativo**: si tu subida no da abasto, baja la calidad en vez de cortarse y la recupera sola cuando la
+  conexión se despeja. Probado contra un receptor limitado a 3000 kbps: de 6000 baja a unos 3000 sin perder frames.
+  Afecta también a la grabación mientras dure; se apaga con `"adaptive": false` en `video`.
 - **Grabación** a MP4 sin recodificar, que sigue siendo reproducible si se corta la luz.
 - **Compatible con obs-websocket v5**: el deck del móvil, `server.js` y `herramientas/obs.js` del kit funcionan sin cambios.
 - **Importa tu colección de OBS** con escenas, fuentes, audio y destinos.
@@ -41,7 +49,7 @@ quieta; con overlays animados el compositor redibuja más, aunque cada dibujo cu
    ```
 
 3. **Cierra OBS** (comparten el puerto de obs-websocket) y abre `noobs.exe`.
-4. Revisa las escenas en la vista previa. Si el micro no es el predeterminado de Windows, ponlo como predeterminado.
+4. Revisa las escenas en la vista previa. El importador trae el mismo micro que usaba OBS.
 5. Prueba en Twitch sin publicar: en **Claves y destinos…** añade `?bandwidthtest=true` al final de la clave de Twitch,
    desactiva Kick y emite un minuto. Míralo en Twitch Inspector y quita el `?bandwidthtest=true` después.
 
@@ -55,15 +63,16 @@ noobs                                         # la aplicación
 noobs import-obs [--coleccion X] [--perfil Y] [--salida archivo] [--claves]
 noobs run --config escena.json --secs 10 --snapshot lienzo.png --record [--rtmp url] [--ws] [--switch escena]
 noobs selftest --secs 10 --flv prueba.flv --mic --app Discord.exe
-noobs sink --port 1935 --dir carpeta          # receptor RTMP local para pruebas
-noobs devices                                 # cámaras y monitores
+noobs sink --port 1935 --dir carpeta [--kbps 3000]   # receptor RTMP local (con subida lenta simulada)
+noobs devices                                 # cámaras, monitores y micros
 noobs chat twitch:canal kick:canal            # muestra el chat en la consola
-cargo test                                    # 32 tests (RTMP, FLV, MP4, compositor en GPU, mezclador, config…)
+cargo test                                    # 40 tests (RTMP, FLV, MP4, compositor en GPU, mezclador, config…)
 ```
 
 ## Pendiente
 
 - Chat en pantalla generado por NoOBS (de momento el de SSN funciona como fuente web) y escribir en el chat.
-- Editor de escenas completo en la interfaz: añadir y quitar fuentes. Ahora se hace en el JSON y se pulsa **Recargar**.
-- Lienzo vertical 9:16, bitrate adaptativo, retardo de audio por fuente, filtros (croma, corrección de color).
+- Recortar fuentes desde la vista previa (ahora con `crop` en el JSON) y el CSS de las fuentes web desde la interfaz.
+- Cambiar de micro o añadir entradas de audio en pleno directo (se guarda y se aplica al terminar).
+- Lienzo vertical 9:16, retardo de audio por fuente, filtros (croma, corrección de color).
 - Juegos en pantalla completa exclusiva: la captura de Windows no los ve; LoL en «sin bordes» sí.
