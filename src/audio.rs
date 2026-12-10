@@ -35,6 +35,8 @@ pub enum Input {
     Mic,
     Desktop,
     App(String),
+    /// Un proceso concreto y sus hijos (las fuentes web cuelgan del propio NoOBS).
+    Process(u32),
 }
 
 impl Input {
@@ -43,6 +45,7 @@ impl Input {
             Input::Mic => "micro".into(),
             Input::Desktop => "escritorio".into(),
             Input::App(exe) => exe.clone(),
+            Input::Process(_) => "fuentes web".into(),
         }
     }
 }
@@ -124,11 +127,15 @@ fn float_format() -> WAVEFORMATEX {
     }
 }
 
-/// Busca el proceso raíz de un ejecutable (el que no tiene por padre a otro igual).
-pub fn find_process(exe: &str) -> Option<u32> {
+/// Hijo directo de `parent` con ese ejecutable.
+fn child_process(parent: u32, exe: &str) -> Option<u32> {
+    snapshot().into_iter().find(|(_, p, n)| *p == parent && n.eq_ignore_ascii_case(exe)).map(|(pid, _, _)| pid)
+}
+
+fn snapshot() -> Vec<(u32, u32, String)> {
     let mut procs = Vec::new();
     unsafe {
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return procs };
         let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
         if Process32FirstW(snap, &mut e).is_ok() {
             loop {
@@ -141,6 +148,12 @@ pub fn find_process(exe: &str) -> Option<u32> {
         }
         let _ = CloseHandle(snap);
     }
+    procs
+}
+
+/// Busca el proceso raíz de un ejecutable (el que no tiene por padre a otro igual).
+pub fn find_process(exe: &str) -> Option<u32> {
+    let procs = snapshot();
     pick_process(&procs, &audio_session_pids(), exe)
 }
 
@@ -262,6 +275,12 @@ fn open(input: &Input) -> Result<(IAudioClient, bool)> {
             Input::App(exe) => {
                 let pid = find_process(exe).ok_or_else(|| anyhow!("{exe} no está abierto"))?;
                 Ok((process_loopback_client(pid)?, true))
+            }
+            // Windows no deja capturar el árbol del propio proceso que captura: se apunta al
+            // navegador de WebView2 que cuelga de él (su árbol incluye el proceso de audio).
+            Input::Process(pid) => {
+                let child = child_process(*pid, "msedgewebview2.exe").ok_or_else(|| anyhow!("aún no hay fuentes web abiertas"))?;
+                Ok((process_loopback_client(child)?, true))
             }
             Input::Mic | Input::Desktop => {
                 let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;

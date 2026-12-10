@@ -1,21 +1,214 @@
-//! Fuentes web (overlays HTML). Pendiente: WebView2 renderizado fuera de pantalla.
-//! Mientras tanto la fuente se declara pero no se abre, y el motor la reintenta.
+//! Fuentes web (los overlays HTML: rangos, alertas, canción, chat…) con WebView2.
+//!
+//! WebView2 no tiene render fuera de pantalla, pero sí puede dibujar en un Visual de
+//! Windows.UI.Composition (composition controller). Ese Visual se captura con
+//! Windows.Graphics.Capture, que devuelve texturas D3D11 con alfa: el fondo de la
+//! página queda transparente, como en las fuentes de navegador de OBS.
+//!
+//! Cada fuente vive en su propio hilo STA con su bucle de mensajes y una ventana
+//! anfitriona fuera de la pantalla. Los procesos de WebView2 cuelgan de NoOBS, así
+//! que su sonido (alertas) se puede capturar con el loopback por proceso.
 
+use crate::capture::{Capture, Target};
 use crate::gpu::Gpu;
 use crate::sources::VideoSource;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, anyhow};
+use parking_lot::Mutex;
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::thread::JoinHandle;
+use std::time::Duration;
+use webview2_com::Microsoft::Web::WebView2::Win32 as wv;
+use webview2_com::{CoreWebView2EnvironmentOptions, CreateCoreWebView2CompositionControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler};
+use windows::Foundation::Numerics::Vector2;
+use windows::Graphics::Capture::GraphicsCaptureItem;
+use windows::UI::Composition::{Compositor, Visual};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
+use windows::Win32::System::WinRT::{CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HSTRING, Interface, w};
+use windows62::core::Interface as Interface62;
 
-pub struct WebSource;
+/// Argumentos de Chromium: que no frene la página por estar "oculta" fuera de pantalla
+/// y que las alertas puedan sonar sin que nadie haga clic.
+const BROWSER_ARGS: &str = "--disable-features=CalculateNativeWinOcclusion --disable-background-timer-throttling \
+--disable-renderer-backgrounding --disable-backgrounding-occluded-windows --autoplay-policy=no-user-gesture-required";
 
-impl WebSource {
-    pub fn open(_gpu: &Gpu, url: &str, _w: u32, _h: u32) -> Result<Self> {
-        bail!("las fuentes web aún no están disponibles ({url})")
-    }
+pub struct WebSource {
+    capture: Arc<Mutex<Option<Capture>>>,
+    thread_id: u32,
+    thread: Option<JoinHandle<()>>,
 }
+
+unsafe impl Send for WebSource {}
+unsafe impl Sync for WebSource {}
 
 impl VideoSource for WebSource {
     fn frame(&self) -> Option<(ID3D11Texture2D, u64)> {
-        None
+        let c = self.capture.lock();
+        let l = c.as_ref()?.latest.lock();
+        l.texture.clone().map(|t| (t, l.frame_id))
+    }
+}
+
+impl Drop for WebSource {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn wv_err(e: webview2_com::Error) -> anyhow::Error {
+    anyhow!("WebView2: {e:?}")
+}
+
+fn user_data_folder() -> String {
+    let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
+    format!("{base}\\NoOBS\\WebView2")
+}
+
+impl WebSource {
+    pub fn open(gpu: &Gpu, url: &str, width: u32, height: u32) -> Result<Self> {
+        let capture = Arc::new(Mutex::new(None));
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<u32>>();
+        let (cap, g, u) = (capture.clone(), gpu.clone(), url.to_owned());
+        let thread = std::thread::Builder::new().name(format!("web {url}")).spawn(move || {
+            let tid = unsafe { GetCurrentThreadId() };
+            match host(&g, &u, width, height, &cap) {
+                Ok(guard) => {
+                    let _ = ready_tx.send(Ok(tid));
+                    pump();
+                    drop(guard);
+                }
+                Err(e) => {
+                    let _ = ready_tx.send(Err(e));
+                }
+            }
+            cap.lock().take();
+        })?;
+        let thread_id = ready_rx.recv_timeout(Duration::from_secs(20)).map_err(|_| anyhow!("WebView2 no arrancó a tiempo"))??;
+        log::info!("fuente web {url} ({width}x{height})");
+        Ok(Self { capture, thread_id, thread: Some(thread) })
+    }
+}
+
+fn pump() {
+    let mut msg = MSG::default();
+    unsafe {
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+/// Lo que hay que mantener vivo mientras la fuente existe.
+struct Hosted {
+    controller: wv::ICoreWebView2Controller,
+    _composition: wv::ICoreWebView2CompositionController,
+    _target: windows::UI::Composition::Desktop::DesktopWindowTarget,
+    _queue: windows::System::DispatcherQueueController,
+    hwnd: HWND,
+}
+
+impl Drop for Hosted {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.controller.Close();
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+fn host(gpu: &Gpu, url: &str, width: u32, height: u32, capture: &Mutex<Option<Capture>>) -> Result<Hosted> {
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().context("COM STA")?;
+        let queue = CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?;
+        let compositor = Compositor::new()?;
+        let root = compositor.CreateContainerVisual()?;
+        root.SetSize(Vector2 { x: width as f32, y: height as f32 })?;
+
+        // Ventana anfitriona visible pero fuera de cualquier monitor: nunca se ve ni roba el foco.
+        let hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            w!("NoOBS web"),
+            WS_POPUP | WS_VISIBLE,
+            -32000,
+            -32000,
+            width as i32,
+            height as i32,
+            None,
+            None,
+            None,
+            None,
+        )?;
+        let interop: ICompositorDesktopInterop = compositor.cast()?;
+        let target = interop.CreateDesktopWindowTarget(hwnd, false)?;
+        target.SetRoot(&root)?;
+
+        let hwnd62 = windows62::Win32::Foundation::HWND(hwnd.0);
+        let options = CoreWebView2EnvironmentOptions::default();
+        options.set_additional_browser_arguments(BROWSER_ARGS.to_owned());
+        let options: wv::ICoreWebView2EnvironmentOptions = options.into();
+        let folder = HSTRING::from(user_data_folder());
+        let folder62 = windows62::core::PCWSTR(folder.as_ptr());
+
+        let (tx, rx) = mpsc::channel();
+        CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
+            Box::new(move |handler| {
+                wv::CreateCoreWebView2EnvironmentWithOptions(windows62::core::PCWSTR::null(), folder62, &options, &handler).map_err(webview2_com::Error::WindowsError)
+            }),
+            Box::new(move |res, env| {
+                res?;
+                let _ = tx.send(env);
+                Ok(())
+            }),
+        )
+        .map_err(wv_err)?;
+        let env = rx.recv()?.ok_or_else(|| anyhow!("WebView2 no está instalado"))?;
+        let env3: wv::ICoreWebView2Environment3 = Interface62::cast(&env).map_err(|e| anyhow!("WebView2 demasiado antiguo: {e}"))?;
+
+        let (tx, rx) = mpsc::channel();
+        CreateCoreWebView2CompositionControllerCompletedHandler::wait_for_async_operation(
+            Box::new(move |handler| env3.CreateCoreWebView2CompositionController(hwnd62, &handler).map_err(webview2_com::Error::WindowsError)),
+            Box::new(move |res, ctrl| {
+                res?;
+                let _ = tx.send(ctrl);
+                Ok(())
+            }),
+        )
+        .map_err(wv_err)?;
+        let composition = rx.recv()?.ok_or_else(|| anyhow!("sin controlador de WebView2"))?;
+        let controller: wv::ICoreWebView2Controller = Interface62::cast(&composition)?;
+        controller.SetBounds(windows62::Win32::Foundation::RECT { left: 0, top: 0, right: width as i32, bottom: height as i32 })?;
+        controller.SetIsVisible(true)?;
+        if let Ok(c2) = Interface62::cast::<wv::ICoreWebView2Controller2>(&controller) {
+            c2.SetDefaultBackgroundColor(wv::COREWEBVIEW2_COLOR { A: 0, R: 0, G: 0, B: 0 })?;
+        }
+        // El Visual es el mismo objeto COM en las dos versiones del crate windows.
+        let root_unknown: windows::core::IUnknown = root.cast()?;
+        let root62 = <windows62::core::IUnknown as Interface62>::from_raw(root_unknown.into_raw());
+        composition.SetRootVisualTarget(&root62)?;
+
+        let webview = controller.CoreWebView2()?;
+        webview.Navigate(&windows62::core::HSTRING::from(url))?;
+
+        let visual: Visual = root.cast()?;
+        let item = GraphicsCaptureItem::CreateFromVisual(&visual)?;
+        *capture.lock() = Some(Capture::start(gpu, Target::Item(item))?);
+        Ok(Hosted { controller, _composition: composition, _target: target, _queue: queue, hwnd })
     }
 }

@@ -40,6 +40,8 @@ pub enum AudioKind {
     Mic,
     Desktop,
     App { exe: String },
+    /// El sonido de las fuentes web (alertas, música de los overlays).
+    Web,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

@@ -52,8 +52,15 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     let start = Instant::now();
     let mut switched = false;
+    let mut peaks: Vec<(String, f32)> = Vec::new();
     while start.elapsed() < Duration::from_secs(secs) {
         std::thread::sleep(Duration::from_millis(250));
+        for (name, level) in engine.audio_levels() {
+            match peaks.iter_mut().find(|(n, _)| *n == name) {
+                Some(p) => p.1 = p.1.max(level),
+                None => peaks.push((name, level)),
+            }
+        }
         if !switched && start.elapsed() > Duration::from_secs(secs / 2) {
             switched = true;
             if let Some(s) = &scene_after {
@@ -74,6 +81,10 @@ pub fn run(args: &[String]) -> Result<()> {
         println!("{}: {} kB, {} descartados", s.name, s.bytes_sent.load(std::sync::atomic::Ordering::Relaxed) / 1000, s.dropped_frames.load(std::sync::atomic::Ordering::Relaxed));
     }
     engine.shutdown();
+    for (name, p) in &peaks {
+        let db = if *p > 0.0 { 20.0 * p.log10() } else { f32::NEG_INFINITY };
+        println!("Audio «{name}»: pico {db:.1} dBFS");
+    }
     println!(
         "Motor: {:.1} fps, {} frames dibujados, {} sin cambios (no redibujados), último dibujo {:.2} ms, {} descartados por el codificador",
         stats.fps, stats.frames_rendered, stats.frames_skipped_unchanged, stats.render_ms, stats.encoder_dropped

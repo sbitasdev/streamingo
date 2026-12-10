@@ -23,6 +23,8 @@ pub enum Target {
     PrimaryMonitor,
     Monitor(HMONITOR),
     Window(HWND),
+    /// Cualquier elemento ya creado (por ejemplo el Visual de una fuente web).
+    Item(GraphicsCaptureItem),
 }
 
 /// Último frame capturado. `frame_id` sube con cada frame nuevo, para no redibujar si no cambió.
@@ -50,6 +52,7 @@ impl Capture {
                 }
                 Target::Monitor(m) => interop.CreateForMonitor(m),
                 Target::Window(w) => interop.CreateForWindow(w),
+                Target::Item(item) => Ok(item),
             }
         }
         .context("no se pudo crear el elemento de captura")?;

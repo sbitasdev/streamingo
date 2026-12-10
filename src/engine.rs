@@ -390,6 +390,7 @@ impl Inner {
                 AudioKind::Mic => audio::Input::Mic,
                 AudioKind::Desktop => audio::Input::Desktop,
                 AudioKind::App { exe } => audio::Input::App(exe.clone()),
+                AudioKind::Web => audio::Input::Process(std::process::id()),
             };
             let src = AudioSource::start(kind);
             *src.buffer.gain.lock() = db_to_gain(input.gain_db);
@@ -646,6 +647,7 @@ fn input_label(kind: &AudioKind) -> String {
         AudioKind::Mic => audio::Input::Mic.label(),
         AudioKind::Desktop => audio::Input::Desktop.label(),
         AudioKind::App { exe } => audio::Input::App(exe.clone()).label(),
+        AudioKind::Web => audio::Input::Process(0).label(),
     }
 }
 
