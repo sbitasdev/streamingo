@@ -233,6 +233,8 @@ struct App {
     chat: Option<crate::chat::Chat>,
     /// Tras recortar con Alt, soltar Alt no debe abrir el menú de la ventana.
     swallow_alt: bool,
+    /// CSS editado en el Bloc de notas: (fuente, CSS) cuando se cierra.
+    css_done: (crossbeam_channel::Sender<(String, String)>, Receiver<(String, String)>),
 }
 
 fn app<'a>(hwnd: HWND) -> Option<&'a mut App> {
@@ -539,6 +541,19 @@ impl App {
             unsafe { SendMessageW(item(self.hwnd, ID_AUDIO_METER + i as i32), PBM_SETPOS, Some(WPARAM(pos)), None) };
         }
         self.pump_chat();
+        while let Ok((name, css)) = self.css_done.1.try_recv() {
+            let css = css.trim().to_owned();
+            let result = self.edit(|c| {
+                match c.sources.iter_mut().find(|s| s.name == name).map(|s| &mut s.kind) {
+                    Some(SourceKind::Web { css: slot, .. }) => *slot = (!css.is_empty()).then_some(css),
+                    _ => anyhow::bail!("la fuente «{name}» ya no existe"),
+                }
+                Ok(())
+            });
+            if let Err(e) = result {
+                message_box(self.hwnd, &format!("{e:#}"));
+            }
+        }
         if self.last_status.elapsed().as_millis() >= 500 {
             self.last_status = Instant::now();
             self.update_status();
@@ -980,6 +995,7 @@ pub fn run() -> Result<()> {
         keys_hwnd: None,
         chat: crate::chat::start(&engine.config().chat),
         swallow_alt: false,
+        css_done: crossbeam_channel::unbounded(),
     });
     let app_ptr = Box::into_raw(app_box);
     unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize) };
@@ -1037,6 +1053,8 @@ const MENU_RENAME: u32 = 1506;
 const MENU_PROPS: u32 = 1507;
 const MENU_REMOVE: u32 = 1508;
 const MENU_CROP: u32 = 1509;
+const MENU_CSS: u32 = 1510;
+const MENU_SHUTDOWN: u32 = 1511;
 const MENU_SCENE_NEW: u32 = 2000;
 const MENU_SCENE_DUP: u32 = 2001;
 const MENU_SCENE_RENAME: u32 = 2002;
@@ -1361,6 +1379,13 @@ impl App {
             let props = matches!(kind, Some(SourceKind::Web { .. } | SourceKind::Window { .. } | SourceKind::Image { .. } | SourceKind::Color { .. }));
             menu_add(menu, MENU_PROPS, "Propiedades…", props);
             menu_add(menu, MENU_RENAME, "Renombrar…", has);
+            if let Some(SourceKind::Web { shutdown, .. }) = &kind {
+                menu_add(menu, MENU_CSS, "CSS personalizado…", true);
+                menu_add(menu, MENU_SHUTDOWN, "Apagar cuando no se ve (ahorra memoria)", true);
+                if *shutdown {
+                    let _ = CheckMenuItem(menu, MENU_SHUTDOWN, MF_CHECKED.0);
+                }
+            }
             menu_sep(menu);
             menu_add(menu, MENU_UP, "Subir", has);
             menu_add(menu, MENU_DOWN, "Bajar", has);
@@ -1475,6 +1500,16 @@ impl App {
                     let Some(new) = self.ask("Renombrar fuente", "Nombre nuevo (cambia en todas las escenas):", &old) else { return Ok(()) };
                     self.edit(|c| editor::rename_source(c, &old, &new))?;
                     self.select_item(index);
+                }
+                MENU_CSS => self.edit_css(&current.clone().unwrap().source)?,
+                MENU_SHUTDOWN => {
+                    let name = current.clone().unwrap().source;
+                    self.edit(|c| {
+                        if let Some(SourceKind::Web { shutdown, .. }) = c.sources.iter_mut().find(|s| s.name == name).map(|s| &mut s.kind) {
+                            *shutdown = !*shutdown;
+                        }
+                        Ok(())
+                    })?;
                 }
                 MENU_PROPS => self.source_props(&current.clone().unwrap().source, kind.clone().unwrap())?,
                 MENU_REMOVE => {
@@ -1741,5 +1776,58 @@ impl App {
             message_box(self.hwnd, &format!("{e:#}"));
         }
         self.rebuild_audio();
+    }
+}
+
+// ------------------------------------------------------------------ CSS de fuentes web
+
+impl App {
+    /// Abre el CSS de la fuente en el Bloc de notas; cada vez que se guarda, se aplica
+    /// (la página se recarga con el estilo nuevo). Se vigila durante dos horas.
+    fn edit_css(&mut self, name: &str) -> Result<()> {
+        let cfg = self.engine.config();
+        let Some(SourceKind::Web { css, .. }) = cfg.sources.iter().find(|s| s.name == name).map(|s| &s.kind) else { return Ok(()) };
+        let dir = std::env::temp_dir().join("NoOBS");
+        std::fs::create_dir_all(&dir)?;
+        let safe: String = name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+        let path = dir.join(format!("{safe}.css"));
+        std::fs::write(&path, format!("{}{}", css_header(name), css.clone().unwrap_or_default()))?;
+        unsafe { ShellExecuteW(Some(self.hwnd), w!("open"), w!("notepad.exe"), &wide(&format!("\"{}\"", path.display())), PCWSTR::null(), SW_SHOWNORMAL) };
+        let tx = self.css_done.0.clone();
+        let name = name.to_owned();
+        std::thread::Builder::new().name("editor css".into()).spawn(move || {
+            let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+            let mut last = modified(&path);
+            let until = Instant::now() + std::time::Duration::from_secs(2 * 3600);
+            while Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let now = modified(&path);
+                if now.is_none() {
+                    return;
+                }
+                if now != last {
+                    last = now;
+                    if let Ok(text) = std::fs::read_to_string(&path)
+                        && tx.send((name.clone(), strip_css_header(&text))).is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+        })?;
+        Ok(())
+    }
+}
+
+fn css_header(name: &str) -> String {
+    format!("/* CSS de «{name}» en NoOBS. Guarda (Ctrl+S) para aplicarlo. */\r\n")
+}
+
+/// Quita la línea de aviso (y la marca BOM que pueda poner el editor).
+fn strip_css_header(text: &str) -> String {
+    let text = text.trim_start_matches('\u{feff}');
+    match text.split_once('\n') {
+        Some((first, rest)) if first.starts_with("/* CSS de «") => rest.to_owned(),
+        _ => text.to_owned(),
     }
 }
