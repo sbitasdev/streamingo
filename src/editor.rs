@@ -175,8 +175,73 @@ pub fn recrop_rect(rect: (f32, f32, f32, f32), old: [u32; 4], new: [u32; 4], sou
     (nx.round(), ny.round(), (new_w * sx).round(), (new_h * sy).round())
 }
 
+/// Bordes que se recortan al arrastrar con Alt, según dónde se agarró la fuente:
+/// el tercio izquierdo mueve el borde izquierdo, el derecho el derecho, y lo mismo en vertical.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CropEdges {
+    pub left: bool,
+    pub top: bool,
+    pub right: bool,
+    pub bottom: bool,
+}
+
+pub fn crop_edges(rect: (f32, f32, f32, f32), at: (f32, f32)) -> CropEdges {
+    let (x, y, w, h) = rect;
+    let (fx, fy) = ((at.0 - x) / w.max(1.0), (at.1 - y) / h.max(1.0));
+    CropEdges { left: fx < 1.0 / 3.0, right: fx > 2.0 / 3.0, top: fy < 1.0 / 3.0, bottom: fy > 2.0 / 3.0 }
+}
+
+/// Recorte al arrastrar `delta` (píxeles del lienzo) los bordes elegidos, sin cambiar la escala:
+/// el borde sigue al ratón y lo que queda de la fuente no se mueve. Devuelve rectángulo y recorte.
+pub fn drag_crop(rect: (f32, f32, f32, f32), crop: [u32; 4], source: (u32, u32), edges: CropEdges, delta: (f32, f32)) -> ((f32, f32, f32, f32), [u32; 4]) {
+    const MIN_VISIBLE: i64 = 8;
+    let (x, y, w, h) = rect;
+    let (sw, sh) = (source.0 as i64, source.1 as i64);
+    let [l, t, r, b] = crop.map(|v| v as i64);
+    let (vis_w, vis_h) = ((sw - l - r).max(1), (sh - t - b).max(1));
+    let (sx, sy) = (w / vis_w as f32, h / vis_h as f32);
+    let mut c = [l, t, r, b];
+    // Cuánto se puede recortar como mucho en cada eje sin que desaparezca la fuente.
+    let room_x = sw - MIN_VISIBLE;
+    let room_y = sh - MIN_VISIBLE;
+    if edges.left {
+        c[0] = (l + (delta.0 / sx).round() as i64).clamp(0, room_x - r);
+    } else if edges.right {
+        c[2] = (r - (delta.0 / sx).round() as i64).clamp(0, room_x - l);
+    }
+    if edges.top {
+        c[1] = (t + (delta.1 / sy).round() as i64).clamp(0, room_y - b);
+    } else if edges.bottom {
+        c[3] = (b - (delta.1 / sy).round() as i64).clamp(0, room_y - t);
+    }
+    let nx = x + (c[0] - l) as f32 * sx;
+    let ny = y + (c[1] - t) as f32 * sy;
+    let nw = (sw - c[0] - c[2]) as f32 * sx;
+    let nh = (sh - c[1] - c[3]) as f32 * sy;
+    ((nx, ny, nw, nh), c.map(|v| v.max(0) as u32))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recortar_arrastrando() {
+        // Cámara de 1280x720 dibujada a 640x360 en (100, 100).
+        let rect = (100.0, 100.0, 640.0, 360.0);
+        let e = crop_edges(rect, (110.0, 280.0));
+        assert_eq!(e, CropEdges { left: true, ..Default::default() });
+        // Arrastrar 50 px a la derecha recorta 100 px de la fuente a la izquierda.
+        let (r, c) = drag_crop(rect, [0; 4], (1280, 720), e, (50.0, 0.0));
+        assert_eq!(c, [100, 0, 0, 0]);
+        assert_eq!(r, (150.0, 100.0, 590.0, 360.0));
+        // Hacia fuera no se puede recortar en negativo.
+        let (r, c) = drag_crop(rect, [0; 4], (1280, 720), e, (-80.0, 0.0));
+        assert_eq!((r, c), (rect, [0; 4]));
+        // Esquina inferior derecha: recorta abajo y a la derecha a la vez, y nunca lo deja vacío.
+        let e = crop_edges(rect, (730.0, 450.0));
+        let (_, c) = drag_crop(rect, [0; 4], (1280, 720), e, (-5000.0, -5000.0));
+        assert_eq!(c, [0, 0, 1272, 712]);
+    }
+
     #[test]
     fn recorte_sin_deformar() {
         assert_eq!(parse_crop("0, 40,0 ,10"), Some([0, 40, 0, 10]));

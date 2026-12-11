@@ -19,7 +19,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, w};
@@ -68,6 +68,8 @@ fn message_box(parent: HWND, text: &str) {
 enum DragMode {
     Move,
     Resize,
+    /// Alt + arrastrar: recorta los bordes agarrados.
+    Crop(editor::CropEdges),
 }
 
 struct Drag {
@@ -75,6 +77,9 @@ struct Drag {
     mode: DragMode,
     start_mouse: (f32, f32),
     start_rect: Rect,
+    start_crop: [u32; 4],
+    /// Tamaño de la fuente (para recortar en sus píxeles).
+    source_size: Option<(u32, u32)>,
 }
 
 struct Preview {
@@ -226,6 +231,8 @@ struct App {
     last_status: Instant,
     keys_hwnd: Option<HWND>,
     chat: Option<crate::chat::Chat>,
+    /// Tras recortar con Alt, soltar Alt no debe abrir el menú de la ventana.
+    swallow_alt: bool,
 }
 
 fn app<'a>(hwnd: HWND) -> Option<&'a mut App> {
@@ -272,7 +279,7 @@ impl App {
         let h = self.hwnd;
         child(h, w!("STATIC"), "Escenas (clic derecho para editar)", WINDOW_STYLE(0), 90);
         child(h, w!("LISTBOX"), "", WS_BORDER | WS_VSCROLL | WINDOW_STYLE(LBS_NOTIFY as u32), ID_SCENES);
-        child(h, w!("STATIC"), "Fuentes (arrastra; clic derecho para editar)", WINDOW_STYLE(0), 91);
+        child(h, w!("STATIC"), "Fuentes (arrastra, Alt recorta; clic derecho edita)", WINDOW_STYLE(0), 91);
         let lv = child(h, WC_LISTVIEWW, "", WS_BORDER | WINDOW_STYLE((LVS_REPORT | LVS_NOCOLUMNHEADER | LVS_SINGLESEL | LVS_SHOWSELALWAYS) as u32), ID_SOURCES);
         unsafe {
             SendMessageW(lv, LVM_SETEXTENDEDLISTVIEWSTYLE, Some(WPARAM(0)), Some(LPARAM((LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT) as isize)));
@@ -726,6 +733,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 }
                 LRESULT(0)
             }
+            WM_SYSCOMMAND if (wparam.0 & 0xFFF0) == SC_KEYMENU as usize && lparam.0 == 0 && app(hwnd).is_some_and(|a| std::mem::take(&mut a.swallow_alt)) => LRESULT(0),
             WM_CONTEXTMENU => {
                 if let Some(a) = app(hwnd) {
                     let keyboard = lparam.0 as i32 == -1;
@@ -788,8 +796,11 @@ unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
                     Some((i, mode)) => {
                         let cfg = engine.config();
                         let it = &cfg.scene(&cfg.current_scene).unwrap().items[i];
+                        let source_size = engine.source_size(&it.source);
+                        let alt = GetKeyState(VK_MENU.0 as i32) < 0;
+                        let mode = if alt && source_size.is_some() { DragMode::Crop(editor::crop_edges((it.x, it.y, it.w, it.h), (cx, cy))) } else { mode };
                         p.selected = Some(i);
-                        p.drag = Some(Drag { item: i, mode, start_mouse: (cx, cy), start_rect: it.rect() });
+                        p.drag = Some(Drag { item: i, mode, start_mouse: (cx, cy), start_rect: it.rect(), start_crop: it.crop, source_size });
                         SetCapture(hwnd);
                     }
                     None => p.selected = None,
@@ -807,7 +818,13 @@ unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
                 let r0 = d.start_rect;
                 let free = GetKeyState(VK_SHIFT.0 as i32) < 0;
                 let mut r = r0;
+                let mut crop = d.start_crop;
                 match d.mode {
+                    DragMode::Crop(edges) => {
+                        let ((x, y, w, h), c) = editor::drag_crop((r0.x, r0.y, r0.w, r0.h), d.start_crop, d.source_size.unwrap_or((1, 1)), edges, (dx, dy));
+                        (r.x, r.y, r.w, r.h) = (x, y, w, h);
+                        crop = c;
+                    }
                     DragMode::Move => {
                         r.x = snap(r0.x + dx, r0.w, cw, 12.0);
                         r.y = snap(r0.y + dy, r0.h, ch, 12.0);
@@ -818,11 +835,18 @@ unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
                     }
                 }
                 let i = d.item;
+                let mode = d.mode;
                 let _ = engine.update_config_with(
                     |c| {
                         let scene = c.current_scene.clone();
                         if let Some(it) = c.scene_mut(&scene).and_then(|s| s.items.get_mut(i)) {
-                            (it.x, it.y, it.w, it.h) = (r.x.round(), r.y.round(), r.w.round(), r.h.round());
+                            // Al recortar no se redondea: el borde que no se toca no debe moverse.
+                            if matches!(mode, DragMode::Crop(_)) {
+                                (it.x, it.y, it.w, it.h) = (r.x, r.y, r.w, r.h);
+                            } else {
+                                (it.x, it.y, it.w, it.h) = (r.x.round(), r.y.round(), r.w.round(), r.h.round());
+                            }
+                            it.crop = crop;
                         }
                     },
                     false,
@@ -831,9 +855,10 @@ unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
             }
             WM_LBUTTONUP => {
                 if let Some(p) = &mut a.preview
-                    && p.drag.take().is_some()
+                    && let Some(d) = p.drag.take()
                 {
                     let _ = ReleaseCapture();
+                    a.swallow_alt = matches!(d.mode, DragMode::Crop(_));
                     if let Err(e) = a.engine.save_config() {
                         log::warn!("guardar: {e:#}");
                     }
@@ -954,6 +979,7 @@ pub fn run() -> Result<()> {
         last_status: Instant::now(),
         keys_hwnd: None,
         chat: crate::chat::start(&engine.config().chat),
+        swallow_alt: false,
     });
     let app_ptr = Box::into_raw(app_box);
     unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize) };

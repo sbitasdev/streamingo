@@ -12,7 +12,8 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
   transparente y su CSS personalizado.
 - **Editor en la interfaz**: clic derecho en Escenas o Fuentes para añadir (pantalla, ventana, cámara, imagen, color,
   web o una fuente de otra escena), ordenar, renombrar, ajustar al lienzo, recortar, cambiar propiedades y quitar. Las fuentes
-  se arrastran y redimensionan en la vista previa (Mayús para deformar).
+  se arrastran y redimensionan en la vista previa (Mayús para deformar) y se recortan con **Alt + arrastrar**
+  desde el borde que quieras quitar.
 - **Audio por aplicación** (juego, cliente, Discord, música, overlays) más micro y escritorio, con volumen y silencio.
   El micro puede ser uno concreto (p. ej. NVIDIA Broadcast). Clic en el nombre de una entrada del mezclador para
   elegir micro, volumen en dB, renombrar, añadir o quitar entradas, también en pleno directo (las que no
@@ -67,12 +68,12 @@ noobs selftest --secs 10 --flv prueba.flv --mic --app Discord.exe
 noobs sink --port 1935 --dir carpeta [--kbps 3000]   # receptor RTMP local (con subida lenta simulada)
 noobs devices                                 # cámaras, monitores y micros
 noobs chat twitch:canal kick:canal            # muestra el chat en la consola
-cargo test                                    # 41 tests (RTMP, FLV, MP4, compositor en GPU, mezclador, config…)
+cargo test                                    # 43 tests (RTMP, FLV, MP4, compositor en GPU, mezclador, config…)
 ```
 
 ## Pendiente
 
 - Chat en pantalla generado por NoOBS (de momento el de SSN funciona como fuente web) y escribir en el chat.
-- Recortar arrastrando en la vista previa (ahora con **Recortar…** en el menú) y el CSS de las fuentes web desde la interfaz.
+- El CSS de las fuentes web desde la interfaz.
 - Lienzo vertical 9:16, retardo de audio por fuente, filtros (croma, corrección de color).
 - Juegos en pantalla completa exclusiva: la captura de Windows no los ve; LoL en «sin bordes» sí.
