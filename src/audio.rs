@@ -8,7 +8,7 @@
 //! Todas se piden a WASAPI ya en f32 a 48 kHz estéreo (AUTOCONVERTPCM), así el
 //! mezclador no tiene que remuestrear. Si un dispositivo desaparece, se reabre solo.
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
@@ -409,28 +409,39 @@ impl Drop for EventGuard {
 ///
 /// Cada fuente lleva su propio reloj (el de su tarjeta); para que no se desfasen con el
 /// vídeo, el mezclador mantiene cada búfer en torno a `TARGET` y tira o rellena lo que sobre.
+/// Entradas que suenan en la mezcla. Compartida con el motor: se pueden añadir y quitar
+/// entradas en pleno directo y el mezclador las recoge en el siguiente bloque.
+pub type MixList = Arc<Mutex<Vec<Arc<SourceBuffer>>>>;
+
 pub struct Mixer {
-    sources: Vec<Arc<SourceBuffer>>,
+    sources: MixList,
     frames: usize,
-    started: bool,
+    /// Entradas que ya han sonado: a las nuevas se les quita lo acumulado al entrar.
+    seen: Vec<*const SourceBuffer>,
 }
+
+unsafe impl Send for Mixer {}
 
 const TARGET_FRAMES: usize = SAMPLE_RATE as usize * 40 / 1000;
 const DRIFT_FRAMES: usize = SAMPLE_RATE as usize * 120 / 1000;
 
 impl Mixer {
-    pub fn new(sources: Vec<Arc<SourceBuffer>>, frames: usize) -> Self {
-        Self { sources, frames, started: false }
+    pub fn new(sources: MixList, frames: usize) -> Self {
+        Self { sources, frames, seen: Vec::new() }
     }
 
     /// Mezcla el siguiente bloque a 16 bits intercalados (lo que pide el codificador AAC).
     pub fn mix(&mut self) -> Vec<i16> {
         let n = self.frames * CHANNELS;
         let mut acc = vec![0f32; n];
-        for src in &self.sources {
+        let sources = self.sources.lock().clone();
+        let mut seen = Vec::with_capacity(sources.len());
+        for src in &sources {
+            let id = Arc::as_ptr(src);
+            seen.push(id);
             let mut q = src.samples.lock();
-            if !self.started {
-                // Al empezar se descarta lo acumulado más allá del objetivo: menos retraso.
+            if !self.seen.contains(&id) {
+                // Al entrar en la mezcla se descarta lo acumulado más allá del objetivo: menos retraso.
                 let excess = q.len().saturating_sub(TARGET_FRAMES * CHANNELS);
                 q.drain(..excess);
             } else if q.len() > (DRIFT_FRAMES + self.frames) * CHANNELS {
@@ -443,22 +454,19 @@ impl Mixer {
                 *a += s * gain;
             }
         }
-        self.started = true;
+        self.seen = seen;
         acc.into_iter().map(|v| (v.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).collect()
     }
 }
 
 /// Lanza el hilo del mezclador: entrega un bloque cada `frames / 48 kHz` con su PTS.
 pub fn run_mixer(
-    sources: Vec<Arc<SourceBuffer>>,
+    sources: MixList,
     frames: usize,
     start: Instant,
     stop: Arc<AtomicBool>,
     mut sink: impl FnMut(Vec<i16>, i64) -> Result<()> + Send + 'static,
 ) -> Result<JoinHandle<()>> {
-    if sources.is_empty() {
-        bail!("no hay fuentes de audio");
-    }
     Ok(std::thread::Builder::new().name("mezclador".into()).spawn(move || {
         let mut mixer = Mixer::new(sources, frames);
         let block = Duration::from_secs_f64(frames as f64 / SAMPLE_RATE as f64);
@@ -484,6 +492,10 @@ pub fn run_mixer(
 mod tests {
     use super::*;
 
+    fn list(v: Vec<Arc<SourceBuffer>>) -> MixList {
+        Arc::new(Mutex::new(v))
+    }
+
     fn source(samples: &[f32]) -> Arc<SourceBuffer> {
         Arc::new(SourceBuffer {
             samples: Mutex::new(samples.iter().copied().collect()),
@@ -497,7 +509,7 @@ mod tests {
     fn mezcla_suma_y_rellena_con_silencio() {
         let a = source(&[0.25; 8]);
         let b = source(&[0.25; 4]);
-        let mut m = Mixer::new(vec![a, b], 4);
+        let mut m = Mixer::new(list(vec![a, b]), 4);
         let out = m.mix();
         assert_eq!(out.len(), 8);
         assert_eq!(out[0], (0.5 * i16::MAX as f32) as i16);
@@ -510,7 +522,7 @@ mod tests {
         let b = source(&[0.9; 4]);
         let c = source(&[0.5; 4]);
         c.muted.store(true, Ordering::Relaxed);
-        let mut m = Mixer::new(vec![a, b, c], 2);
+        let mut m = Mixer::new(list(vec![a, b, c]), 2);
         assert!(m.mix().iter().all(|&s| s == i16::MAX));
     }
 
@@ -534,8 +546,25 @@ mod tests {
     #[test]
     fn mezcla_corrige_deriva() {
         let a = source(&vec![0.1; (DRIFT_FRAMES + 2000) * CHANNELS]);
-        let mut m = Mixer::new(vec![a.clone()], 1024);
+        let mut m = Mixer::new(list(vec![a.clone()]), 1024);
         m.mix();
         assert!(a.samples.lock().len() <= TARGET_FRAMES * CHANNELS);
+    }
+
+    #[test]
+    fn entradas_en_caliente() {
+        let a = source(&[0.25; 24]);
+        let shared = list(vec![a]);
+        let mut m = Mixer::new(shared.clone(), 4);
+        m.mix();
+        // Entra una nueva con mucho acumulado: suena ya, recortada al objetivo de retraso.
+        let b = source(&vec![0.5; (TARGET_FRAMES + 500) * CHANNELS]);
+        shared.lock().push(b.clone());
+        let out = m.mix();
+        assert_eq!(out[0], (0.75 * i16::MAX as f32) as i16);
+        assert!(b.samples.lock().len() <= TARGET_FRAMES * CHANNELS);
+        // Y al quitarla deja de sonar: queda solo la primera.
+        shared.lock().pop();
+        assert_eq!(m.mix()[0], (0.25 * i16::MAX as f32) as i16);
     }
 }

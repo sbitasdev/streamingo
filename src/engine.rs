@@ -85,6 +85,8 @@ struct Inner {
     config: RwLock<Config>,
     sources: RwLock<HashMap<String, Arc<dyn VideoSource>>>,
     audio: Mutex<Vec<(String, AudioSource)>>,
+    /// Lo que lee el mezclador; se actualiza al cambiar las entradas, también en directo.
+    mix_list: audio::MixList,
     compositor: Mutex<Compositor>,
     session: Mutex<Option<Session>>,
     subscribers: Mutex<Vec<Sender<Event>>>,
@@ -120,6 +122,7 @@ impl Engine {
             config: RwLock::new(config),
             sources: RwLock::new(HashMap::new()),
             audio: Mutex::new(Vec::new()),
+            mix_list: Arc::new(Mutex::new(Vec::new())),
             compositor: Mutex::new(compositor),
             session: Mutex::new(None),
             subscribers: Mutex::new(Vec::new()),
@@ -257,11 +260,6 @@ impl Engine {
         })?;
         self.emit(Event::InputMute { input: input.into(), muted });
         Ok(())
-    }
-
-    /// ¿Hay emisión o grabación en marcha? (las entradas de audio nuevas esperan a que acabe)
-    pub fn is_busy(&self) -> bool {
-        self.inner.session.lock().is_some()
     }
 
     pub fn set_audio_volume_db(&self, input: &str, db: f32) -> Result<()> {
@@ -410,8 +408,16 @@ impl Inner {
     fn open_audio(&self) {
         let cfg = self.config.read().audio.clone();
         let mut list = self.audio.lock();
-        list.clear();
+        // Las entradas que no cambian siguen abiertas (el micro no se corta al añadir otra).
+        let mut old: Vec<(String, AudioSource)> = std::mem::take(&mut *list);
         for input in &cfg.inputs {
+            if let Some(pos) = old.iter().position(|(n, s)| *n == input.name && s.label == input_label(&input.kind)) {
+                let (n, src) = old.remove(pos);
+                *src.buffer.gain.lock() = db_to_gain(input.gain_db);
+                src.buffer.muted.store(input.muted, Ordering::Relaxed);
+                list.push((n, src));
+                continue;
+            }
             let kind = match &input.kind {
                 AudioKind::Mic { device } => audio::Input::Mic(device.clone()),
                 AudioKind::Desktop => audio::Input::Desktop,
@@ -423,6 +429,10 @@ impl Inner {
             src.buffer.muted.store(input.muted, Ordering::Relaxed);
             list.push((input.name.clone(), src));
         }
+        *self.mix_list.lock() = list.iter().map(|(_, s)| s.buffer.clone()).collect();
+        drop(list);
+        // Las que sobran se cierran fuera del cerrojo (esperan a su hilo).
+        drop(old);
     }
 
     /// Volumen y silencio se aplican en caliente; si cambian las entradas, se reabren.
@@ -437,10 +447,8 @@ impl Inner {
                 *s.buffer.gain.lock() = db_to_gain(i.gain_db);
                 s.buffer.muted.store(i.muted, Ordering::Relaxed);
             }
-        } else if self.session.lock().is_none() {
-            self.open_audio();
         } else {
-            log::warn!("las entradas de audio nuevas se aplicarán al terminar el directo");
+            self.open_audio();
         }
     }
 
@@ -662,14 +670,12 @@ impl Inner {
         })
         .context("codificador de vídeo")?;
         let stop_audio = Arc::new(AtomicBool::new(false));
-        let buffers: Vec<_> = self.audio.lock().iter().map(|(_, s)| s.buffer.clone()).collect();
-        let mixer = if buffers.is_empty() {
-            None
-        } else {
+        // El mezclador corre siempre (silencio si no hay entradas): así se pueden añadir en directo.
+        let mixer = {
             let mut aac = AacEncoder::new(SAMPLE_RATE, CHANNELS as u32, cfg.audio.kbps)?;
             let audio_tx = tx.clone();
             let block = (AAC_FRAME as i64 * 10_000_000) / SAMPLE_RATE as i64;
-            Some(audio::run_mixer(buffers, AAC_FRAME, started, stop_audio.clone(), move |pcm, pts| {
+            Some(audio::run_mixer(self.mix_list.clone(), AAC_FRAME, started, stop_audio.clone(), move |pcm, pts| {
                 for f in aac.encode(&pcm, pts, block)? {
                     let _ = audio_tx.send(MediaPacket {
                         kind: PacketKind::Audio,
@@ -718,8 +724,6 @@ impl Inner {
         if let Some(r) = s.router.take() {
             let _ = r.join();
         }
-        // Entradas de audio cambiadas durante el directo: ahora ya se pueden abrir.
-        self.apply_audio_settings();
     }
 }
 

@@ -15,7 +15,8 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
   se arrastran y redimensionan en la vista previa (Mayús para deformar).
 - **Audio por aplicación** (juego, cliente, Discord, música, overlays) más micro y escritorio, con volumen y silencio.
   El micro puede ser uno concreto (p. ej. NVIDIA Broadcast). Clic en el nombre de una entrada del mezclador para
-  elegir micro, volumen en dB, renombrar, añadir o quitar entradas.
+  elegir micro, volumen en dB, renombrar, añadir o quitar entradas, también en pleno directo (las que no
+  cambian no se cortan).
 - **Bitrate adaptativo**: si tu subida no da abasto, baja la calidad en vez de cortarse y la recupera sola cuando la
   conexión se despeja. Probado contra un receptor limitado a 3000 kbps: de 6000 baja a unos 3000 sin perder frames.
   Afecta también a la grabación mientras dure; se apaga con `"adaptive": false` en `video`.
@@ -73,6 +74,5 @@ cargo test                                    # 41 tests (RTMP, FLV, MP4, compos
 
 - Chat en pantalla generado por NoOBS (de momento el de SSN funciona como fuente web) y escribir en el chat.
 - Recortar arrastrando en la vista previa (ahora con **Recortar…** en el menú) y el CSS de las fuentes web desde la interfaz.
-- Cambiar de micro o añadir entradas de audio en pleno directo (se guarda y se aplica al terminar).
 - Lienzo vertical 9:16, retardo de audio por fuente, filtros (croma, corrección de color).
 - Juegos en pantalla completa exclusiva: la captura de Windows no los ve; LoL en «sin bordes» sí.

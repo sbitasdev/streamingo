@@ -1714,10 +1714,6 @@ impl App {
         if let Err(e) = result {
             message_box(self.hwnd, &format!("{e:#}"));
         }
-        let changed_inputs = self.engine.config().audio.inputs.iter().map(|i| (&i.name, &i.kind)).ne(cfg.audio.inputs.iter().map(|i| (&i.name, &i.kind)));
-        if changed_inputs && self.engine.is_busy() {
-            message_box(self.hwnd, "Guardado. Los cambios de entradas de audio se aplican al terminar la emisión y la grabación.");
-        }
         self.rebuild_audio();
     }
 }

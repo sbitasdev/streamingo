@@ -231,7 +231,7 @@ pub fn run(o: Options) -> Result<()> {
         let mut aac = AacEncoder::new(SAMPLE_RATE, CHANNELS as u32, o.audio_kbps)?;
         let audio_tx = pkt_tx.clone();
         let block_100ns = (AAC_FRAME as i64 * 10_000_000) / SAMPLE_RATE as i64;
-        let buffers = audio_sources.iter().map(|s| s.buffer.clone()).collect();
+        let buffers = std::sync::Arc::new(parking_lot::Mutex::new(audio_sources.iter().map(|s| s.buffer.clone()).collect()));
         Some(audio::run_mixer(buffers, AAC_FRAME, start, stop_audio.clone(), move |pcm, pts| {
             for f in aac.encode(&pcm, pts, block_100ns)? {
                 let _ = audio_tx.send(MediaPacket {
