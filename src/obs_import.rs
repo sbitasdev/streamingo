@@ -282,10 +282,10 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
             _ => continue,
         };
         let vol = src["volume"].as_f64().unwrap_or(1.0).max(1e-5);
-        cfg.audio.inputs.push(AudioInputConfig { name: name.to_owned(), kind, gain_db: (20.0 * vol.log10()) as f32, muted: src["muted"].as_bool().unwrap_or(false) });
+        cfg.audio.inputs.push(AudioInputConfig { name: name.to_owned(), kind, gain_db: (20.0 * vol.log10()) as f32, muted: src["muted"].as_bool().unwrap_or(false), delay_ms: (src["sync"].as_i64().unwrap_or(0).max(0) / 1_000_000) as u32 });
     }
     if all.iter().any(|s| s["id"] == "browser_source" && s["settings"]["reroute_audio"].as_bool() == Some(true)) {
-        cfg.audio.inputs.push(AudioInputConfig { name: "Fuentes web".into(), kind: AudioKind::Web, gain_db: 0.0, muted: false });
+        cfg.audio.inputs.push(AudioInputConfig { name: "Fuentes web".into(), kind: AudioKind::Web, gain_db: 0.0, muted: false, delay_ms: 0 });
     }
 
     let current = j["current_program_scene"].as_str().or(j["current_scene"].as_str()).unwrap_or("");

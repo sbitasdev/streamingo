@@ -77,6 +77,14 @@ pub struct AudioInputConfig {
     pub gain_db: f32,
     #[serde(default)]
     pub muted: bool,
+    /// Retraso en milisegundos (como «Desfase de sincronización» de OBS), para cuadrar
+    /// el micro con la cámara. Máximo 2000.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub delay_ms: u32,
+}
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -172,7 +180,7 @@ impl Default for VideoSettings {
 
 impl Default for AudioSettings {
     fn default() -> Self {
-        Self { kbps: 160, inputs: vec![AudioInputConfig { name: "Micro".into(), kind: AudioKind::Mic { device: None }, gain_db: 0.0, muted: false }] }
+        Self { kbps: 160, inputs: vec![AudioInputConfig { name: "Micro".into(), kind: AudioKind::Mic { device: None }, gain_db: 0.0, muted: false, delay_ms: 0 }] }
     }
 }
 
@@ -282,7 +290,7 @@ mod tests {
     fn json_ida_y_vuelta() {
         let mut cfg = Config::default();
         cfg.sources.push(SourceConfig { name: "Cam".into(), kind: SourceKind::Camera { device: Some("NVIDIA".into()) } });
-        cfg.audio.inputs.push(AudioInputConfig { name: "Juego".into(), kind: AudioKind::App { exe: "League of Legends.exe".into() }, gain_db: -6.0, muted: false });
+        cfg.audio.inputs.push(AudioInputConfig { name: "Juego".into(), kind: AudioKind::App { exe: "League of Legends.exe".into() }, gain_db: -6.0, muted: false, delay_ms: 0 });
         let text = serde_json::to_string_pretty(&cfg).unwrap();
         assert!(text.contains("\"kind\": \"camera\""));
         assert!(text.contains("\"exe\": \"League of Legends.exe\""));

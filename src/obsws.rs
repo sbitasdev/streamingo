@@ -328,7 +328,7 @@ fn request(engine: &Engine, kind: &str, data: &Value) -> ReqResult {
             }
             Err((NOT_FOUND, format!("no existe «{name}»")))
         }
-        "GetInputMute" | "SetInputMute" | "ToggleInputMute" | "GetInputVolume" | "SetInputVolume" => {
+        "GetInputMute" | "SetInputMute" | "ToggleInputMute" | "GetInputVolume" | "SetInputVolume" | "GetInputAudioSyncOffset" | "SetInputAudioSyncOffset" => {
             let name = str_field(data, "inputName").or_else(|_| str_field(data, "inputUuid"))?;
             let input = cfg.audio.inputs.iter().find(|a| a.name == name).ok_or((NOT_FOUND, format!("«{name}» no tiene audio")))?;
             match kind {
@@ -343,6 +343,12 @@ fn request(engine: &Engine, kind: &str, data: &Value) -> ReqResult {
                     Ok(json!({ "inputMuted": !input.muted }))
                 }
                 "GetInputVolume" => Ok(json!({ "inputVolumeDb": input.gain_db, "inputVolumeMul": 10f32.powf(input.gain_db / 20.0) })),
+                "GetInputAudioSyncOffset" => Ok(json!({ "inputAudioSyncOffset": input.delay_ms })),
+                "SetInputAudioSyncOffset" => {
+                    let ms = field(data, "inputAudioSyncOffset")?.as_i64().ok_or((MISSING_FIELD, "inputAudioSyncOffset".into()))?;
+                    engine.set_audio_delay_ms(name, ms.max(0) as u32).map_err(fail)?;
+                    Ok(Value::Null)
+                }
                 _ => {
                     let db = data["inputVolumeDb"].as_f64().map(|d| d as f32).or_else(|| data["inputVolumeMul"].as_f64().map(|m| 20.0 * (m.max(1e-5) as f32).log10()));
                     let db = db.ok_or((MISSING_FIELD, "falta inputVolumeDb o inputVolumeMul".into()))?;

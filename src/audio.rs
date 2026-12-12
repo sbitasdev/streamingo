@@ -59,6 +59,15 @@ pub struct SourceBuffer {
     pub peak: AtomicU32,
     pub gain: Mutex<f32>,
     pub muted: AtomicBool,
+    /// Retraso que el mezclador mantiene en la cola, en muestras por canal.
+    pub delay_frames: AtomicU32,
+}
+
+/// El retraso máximo admitido por entrada.
+pub const MAX_DELAY_MS: u32 = 2000;
+
+pub fn delay_frames(ms: u32) -> u32 {
+    ms.min(MAX_DELAY_MS) * SAMPLE_RATE / 1000
 }
 
 pub struct AudioSource {
@@ -75,6 +84,7 @@ impl AudioSource {
             peak: AtomicU32::new(0),
             gain: Mutex::new(1.0),
             muted: AtomicBool::new(false),
+            delay_frames: AtomicU32::new(0),
         });
         let stop = Arc::new(AtomicBool::new(false));
         let label = input.label();
@@ -383,7 +393,8 @@ fn capture_loop(input: &Input, buf: &SourceBuffer, stop: &AtomicBool) -> Result<
                         }
                         q.extend(s);
                     }
-                    let excess = q.len().saturating_sub(MAX_BUFFERED_FRAMES * CHANNELS);
+                    let keep = MAX_BUFFERED_FRAMES + buf.delay_frames.load(Ordering::Relaxed) as usize;
+                    let excess = q.len().saturating_sub(keep * CHANNELS);
                     q.drain(..excess);
                     drop(q);
                     buf.peak.store(peak.to_bits(), Ordering::Relaxed);
@@ -416,8 +427,9 @@ pub type MixList = Arc<Mutex<Vec<Arc<SourceBuffer>>>>;
 pub struct Mixer {
     sources: MixList,
     frames: usize,
-    /// Entradas que ya han sonado: a las nuevas se les quita lo acumulado al entrar.
-    seen: Vec<*const SourceBuffer>,
+    /// Entradas que ya han sonado y con qué retraso: a las nuevas (o si cambia el retraso)
+    /// se les ajusta la cola de golpe.
+    seen: Vec<(*const SourceBuffer, usize)>,
 }
 
 unsafe impl Send for Mixer {}
@@ -438,14 +450,23 @@ impl Mixer {
         let mut seen = Vec::with_capacity(sources.len());
         for src in &sources {
             let id = Arc::as_ptr(src);
-            seen.push(id);
+            let delay = src.delay_frames.load(Ordering::Relaxed) as usize;
+            seen.push((id, delay));
             let mut q = src.samples.lock();
-            if !self.seen.contains(&id) {
-                // Al entrar en la mezcla se descarta lo acumulado más allá del objetivo: menos retraso.
-                let excess = q.len().saturating_sub(TARGET_FRAMES * CHANNELS);
-                q.drain(..excess);
-            } else if q.len() > (DRIFT_FRAMES + self.frames) * CHANNELS {
-                let excess = q.len() - (TARGET_FRAMES + self.frames) * CHANNELS;
+            let desired = (TARGET_FRAMES + delay) * CHANNELS;
+            if !self.seen.contains(&(id, delay)) {
+                // Entrada nueva o retraso cambiado: la cola pasa a medir objetivo + retraso.
+                // Sobra → se tira lo más viejo; falta → silencio delante (el audio se retrasa).
+                if q.len() > desired {
+                    let excess = q.len() - desired;
+                    q.drain(..excess);
+                } else if delay > 0 || self.seen.iter().any(|(p, _)| *p == id) {
+                    for _ in q.len()..desired {
+                        q.push_front(0.0);
+                    }
+                }
+            } else if q.len() > (DRIFT_FRAMES + delay + self.frames) * CHANNELS {
+                let excess = q.len() - desired - self.frames * CHANNELS;
                 q.drain(..excess);
             }
             let take = q.len().min(n);
@@ -502,7 +523,26 @@ mod tests {
             peak: AtomicU32::new(0),
             gain: Mutex::new(1.0),
             muted: AtomicBool::new(false),
+            delay_frames: AtomicU32::new(0),
         })
+    }
+
+    #[test]
+    fn retraso_por_entrada() {
+        let a = source(&[0.5; 16]);
+        let shared = list(vec![a.clone()]);
+        let mut m = Mixer::new(shared, 4);
+        assert_eq!(m.mix()[0], (0.5 * i16::MAX as f32) as i16);
+        // 10 ms de retraso: lo siguiente que suena es silencio durante 10 ms.
+        a.delay_frames.store(delay_frames(10), Ordering::Relaxed);
+        let silent_blocks = (0..1000).take_while(|_| m.mix()[0] == 0).count();
+        assert!(silent_blocks >= (TARGET_FRAMES + 480) / 4 - 4, "{silent_blocks}");
+        // La deriva no se come el retraso: con 1 s la cola aguanta más de lo normal.
+        a.delay_frames.store(delay_frames(1000), Ordering::Relaxed);
+        m.mix();
+        a.samples.lock().extend(std::iter::repeat_n(0.1, 2 * DRIFT_FRAMES * CHANNELS));
+        m.mix();
+        assert!(a.samples.lock().len() > DRIFT_FRAMES * CHANNELS);
     }
 
     #[test]

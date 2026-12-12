@@ -273,6 +273,17 @@ impl Engine {
         })
     }
 
+    pub fn set_audio_delay_ms(&self, input: &str, ms: u32) -> Result<()> {
+        if !self.inner.config.read().audio.inputs.iter().any(|i| i.name == input) {
+            bail!("no existe la entrada de audio «{input}»");
+        }
+        self.update_config(|c| {
+            for i in c.audio.inputs.iter_mut().filter(|i| i.name == input) {
+                i.delay_ms = ms.min(audio::MAX_DELAY_MS);
+            }
+        })
+    }
+
     /// Desde cuándo se emite (None si no se emite).
     pub fn stream_since(&self) -> Option<Instant> {
         *self.inner.stream_since.lock()
@@ -415,6 +426,7 @@ impl Inner {
                 let (n, src) = old.remove(pos);
                 *src.buffer.gain.lock() = db_to_gain(input.gain_db);
                 src.buffer.muted.store(input.muted, Ordering::Relaxed);
+                src.buffer.delay_frames.store(audio::delay_frames(input.delay_ms), Ordering::Relaxed);
                 list.push((n, src));
                 continue;
             }
@@ -427,6 +439,7 @@ impl Inner {
             let src = AudioSource::start(kind);
             *src.buffer.gain.lock() = db_to_gain(input.gain_db);
             src.buffer.muted.store(input.muted, Ordering::Relaxed);
+            src.buffer.delay_frames.store(audio::delay_frames(input.delay_ms), Ordering::Relaxed);
             list.push((input.name.clone(), src));
         }
         *self.mix_list.lock() = list.iter().map(|(_, s)| s.buffer.clone()).collect();
@@ -446,6 +459,7 @@ impl Inner {
             for ((_, s), i) in self.audio.lock().iter().zip(&cfg.inputs) {
                 *s.buffer.gain.lock() = db_to_gain(i.gain_db);
                 s.buffer.muted.store(i.muted, Ordering::Relaxed);
+                s.buffer.delay_frames.store(audio::delay_frames(i.delay_ms), Ordering::Relaxed);
             }
         } else {
             self.open_audio();

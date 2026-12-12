@@ -1649,6 +1649,7 @@ const MENU_AUDIO_ADD_MIC: u32 = 3103;
 const MENU_AUDIO_ADD_DESKTOP: u32 = 3104;
 const MENU_AUDIO_ADD_WEB: u32 = 3105;
 const MENU_AUDIO_ADD_APP: u32 = 3200;
+const MENU_AUDIO_DELAY: u32 = 3106;
 
 impl App {
     /// Menú de una entrada del mezclador: dispositivo, volumen, nombre, añadir y quitar.
@@ -1691,6 +1692,7 @@ impl App {
                 menu_sep(menu);
             }
             menu_add(menu, MENU_AUDIO_VOLUME, &format!("Volumen… ({:+.1} dB)", input.gain_db), true);
+            menu_add(menu, MENU_AUDIO_DELAY, &format!("Retardo… ({} ms)", input.delay_ms), true);
             menu_add(menu, MENU_AUDIO_RENAME, "Renombrar…", true);
             menu_sep(menu);
             let add = CreatePopupMenu().unwrap_or_default();
@@ -1724,7 +1726,7 @@ impl App {
             let add = |this: &Self, base: &str, kind: AudioKind| {
                 this.edit(|c| {
                     let n = editor::unique_name(c.audio.inputs.iter().map(|i| i.name.as_str()), base);
-                    c.audio.inputs.push(crate::config::AudioInputConfig { name: n, kind, gain_db: 0.0, muted: false });
+                    c.audio.inputs.push(crate::config::AudioInputConfig { name: n, kind, gain_db: 0.0, muted: false, delay_ms: 0 });
                     Ok(())
                 })
             };
@@ -1738,6 +1740,15 @@ impl App {
                     let Some(v) = self.ask("Volumen", &format!("Volumen de «{name}» en dB (0 = sin cambio, −6 = la mitad, +6 = el doble):"), &format!("{:.1}", input.gain_db)) else { return Ok(()) };
                     let db: f32 = v.replace(',', ".").replace('−', "-").trim_end_matches("dB").trim().parse().map_err(|_| anyhow::anyhow!("«{v}» no es un número"))?;
                     self.engine.set_audio_volume_db(&name, db)?;
+                }
+                MENU_AUDIO_DELAY => {
+                    let label = format!("Retraso de «{name}» en milisegundos, para cuadrarlo con la imagen (0 a {}):", crate::audio::MAX_DELAY_MS);
+                    let Some(v) = self.ask("Retardo", &label, &input.delay_ms.to_string()) else { return Ok(()) };
+                    let ms: u32 = v.trim_end_matches("ms").trim().parse().map_err(|_| anyhow::anyhow!("«{v}» no es un número de milisegundos"))?;
+                    if ms > crate::audio::MAX_DELAY_MS {
+                        anyhow::bail!("como mucho {} ms", crate::audio::MAX_DELAY_MS);
+                    }
+                    self.engine.set_audio_delay_ms(&name, ms)?;
                 }
                 MENU_AUDIO_RENAME => {
                     let Some(new) = self.ask("Renombrar entrada", "Nombre nuevo:", &name) else { return Ok(()) };
