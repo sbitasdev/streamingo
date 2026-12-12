@@ -388,6 +388,24 @@ fn request(engine: &Engine, kind: &str, data: &Value) -> ReqResult {
             if active { engine.stop_stream() } else { engine.start_stream().map_err(fail)? }
             Ok(json!({ "outputActive": !active }))
         }
+        "GetReplayBufferStatus" => Ok(json!({ "outputActive": engine.is_replay_active() })),
+        "StartReplayBuffer" => {
+            engine.start_replay().map_err(fail)?;
+            Ok(Value::Null)
+        }
+        "StopReplayBuffer" => {
+            engine.stop_replay();
+            Ok(Value::Null)
+        }
+        "ToggleReplayBuffer" => {
+            let active = engine.is_replay_active();
+            if active { engine.stop_replay() } else { engine.start_replay().map_err(fail)? }
+            Ok(json!({ "outputActive": !active }))
+        }
+        "SaveReplayBuffer" => {
+            engine.save_replay().map_err(|e| (INVALID_STATE, format!("{e:#}")))?;
+            Ok(Value::Null)
+        }
         "GetRecordStatus" => {
             let rec = engine.record_since();
             let ms = duration_ms(rec.as_ref().map(|r| r.0));
@@ -446,6 +464,9 @@ fn event_json(engine: &Engine, ev: &Event) -> Option<(u32, &'static str, Value)>
         Event::StreamStopped => (SUB_OUTPUTS, "StreamStateChanged", json!({ "outputActive": false, "outputState": "OBS_WEBSOCKET_OUTPUT_STOPPED" })),
         Event::RecordStarted(p) => (SUB_OUTPUTS, "RecordStateChanged", json!({ "outputActive": true, "outputState": "OBS_WEBSOCKET_OUTPUT_STARTED", "outputPath": p })),
         Event::RecordStopped(p) => (SUB_OUTPUTS, "RecordStateChanged", json!({ "outputActive": false, "outputState": "OBS_WEBSOCKET_OUTPUT_STOPPED", "outputPath": p })),
+        Event::ReplayStarted => (SUB_OUTPUTS, "ReplayBufferStateChanged", json!({ "outputActive": true, "outputState": "OBS_WEBSOCKET_OUTPUT_STARTED" })),
+        Event::ReplayStopped => (SUB_OUTPUTS, "ReplayBufferStateChanged", json!({ "outputActive": false, "outputState": "OBS_WEBSOCKET_OUTPUT_STOPPED" })),
+        Event::ReplaySaved(p) => (SUB_OUTPUTS, "ReplayBufferSaved", json!({ "savedReplayPath": p })),
         Event::InputMute { input, muted } => (SUB_INPUTS, "InputMuteStateChanged", json!({ "inputName": input, "inputUuid": input, "inputMuted": muted })),
         Event::SourceVisibility { scene, source, visible } => {
             let cfg = engine.config();

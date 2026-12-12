@@ -647,6 +647,9 @@ impl App {
                 parts.push(format!("conexión lenta: vídeo a {} de {} kbps", st.video_kbps, st.video_target_kbps));
             }
         }
+        if e.is_replay_active() {
+            parts.push("REPETICIÓN lista".into());
+        }
         if let Some((since, _)) = e.record_since() {
             let s = since.elapsed().as_secs();
             parts.push(format!("GRABANDO {:02}:{:02}", s / 60, s % 60));
@@ -1142,6 +1145,9 @@ const MENU_SCENE_DOWN: u32 = 2004;
 const MENU_SCENE_DELETE: u32 = 2005;
 const MENU_SCENE_HOTKEY: u32 = 2006;
 const MENU_HOTKEY: u32 = 2100;
+const MENU_REPLAY_TOGGLE: u32 = 2101;
+const MENU_REPLAY_SAVE: u32 = 2102;
+const MENU_REPLAY_HOTKEY: u32 = 2103;
 const MAX_MENU_ITEMS: usize = 40;
 
 fn get_text(h: HWND) -> String {
@@ -2128,15 +2134,41 @@ impl App {
 
     /// Menú pequeño de los botones de emitir y grabar.
     fn hotkey_menu(&mut self, action: crate::hotkeys::HotkeyAction, at: (i32, i32)) {
+        use crate::hotkeys::HotkeyAction;
         let keys = self.hotkey_for(&action);
+        let is_record = action == HotkeyAction::ToggleRecord;
+        let replay_on = self.engine.is_replay_active();
+        let replay_keys = self.hotkey_for(&HotkeyAction::SaveReplay);
         let cmd = unsafe {
             let menu = CreatePopupMenu().unwrap_or_default();
             menu_add(menu, MENU_HOTKEY, &format!("Atajo de teclado…{}", keys.map(|k| format!(" ({k})")).unwrap_or_default()), true);
+            if is_record {
+                menu_sep(menu);
+                let secs = self.engine.config().recording.replay_secs;
+                menu_add(menu, MENU_REPLAY_TOGGLE, &format!("Repetición instantánea ({secs} s en memoria)"), true);
+                if replay_on {
+                    let _ = CheckMenuItem(menu, MENU_REPLAY_TOGGLE, MF_CHECKED.0);
+                }
+                menu_add(menu, MENU_REPLAY_SAVE, "Guardar la repetición ahora", replay_on);
+                menu_add(menu, MENU_REPLAY_HOTKEY, &format!("Atajo para guardar la repetición…{}", replay_keys.map(|k| format!(" ({k})")).unwrap_or_default()), true);
+            }
             popup(self.hwnd, menu, at)
         };
-        if cmd == MENU_HOTKEY
-            && let Err(e) = self.ask_hotkey(action)
-        {
+        let result = match cmd {
+            MENU_HOTKEY => self.ask_hotkey(action),
+            MENU_REPLAY_TOGGLE if replay_on => {
+                self.engine.stop_replay();
+                Ok(())
+            }
+            MENU_REPLAY_TOGGLE => self.engine.start_replay(),
+            MENU_REPLAY_SAVE => {
+                self.save_replay();
+                Ok(())
+            }
+            MENU_REPLAY_HOTKEY => self.ask_hotkey(HotkeyAction::SaveReplay),
+            _ => Ok(()),
+        };
+        if let Err(e) = result {
             message_box(self.hwnd, &format!("{e:#}"));
         }
     }
@@ -2207,6 +2239,9 @@ impl App {
     }
 
     fn save_replay(&mut self) {
-        self.flash("La repetición instantánea aún no está disponible");
+        match self.engine.save_replay() {
+            Ok(p) => self.flash(&format!("Repetición guardada en {p}")),
+            Err(e) => self.flash(&format!("Repetición: {e:#}")),
+        }
     }
 }

@@ -51,6 +51,60 @@ impl Recorder {
     }
 }
 
+/// Repetición instantánea: los últimos segundos ya codificados, en memoria, para guardar
+/// un clip cuando pasa algo. Se recorta por GOPs enteros: el clip siempre empieza en un
+/// keyframe y dura entre `secs` y `secs` + un GOP.
+pub struct ReplayBuffer {
+    secs: u32,
+    packets: std::collections::VecDeque<MediaPacket>,
+}
+
+impl ReplayBuffer {
+    pub fn new(secs: u32) -> Self {
+        Self { secs: secs.clamp(5, 300), packets: Default::default() }
+    }
+
+    pub fn push(&mut self, p: &MediaPacket) {
+        if p.is_header {
+            return; // las cabeceras se ponen al guardar
+        }
+        self.packets.push_back(p.clone());
+        let last = p.timestamp_ms;
+        let cutoff = last.saturating_sub(self.secs * 1000);
+        // Se tira el GOP más viejo mientras el siguiente keyframe ya cubra la ventana.
+        loop {
+            let next_key = self.packets.iter().enumerate().skip(1).find(|(_, q)| q.kind == PacketKind::Video && q.keyframe && !q.is_header).map(|(i, q)| (i, q.timestamp_ms));
+            match next_key {
+                Some((i, ts)) if ts <= cutoff => {
+                    self.packets.drain(..i);
+                }
+                _ => break,
+            }
+        }
+    }
+
+    /// Duración aproximada guardada ahora mismo.
+    pub fn span_ms(&self) -> u32 {
+        match (self.packets.front(), self.packets.back()) {
+            (Some(a), Some(b)) => b.timestamp_ms.saturating_sub(a.timestamp_ms),
+            _ => 0,
+        }
+    }
+
+    /// Escribe el clip (cabeceras + paquetes guardados) en un MP4.
+    pub fn save(&self, path: &Path, headers: &[MediaPacket], width: u32, height: u32, fps: u32, sample_rate: u32, channels: u16) -> Result<()> {
+        if self.span_ms() == 0 {
+            anyhow::bail!("la repetición aún está vacía");
+        }
+        let file = std::fs::File::create(path).with_context(|| format!("no se pudo crear {}", path.display()))?;
+        let mut m = Muxer::new(std::io::BufWriter::new(file), width, height, fps, sample_rate, channels);
+        for p in headers.iter().chain(self.packets.iter()) {
+            m.push(p)?;
+        }
+        m.finish()
+    }
+}
+
 struct VideoSample {
     dts_ms: u32,
     cts: i32,
@@ -349,6 +403,36 @@ mod tests {
 
     fn find(buf: &[u8], kind: &[u8; 4]) -> Vec<usize> {
         buf.windows(4).enumerate().filter(|(_, w)| w == kind).map(|(i, _)| i - 4).collect()
+    }
+
+    #[test]
+    fn repeticion_guarda_los_ultimos_segundos() {
+        let pkt = |kind, ts, key, data: Vec<u8>| MediaPacket { kind, timestamp_ms: ts, keyframe: key, is_header: false, data: Bytes::from(data) };
+        let mut r = ReplayBuffer::new(5);
+        // 20 s a 30 fps con keyframe cada 2 s, y audio.
+        for i in 0..600u32 {
+            let key = i % 60 == 0;
+            r.push(&pkt(PacketKind::Video, i * 33, key, vec![if key { 0x17 } else { 0x27 }, 1, 0, 0, 0, 7]));
+            r.push(&pkt(PacketKind::Audio, i * 33, false, vec![0xAF, 1, 1]));
+        }
+        // Empieza en keyframe y cubre al menos 5 s, como mucho 5 s + un GOP.
+        let first = r.packets.front().unwrap();
+        assert!(first.kind == PacketKind::Video && first.keyframe);
+        assert!((5000..=7100).contains(&r.span_ms()), "{}", r.span_ms());
+        let dir = std::env::temp_dir().join(format!("noobs-replay-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("clip.mp4");
+        let headers = [
+            MediaPacket { kind: PacketKind::Video, timestamp_ms: 0, keyframe: true, is_header: true, data: Bytes::from(vec![0x17, 0, 0, 0, 0, 1, 0x64, 0, 0x28, 0xFF, 0xE1, 0, 0, 1, 0, 0]) },
+            MediaPacket { kind: PacketKind::Audio, timestamp_ms: 0, keyframe: false, is_header: true, data: Bytes::from(vec![0xAF, 0, 0x11, 0x90]) },
+        ];
+        r.save(&path, &headers, 64, 32, 30, 48000, 2).unwrap();
+        let out = std::fs::read(&path).unwrap();
+        let mehd = find(&out, b"mehd")[0];
+        let dur = u64::from_be_bytes(out[mehd + 12..mehd + 20].try_into().unwrap());
+        assert!((5000..=7200).contains(&dur), "{dur}");
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(ReplayBuffer::new(5).save(Path::new("x.mp4"), &headers, 1, 1, 1, 1, 1).is_err());
     }
 
     #[test]

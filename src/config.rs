@@ -176,6 +176,10 @@ pub struct DestinationConfig {
 #[serde(default)]
 pub struct RecordingSettings {
     pub folder: String,
+    /// Segundos que guarda la repetición instantánea.
+    pub replay_secs: u32,
+    /// Activar la repetición sola al empezar el directo (solo gasta memoria: ~25 MB a 6000 kbps).
+    pub replay_with_stream: bool,
 }
 
 impl Default for VideoSettings {
@@ -193,7 +197,7 @@ impl Default for AudioSettings {
 impl Default for RecordingSettings {
     fn default() -> Self {
         let videos = std::env::var("USERPROFILE").map(|p| format!("{p}\\Videos")).unwrap_or_else(|_| ".".into());
-        Self { folder: videos }
+        Self { folder: videos, replay_secs: 30, replay_with_stream: true }
     }
 }
 

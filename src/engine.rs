@@ -40,6 +40,9 @@ pub enum Event {
     StreamStopped,
     RecordStarted(String),
     RecordStopped(String),
+    ReplayStarted,
+    ReplayStopped,
+    ReplaySaved(String),
     SourceVisibility { scene: String, source: String, visible: bool },
     InputMute { input: String, muted: bool },
 }
@@ -77,6 +80,7 @@ unsafe impl Send for Session {}
 struct Outputs {
     broadcaster: RwLock<Option<Broadcaster>>,
     recorder: Mutex<Option<Recorder>>,
+    replay: Mutex<Option<crate::recorder::ReplayBuffer>>,
     headers: Mutex<Vec<MediaPacket>>,
 }
 
@@ -100,6 +104,8 @@ struct Inner {
     source_errors: Mutex<HashMap<String, String>>,
     /// Con qué ajustes se abrió cada fuente: si cambian (otra URL, otra ventana), se reabre.
     opened_kinds: Mutex<HashMap<String, SourceKind>>,
+    /// La repetición la encendió el directo (y la apagará al terminar).
+    replay_auto: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -133,6 +139,7 @@ impl Engine {
             record_since: Mutex::new(None),
             source_errors: Mutex::new(HashMap::new()),
             opened_kinds: Mutex::new(HashMap::new()),
+            replay_auto: AtomicBool::new(false),
         });
         inner.open_audio();
         inner.open_missing_sources();
@@ -337,6 +344,12 @@ impl Engine {
         *self.inner.stream_since.lock() = Some(Instant::now());
         log::info!("emisión iniciada");
         self.emit(Event::StreamStarted);
+        if self.config().recording.replay_with_stream && !self.is_replay_active() {
+            match self.start_replay() {
+                Ok(()) => self.inner.replay_auto.store(true, Ordering::Relaxed),
+                Err(e) => log::warn!("repetición: {e:#}"),
+            }
+        }
         Ok(())
     }
 
@@ -347,6 +360,10 @@ impl Engine {
             b.stop();
             log::info!("emisión detenida");
             self.emit(Event::StreamStopped);
+        }
+        // La repetición que se encendió con el directo se apaga con él.
+        if self.inner.replay_auto.swap(false, Ordering::Relaxed) {
+            self.stop_replay();
         }
         self.inner.end_session_if_idle();
     }
@@ -383,6 +400,51 @@ impl Engine {
         }
         self.inner.end_session_if_idle();
         path.and_then(|r| r.map_err(|e| log::error!("grabación: {e:#}")).ok())
+    }
+
+    pub fn is_replay_active(&self) -> bool {
+        self.inner.session.lock().as_ref().is_some_and(|s| s.outputs.replay.lock().is_some())
+    }
+
+    /// Empieza a guardar en memoria los últimos segundos (repetición instantánea).
+    pub fn start_replay(&self) -> Result<()> {
+        if self.is_replay_active() {
+            return Ok(());
+        }
+        let secs = self.config().recording.replay_secs;
+        let outputs = self.inner.ensure_session()?;
+        *outputs.replay.lock() = Some(crate::recorder::ReplayBuffer::new(secs));
+        self.inner.replay_auto.store(false, Ordering::Relaxed);
+        log::info!("repetición instantánea activa ({secs} s)");
+        self.emit(Event::ReplayStarted);
+        Ok(())
+    }
+
+    pub fn stop_replay(&self) {
+        let had = self.inner.session.lock().as_ref().and_then(|s| s.outputs.replay.lock().take()).is_some();
+        if had {
+            self.emit(Event::ReplayStopped);
+        }
+        self.inner.end_session_if_idle();
+    }
+
+    /// Guarda lo que hay en la repetición como MP4 en la carpeta de grabaciones.
+    pub fn save_replay(&self) -> Result<String> {
+        let cfg = self.config();
+        let guard = self.inner.session.lock();
+        let outputs = guard.as_ref().map(|s| s.outputs.clone()).ok_or_else(|| anyhow!("la repetición no está activa"))?;
+        drop(guard);
+        let headers = outputs.headers.lock().clone();
+        let replay = outputs.replay.lock();
+        let r = replay.as_ref().ok_or_else(|| anyhow!("la repetición no está activa"))?;
+        std::fs::create_dir_all(&cfg.recording.folder).ok();
+        let path = std::path::Path::new(&cfg.recording.folder).join(format!("NoOBS repetición {}.mp4", chrono_like_now()));
+        r.save(&path, &headers, cfg.video.width, cfg.video.height, cfg.video.fps, SAMPLE_RATE, CHANNELS as u16)?;
+        drop(replay);
+        let p = path.display().to_string();
+        log::info!("repetición guardada en {p}");
+        self.emit(Event::ReplaySaved(p.clone()));
+        Ok(p)
     }
 
     /// PNG del lienzo actual.
@@ -722,7 +784,7 @@ impl Inner {
 
     fn end_session_if_idle(&self) {
         let mut guard = self.session.lock();
-        let idle = guard.as_ref().is_some_and(|s| s.outputs.broadcaster.read().is_none() && s.outputs.recorder.lock().is_none());
+        let idle = guard.as_ref().is_some_and(|s| s.outputs.broadcaster.read().is_none() && s.outputs.recorder.lock().is_none() && s.outputs.replay.lock().is_none());
         if !idle {
             return;
         }
@@ -766,6 +828,9 @@ fn route(rx: Receiver<MediaPacket>, outputs: &Outputs) {
             b.push(&p);
         }
         if let Some(r) = outputs.recorder.lock().as_ref() {
+            r.push(&p);
+        }
+        if let Some(r) = outputs.replay.lock().as_mut() {
             r.push(&p);
         }
     }

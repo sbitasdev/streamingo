@@ -19,6 +19,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut scene_after = None;
     let mut ws = false;
     let mut chat_demo = false;
+    let mut replay = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().cloned().with_context(|| format!("falta el valor de {a}"));
@@ -32,6 +33,8 @@ pub fn run(args: &[String]) -> Result<()> {
             "--switch" => scene_after = Some(val()?),
             "--ws" => ws = true,
             "--chat-demo" => chat_demo = true,
+            // Activa la repetición instantánea y la guarda al final.
+            "--replay" => replay = true,
             other => anyhow::bail!("opción desconocida: {other}"),
         }
     }
@@ -76,6 +79,9 @@ pub fn run(args: &[String]) -> Result<()> {
     if record {
         println!("Grabando en {}", engine.start_recording()?);
     }
+    if replay {
+        engine.start_replay()?;
+    }
     let start = Instant::now();
     let mut switched = false;
     let mut peaks: Vec<(String, f32)> = Vec::new();
@@ -94,6 +100,10 @@ pub fn run(args: &[String]) -> Result<()> {
                 println!("Escena → {s}");
             }
         }
+    }
+    if replay {
+        println!("Repetición: {}", engine.save_replay()?);
+        engine.stop_replay();
     }
     if let Some(p) = &snapshot {
         engine.snapshot(p)?;
