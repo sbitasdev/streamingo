@@ -53,6 +53,7 @@ fn main() {
         }
     }
     logging::init();
+    update::wait_for_previous();
     update::cleanup_old();
     let result = match args.first().map(String::as_str) {
         None => ui::run(),

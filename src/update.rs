@@ -123,10 +123,25 @@ pub fn cleanup_old() {
     }
 }
 
-/// Arranca el ejecutable nuevo; quien llama debe cerrar este después.
+/// Arranca el ejecutable nuevo, que espera a que este termine antes de abrir puertos
+/// (obs-websocket, chat en pantalla). Quien llama debe salir justo después.
 pub fn relaunch(exe: &Path) -> Result<()> {
-    Command::new(exe).spawn().with_context(|| format!("no se pudo abrir {}", exe.display()))?;
+    Command::new(exe).env("NOOBS_WAIT_PID", std::process::id().to_string()).spawn().with_context(|| format!("no se pudo abrir {}", exe.display()))?;
     Ok(())
+}
+
+/// Si venimos de una actualización, espera (máximo 15 s) a que se cierre el NoOBS anterior.
+pub fn wait_for_previous() {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    let Some(pid) = std::env::var("NOOBS_WAIT_PID").ok().and_then(|p| p.parse::<u32>().ok()) else { return };
+    unsafe {
+        std::env::remove_var("NOOBS_WAIT_PID");
+        if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            let _ = WaitForSingleObject(h, 15_000);
+            let _ = CloseHandle(h);
+        }
+    }
 }
 
 /// `noobs update [--check]`

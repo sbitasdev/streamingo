@@ -33,6 +33,7 @@ const ID_CONFIG: i32 = 105;
 const ID_RELOAD: i32 = 106;
 const ID_STATUS: i32 = 110;
 const ID_CHAT: i32 = 111;
+const ID_UPDATE: i32 = 112;
 const CHAT_LINES: usize = 300;
 const ID_AUDIO_LABEL: i32 = 200;
 const ID_AUDIO_METER: i32 = 300;
@@ -237,7 +238,24 @@ struct App {
     css_done: (crossbeam_channel::Sender<(String, String)>, Receiver<(String, String)>),
     /// Página de chat en pantalla que reciben las fuentes web.
     overlay: Option<crate::overlay::Overlay>,
+    /// Estado de la autoactualización (lo cambian hilos en segundo plano).
+    update: std::sync::Arc<parking_lot::Mutex<UpdateState>>,
+    last_update_check: Instant,
+    /// Ejecutable nuevo que abrir al cerrar esta ventana.
+    relaunch: Option<std::path::PathBuf>,
 }
+
+#[derive(Clone, Debug, PartialEq)]
+enum UpdateState {
+    Idle,
+    Checking,
+    Available(String),
+    Working(String),
+    Ready(String, std::path::PathBuf),
+    Failed(String),
+}
+
+const UPDATE_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
 
 fn app<'a>(hwnd: HWND) -> Option<&'a mut App> {
     let p = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut App;
@@ -296,6 +314,10 @@ impl App {
         child(h, w!("BUTTON"), "Editar escenas (JSON)", WINDOW_STYLE(BS_PUSHBUTTON as u32), ID_CONFIG);
         child(h, w!("BUTTON"), "Recargar", WINDOW_STYLE(BS_PUSHBUTTON as u32), ID_RELOAD);
         child(h, w!("STATIC"), "", WINDOW_STYLE(0x0C), ID_STATUS);
+        let up = child(h, w!("BUTTON"), "Actualizar", WINDOW_STYLE(BS_PUSHBUTTON as u32), ID_UPDATE);
+        unsafe {
+            let _ = ShowWindow(up, SW_HIDE);
+        }
         child(h, w!("STATIC"), "Chat", WINDOW_STYLE(0), 92);
         child(h, w!("LISTBOX"), "", WS_BORDER | WS_VSCROLL | WINDOW_STYLE((LBS_NOINTEGRALHEIGHT | LBS_NOSEL) as u32), ID_CHAT);
         self.rebuild_audio();
@@ -381,7 +403,10 @@ impl App {
         mv(ID_KEYS, sx + sw / 2 + pad / 2, by + bh + pad, sw / 2 - pad / 2, bh);
         mv(ID_CONFIG, sx, by + 2 * (bh + pad), sw * 2 / 3 - pad / 2, bh);
         mv(ID_RELOAD, sx + sw * 2 / 3 + pad / 2, by + 2 * (bh + pad), sw / 3 - pad / 2, bh);
-        mv(ID_STATUS, pad, h - row - pad / 2, w - 2 * pad, row);
+        let up_w = self.px(230);
+        let up_visible = unsafe { IsWindowVisible(item(self.hwnd, ID_UPDATE)) }.as_bool();
+        mv(ID_STATUS, pad, h - row - pad / 2, w - 2 * pad - if up_visible { up_w + pad } else { 0 }, row);
+        mv(ID_UPDATE, w - pad - up_w, h - row - pad / 2 - self.px(3), up_w, row + self.px(4));
     }
 
     fn refresh_lists(&mut self) {
@@ -453,6 +478,7 @@ impl App {
                     }
                 }
                 ID_KEYS => self.open_keys(),
+                ID_UPDATE => self.start_update(),
                 ID_CONFIG => {
                     engine.save_config()?;
                     let path = crate::config::config_dir().join("config.json");
@@ -556,6 +582,7 @@ impl App {
                 message_box(self.hwnd, &format!("{e:#}"));
             }
         }
+        self.poll_update();
         if self.last_status.elapsed().as_millis() >= 500 {
             self.last_status = Instant::now();
             self.update_status();
@@ -628,6 +655,12 @@ impl App {
         }
         if st.encoder_dropped > 0 {
             parts.push(format!("{} frames perdidos en el codificador", st.encoder_dropped));
+        }
+        match &*self.update.lock() {
+            UpdateState::Working(m) => parts.push(format!("Actualizando: {m}")),
+            UpdateState::Ready(tag, _) if e.is_streaming() || e.is_recording() => parts.push(format!("{tag} lista: se instalará al terminar la emisión y la grabación")),
+            UpdateState::Failed(m) => parts.push(format!("No se pudo actualizar: {m}")),
+            _ => {}
         }
         set_text(item(self.hwnd, ID_STATUS), &parts.join("   ·   "));
         set_text(item(self.hwnd, ID_STREAM), if e.is_streaming() { "Terminar emisión" } else { "Iniciar emisión" });
@@ -999,6 +1032,10 @@ pub fn run() -> Result<()> {
         last_status: Instant::now(),
         keys_hwnd: None,
         chat: crate::chat::start(&engine.config().chat),
+        update: Default::default(),
+        // Primera comprobación a los pocos segundos de abrir.
+        last_update_check: Instant::now() - UPDATE_EVERY + std::time::Duration::from_secs(5),
+        relaunch: None,
         swallow_alt: false,
         css_done: crossbeam_channel::unbounded(),
         overlay: match crate::overlay::Overlay::start(engine.config().chat.overlay_port) {
@@ -1040,9 +1077,12 @@ pub fn run() -> Result<()> {
             DispatchMessageW(&msg);
         }
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-        drop(Box::from_raw(app_ptr));
     }
+    let relaunch = unsafe { Box::from_raw(app_ptr) }.relaunch.take();
     engine.shutdown();
+    if let Some(exe) = relaunch {
+        crate::update::relaunch(&exe)?;
+    }
     Ok(())
 }
 
@@ -1923,5 +1963,94 @@ fn strip_css_header(text: &str) -> String {
     match text.split_once('\n') {
         Some((first, rest)) if first.starts_with("/* CSS de «") => rest.to_owned(),
         _ => text.to_owned(),
+    }
+}
+
+// ------------------------------------------------------------------ autoactualización
+
+impl Default for UpdateState {
+    fn default() -> Self {
+        Self::Idle
+    }
+}
+
+impl App {
+    /// Se llama en cada tick: comprueba de vez en cuando, muestra el botón y reinicia
+    /// cuando la versión nueva está compilada (nunca en directo ni grabando).
+    fn poll_update(&mut self) {
+        if self.last_update_check.elapsed() >= UPDATE_EVERY && matches!(*self.update.lock(), UpdateState::Idle | UpdateState::Failed(_)) {
+            self.last_update_check = Instant::now();
+            if crate::update::repo_dir().is_some() {
+                *self.update.lock() = UpdateState::Checking;
+                let state = self.update.clone();
+                let _ = std::thread::Builder::new().name("buscar actualización".into()).spawn(move || {
+                    let next = match crate::update::check() {
+                        Ok(Some(tag)) => UpdateState::Available(tag),
+                        Ok(None) => UpdateState::Idle,
+                        Err(e) => {
+                            // Sin remoto o sin red: no es asunto del usuario ahora mismo.
+                            log::debug!("actualización: {e:#}");
+                            UpdateState::Idle
+                        }
+                    };
+                    *state.lock() = next;
+                });
+            }
+        }
+        let state = self.update.lock().clone();
+        let button = item(self.hwnd, ID_UPDATE);
+        let (show, label) = match &state {
+            UpdateState::Available(tag) => (true, format!("Actualizar a {tag}")),
+            UpdateState::Working(_) => (true, "Actualizando…".to_owned()),
+            _ => (false, String::new()),
+        };
+        let visible = unsafe { IsWindowVisible(button) }.as_bool();
+        if show != visible {
+            unsafe {
+                let _ = ShowWindow(button, if show { SW_SHOW } else { SW_HIDE });
+            }
+            self.layout();
+        }
+        if show && get_text(button) != label {
+            set_text(button, &label);
+            unsafe {
+                let _ = EnableWindow(button, matches!(state, UpdateState::Available(_)));
+            }
+        }
+        if let UpdateState::Ready(_, exe) = state
+            && !self.engine.is_streaming()
+            && !self.engine.is_recording()
+            && self.relaunch.is_none()
+        {
+            self.relaunch = Some(exe);
+            unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
+    fn start_update(&mut self) {
+        let UpdateState::Available(tag) = self.update.lock().clone() else { return };
+        if self.engine.is_streaming() || self.engine.is_recording() {
+            message_box(self.hwnd, "Termina la emisión y la grabación antes de actualizar.");
+            return;
+        }
+        let q = wide(&format!("¿Actualizar NoOBS de {} a {tag}?\n\nSe descarga y se compila en segundo plano (unos minutos); mientras tanto puedes seguir usándolo. Al terminar, NoOBS se reinicia solo.", crate::update::CURRENT));
+        if unsafe { MessageBoxW(Some(self.hwnd), &q, w!("NoOBS"), MB_YESNO | MB_ICONQUESTION) } != IDYES {
+            return;
+        }
+        *self.update.lock() = UpdateState::Working("empezando…".into());
+        let state = self.update.clone();
+        let _ = std::thread::Builder::new().name("actualizar".into()).spawn(move || {
+            let progress = |m: &str| *state.lock() = UpdateState::Working(m.to_owned());
+            let next = match crate::update::apply(&tag, &progress) {
+                Ok(exe) => UpdateState::Ready(tag, exe),
+                Err(e) => {
+                    log::error!("actualización: {e:#}");
+                    UpdateState::Failed(format!("{e:#}").lines().next().unwrap_or("error").to_owned())
+                }
+            };
+            *state.lock() = next;
+        });
     }
 }

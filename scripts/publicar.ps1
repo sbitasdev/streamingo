@@ -1,0 +1,36 @@
+<#
+.SYNOPSIS
+  Publica una versión nueva de NoOBS: sube el número, compila, pasa los tests,
+  hace commit, etiqueta vX.Y.Z y lo sube al remoto. Los NoOBS instalados desde este
+  repositorio verán el botón «Actualizar a vX.Y.Z» (o con: noobs update).
+
+.EXAMPLE
+  .\scripts\publicar.ps1 0.2.0
+#>
+param([Parameter(Mandatory = $true)][string]$Version)
+$ErrorActionPreference = 'Stop'
+Set-Location (Split-Path $PSScriptRoot -Parent)
+
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "La versión tiene que ser X.Y.Z (por ejemplo 0.2.0)" }
+if (git status --porcelain --untracked-files=no) { throw "Hay cambios sin commit: guárdalos antes de publicar." }
+if (-not (git remote)) { throw "El repositorio no tiene remoto (git remote add origin <url>)." }
+if (git tag --list "v$Version") { throw "La etiqueta v$Version ya existe." }
+
+# Cargo.toml sin BOM (PowerShell 5 lo pondría con Set-Content).
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+$toml = [IO.File]::ReadAllText("$PWD\Cargo.toml")
+$new = [regex]::Replace($toml, '(?m)^version = "[^"]+"', "version = `"$Version`"", 1)
+[IO.File]::WriteAllText("$PWD\Cargo.toml", $new, $utf8)
+
+$cargo = Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe'
+if (-not (Test-Path $cargo)) { $cargo = 'cargo' }
+& $cargo test --quiet
+if ($LASTEXITCODE -ne 0) { git checkout -- Cargo.toml Cargo.lock; throw "Los tests fallan: no se publica." }
+& $cargo build --release --quiet
+if ($LASTEXITCODE -ne 0) { git checkout -- Cargo.toml Cargo.lock; throw "No compila en release: no se publica." }
+
+git add Cargo.toml Cargo.lock
+git commit -q -m "versión $Version"
+git tag -a "v$Version" -m "NoOBS $Version"
+git push -q origin HEAD --follow-tags
+Write-Host "Publicada v$Version. Los NoOBS instalados la verán en unos minutos (o con: noobs update)."
