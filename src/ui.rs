@@ -158,7 +158,7 @@ impl Preview {
         }
         let canvas_size = engine.canvas_size();
         let r = self.canvas_rect(canvas_size);
-        let mut items = vec![DrawItem { texture: engine.canvas(), rect: r, crop: Crop::default(), opacity: 1.0 }];
+        let mut items = vec![DrawItem { texture: engine.canvas(), rect: r, crop: Crop::default(), opacity: 1.0, filters: Default::default() }];
         // Contorno del elemento seleccionado y su tirador de tamaño (abajo a la derecha).
         if let Some(sel) = self.selected {
             let cfg = engine.config();
@@ -173,7 +173,7 @@ impl Preview {
                     Rect { x: x + w - t, y, w: t, h },
                     Rect { x: x + w - 6.0, y: y + h - 6.0, w: 12.0, h: 12.0 },
                 ] {
-                    items.push(DrawItem { texture: self.outline.clone(), rect, crop: Crop::default(), opacity: 1.0 });
+                    items.push(DrawItem { texture: self.outline.clone(), rect, crop: Crop::default(), opacity: 1.0, filters: Default::default() });
                 }
             }
         }
@@ -1055,6 +1055,11 @@ const MENU_REMOVE: u32 = 1508;
 const MENU_CROP: u32 = 1509;
 const MENU_CSS: u32 = 1510;
 const MENU_SHUTDOWN: u32 = 1511;
+const MENU_FILTER_COLOR: u32 = 1520;
+const MENU_FILTER_CHROMA: u32 = 1521;
+const MENU_FILTER_CHROMA_COLOR: u32 = 1522;
+const MENU_FILTER_CHROMA_TUNE: u32 = 1523;
+const MENU_FILTER_RESET: u32 = 1524;
 const MENU_SCENE_NEW: u32 = 2000;
 const MENU_SCENE_DUP: u32 = 2001;
 const MENU_SCENE_RENAME: u32 = 2002;
@@ -1253,6 +1258,13 @@ fn web_name(url: &str) -> String {
     format!("Web {}", short(if last.is_empty() { rest } else { last }, 24))
 }
 
+/// `n` números separados por comas (admite coma decimal si se separan con «;» o espacios).
+fn parse_numbers(s: &str, n: usize) -> Option<Vec<f32>> {
+    let sep: &[char] = if s.contains(';') { &[';'] } else { &[','] };
+    let v: Vec<f32> = s.split(sep).map(|p| p.trim().replace(',', ".").replace('−', "-").parse().ok()).collect::<Option<_>>()?;
+    (v.len() == n && v.iter().all(|x| x.is_finite())).then_some(v)
+}
+
 fn parse_size(s: &str) -> Option<(u32, u32)> {
     let (w, h) = s.trim().split_once(['x', 'X', '×'])?;
     let (w, h) = (w.trim().parse().ok()?, h.trim().parse().ok()?);
@@ -1395,6 +1407,18 @@ impl App {
             menu_add(menu, MENU_FIT, "Ajustar al lienzo", has);
             menu_add(menu, MENU_NATIVE, "Tamaño original", has);
             menu_add(menu, MENU_CROP, "Recortar…", has);
+            let filters = current.as_ref().map(|it| it.filters).unwrap_or_default();
+            let fm = CreatePopupMenu().unwrap_or_default();
+            menu_add(fm, MENU_FILTER_COLOR, "Brillo, contraste, saturación y gamma…", has);
+            menu_add(fm, MENU_FILTER_CHROMA, "Croma (quitar el fondo de color)", has);
+            if filters.chroma.is_some() {
+                let _ = CheckMenuItem(fm, MENU_FILTER_CHROMA, MF_CHECKED.0);
+            }
+            menu_add(fm, MENU_FILTER_CHROMA_COLOR, "Color del croma…", filters.chroma.is_some());
+            menu_add(fm, MENU_FILTER_CHROMA_TUNE, "Ajustar croma…", filters.chroma.is_some());
+            menu_sep(fm);
+            menu_add(fm, MENU_FILTER_RESET, "Quitar filtros", !filters.is_neutral());
+            menu_sub(menu, fm, if filters.is_neutral() { "Filtros" } else { "Filtros (activos)" });
             menu_sep(menu);
             menu_add(menu, MENU_REMOVE, "Quitar de la escena", has);
             popup(self.hwnd, menu, at)
@@ -1500,6 +1524,39 @@ impl App {
                     let Some(new) = self.ask("Renombrar fuente", "Nombre nuevo (cambia en todas las escenas):", &old) else { return Ok(()) };
                     self.edit(|c| editor::rename_source(c, &old, &new))?;
                     self.select_item(index);
+                }
+                MENU_FILTER_COLOR | MENU_FILTER_CHROMA | MENU_FILTER_CHROMA_COLOR | MENU_FILTER_CHROMA_TUNE | MENU_FILTER_RESET => {
+                    let i = index.unwrap();
+                    let mut f = current.clone().unwrap().filters;
+                    match cmd {
+                        MENU_FILTER_COLOR => {
+                            let now = format!("{}, {}, {}, {}", f.brightness, f.contrast, f.saturation, f.gamma);
+                            let label = "Brillo (−1 a 1, 0 = igual), contraste (1 = igual), saturación (1 = igual, 0 = gris), gamma (1 = igual, más = sombras más claras):";
+                            let Some(v) = self.ask("Color", label, &now) else { return Ok(()) };
+                            let n = parse_numbers(&v, 4).ok_or_else(|| anyhow::anyhow!("escribe cuatro números separados por comas, por ejemplo 0.1, 1.1, 1.2, 1"))?;
+                            (f.brightness, f.contrast, f.saturation, f.gamma) = (n[0], n[1], n[2], n[3]);
+                        }
+                        MENU_FILTER_CHROMA => f.chroma = if f.chroma.is_some() { None } else { Some(Default::default()) },
+                        MENU_FILTER_CHROMA_COLOR => {
+                            let k = f.chroma.unwrap_or_default();
+                            let [r, g, b] = k.color;
+                            let Some([b2, g2, r2, _]) = pick_color(self.hwnd, [b, g, r, 255]) else { return Ok(()) };
+                            f.chroma = Some(crate::compositor::ChromaKey { color: [r2, g2, b2], ..k });
+                        }
+                        MENU_FILTER_CHROMA_TUNE => {
+                            let k = f.chroma.unwrap_or_default();
+                            let label = "Similitud (0–1: más = quita más color) y suavidad del borde (0–1):";
+                            let Some(v) = self.ask("Croma", label, &format!("{}, {}", k.similarity, k.smoothness)) else { return Ok(()) };
+                            let n = parse_numbers(&v, 2).ok_or_else(|| anyhow::anyhow!("escribe dos números, por ejemplo 0.4, 0.08"))?;
+                            f.chroma = Some(crate::compositor::ChromaKey { similarity: n[0], smoothness: n[1], ..k });
+                        }
+                        _ => f = Default::default(),
+                    }
+                    self.edit(|c| {
+                        let it = c.scene_mut(&scene).and_then(|s| s.items.get_mut(i)).ok_or_else(|| anyhow::anyhow!("el elemento ya no existe"))?;
+                        it.filters = f;
+                        Ok(())
+                    })?;
                 }
                 MENU_CSS => self.edit_css(&current.clone().unwrap().source)?,
                 MENU_SHUTDOWN => {

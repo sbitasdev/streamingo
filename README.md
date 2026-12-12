@@ -15,9 +15,11 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
   fuentes web, **CSS personalizado…** lo abre en el Bloc de notas y se aplica cada vez que guardas. Las fuentes
   se arrastran y redimensionan en la vista previa (Mayús para deformar) y se recortan con **Alt + arrastrar**
   desde el borde que quieras quitar.
+- **Filtros por fuente** (clic derecho → Filtros): brillo, contraste, saturación, gamma y **croma** para fondo verde
+  (o del color que elijas), calculados en el mismo paso de la GPU.
 - **Audio por aplicación** (juego, cliente, Discord, música, overlays) más micro y escritorio, con volumen y silencio.
   El micro puede ser uno concreto (p. ej. NVIDIA Broadcast). Clic en el nombre de una entrada del mezclador para
-  elegir micro, volumen en dB, renombrar, añadir o quitar entradas, también en pleno directo (las que no
+  elegir micro, volumen en dB, renombrar, añadir o quitar entradas y ponerles **retardo** (hasta 2 s, para cuadrar el micro con la cámara), también en pleno directo (las que no
   cambian no se cortan).
 - **Bitrate adaptativo**: si tu subida no da abasto, baja la calidad en vez de cortarse y la recupera sola cuando la
   conexión se despeja. Probado contra un receptor limitado a 3000 kbps: de 6000 baja a unos 3000 sin perder frames.
@@ -69,11 +71,11 @@ noobs selftest --secs 10 --flv prueba.flv --mic --app Discord.exe
 noobs sink --port 1935 --dir carpeta [--kbps 3000]   # receptor RTMP local (con subida lenta simulada)
 noobs devices                                 # cámaras, monitores y micros
 noobs chat twitch:canal kick:canal            # muestra el chat en la consola
-cargo test                                    # 43 tests (RTMP, FLV, MP4, compositor en GPU, mezclador, config…)
+cargo test                                    # 45 tests (RTMP, FLV, MP4, compositor en GPU, mezclador, config…)
 ```
 
 ## Pendiente
 
 - Chat en pantalla generado por NoOBS (de momento el de SSN funciona como fuente web) y escribir en el chat.
-- Lienzo vertical 9:16, retardo de audio por fuente, filtros (croma, corrección de color).
+- Lienzo vertical 9:16 y más filtros (desenfoque, máscara de imagen).
 - Juegos en pantalla completa exclusiva: la captura de Windows no los ve; LoL en «sin bordes» sí.

@@ -160,6 +160,7 @@ impl<'a> Obs<'a> {
                 crop,
                 opacity: 1.0,
                 visible,
+                filters: Default::default(),
             });
         }
         out

@@ -1,7 +1,7 @@
 //! Configuración: escenas, fuentes, audio y destinos, en `%APPDATA%\NoOBS\config.json`.
 //! Las claves de emisión no van aquí: ver `secrets.rs`.
 
-use crate::compositor::{Crop, Rect};
+use crate::compositor::{Crop, Filters, Rect};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -137,6 +137,8 @@ pub struct SceneItem {
     pub opacity: f32,
     #[serde(default = "yes")]
     pub visible: bool,
+    #[serde(default, skip_serializing_if = "Filters::is_neutral")]
+    pub filters: Filters,
 }
 
 fn one() -> f32 {
@@ -199,7 +201,7 @@ impl Default for Config {
             sources: vec![SourceConfig { name: "Pantalla".into(), kind: SourceKind::Monitor { index: 0 } }],
             scenes: vec![Scene {
                 name: "Escena".into(),
-                items: vec![SceneItem { source: "Pantalla".into(), x: 0.0, y: 0.0, w: 1920.0, h: 1080.0, crop: [0; 4], opacity: 1.0, visible: true }],
+                items: vec![SceneItem { source: "Pantalla".into(), x: 0.0, y: 0.0, w: 1920.0, h: 1080.0, crop: [0; 4], opacity: 1.0, visible: true, filters: Filters::default() }],
             }],
             current_scene: "Escena".into(),
             destinations: vec![

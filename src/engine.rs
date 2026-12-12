@@ -599,7 +599,7 @@ impl Inner {
                 let Some(src) = sources.get(&it.source) else { continue };
                 let Some((texture, frame_id)) = src.frame() else { continue };
                 (it.source.as_str(), frame_id).hash(&mut hasher);
-                items.push(DrawItem { texture, rect: it.rect(), crop: it.crop(), opacity: it.opacity });
+                items.push(DrawItem { texture, rect: it.rect(), crop: it.crop(), opacity: it.opacity, filters: it.filters });
             }
         }
         drop(sources);

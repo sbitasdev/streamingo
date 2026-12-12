@@ -19,7 +19,15 @@ cbuffer Item : register(b0) {
     float4 uv;       // u0, v0, u1, v1
     float4 params;   // opacidad, -, -, -
     float4 bounds;   // uv mínimo y máximo: el recorte, medio texel hacia dentro
+    float4 color;    // brillo, contraste, saturación, gamma
+    float4 key;      // croma: color RGB y activado (0/1)
+    float4 key2;     // croma: similitud, suavidad, -, -
 };
+static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
+// Crominancia BT.709: el croma compara colores sin fijarse en la luz.
+float2 cbcr(float3 c) {
+    return float2(dot(c, float3(-0.1146, -0.3854, 0.5)), dot(c, float3(0.5, -0.4542, -0.0458)));
+}
 Texture2D tex : register(t0);
 SamplerState smp : register(s0);
 struct VsOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
@@ -32,7 +40,21 @@ VsOut vs(uint id : SV_VertexID) {
 }
 float4 ps(VsOut i) : SV_Target {
     // Sin esto, el filtro bilineal mezcla el borde con lo que quedó fuera del recorte.
-    return tex.Sample(smp, clamp(i.uv, bounds.xy, bounds.zw)) * params.x;
+    float4 c = tex.Sample(smp, clamp(i.uv, bounds.xy, bounds.zw));
+    float a = c.a;
+    float3 rgb = a > 0.0 ? c.rgb / a : float3(0, 0, 0);   // los filtros trabajan sin premultiplicar
+    if (key.w > 0.5) {
+        float d = distance(cbcr(rgb), cbcr(key.rgb));
+        a *= saturate((d - key2.x) / max(key2.y, 0.0001));
+        // Reflejo del fondo en los bordes: lo que se parece al color clave pierde saturación.
+        float l = dot(rgb, LUMA);
+        rgb = lerp(float3(l, l, l), rgb, saturate(d / max(key2.x + key2.y, 0.0001)));
+    }
+    rgb = pow(saturate(rgb), 1.0 / max(color.w, 0.01));
+    rgb = (rgb - 0.5) * color.y + 0.5 + color.x;
+    float l2 = dot(rgb, LUMA);
+    rgb = saturate(lerp(float3(l2, l2, l2), rgb, color.z));
+    return float4(rgb * a, a) * params.x;
 }
 "#;
 
@@ -53,12 +75,59 @@ pub struct Crop {
     pub bottom: u32,
 }
 
+/// Croma (fondo verde): lo parecido a `color` se vuelve transparente.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ChromaKey {
+    /// RGB del fondo.
+    pub color: [u8; 3],
+    /// Distancia de color (0–1) que se quita del todo. Como «similitud» de OBS / 1000.
+    pub similarity: f32,
+    /// Margen de transición desde transparente a opaco.
+    pub smoothness: f32,
+}
+
+impl Default for ChromaKey {
+    fn default() -> Self {
+        Self { color: [0, 255, 0], similarity: 0.4, smoothness: 0.08 }
+    }
+}
+
+/// Corrección de color y croma de un elemento. Por defecto no cambia nada.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Filters {
+    /// −1 a 1 (0 = igual).
+    pub brightness: f32,
+    /// 0 a 4 (1 = igual).
+    pub contrast: f32,
+    /// 0 = blanco y negro, 1 = igual, más = más vivo.
+    pub saturation: f32,
+    /// Más de 1 aclara las sombras, menos de 1 las oscurece.
+    pub gamma: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chroma: Option<ChromaKey>,
+}
+
+impl Default for Filters {
+    fn default() -> Self {
+        Self { brightness: 0.0, contrast: 1.0, saturation: 1.0, gamma: 1.0, chroma: None }
+    }
+}
+
+impl Filters {
+    pub fn is_neutral(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Lo que el compositor necesita de cada elemento visible, ya resuelto.
 pub struct DrawItem {
     pub texture: ID3D11Texture2D,
     pub rect: Rect,
     pub crop: Crop,
     pub opacity: f32,
+    pub filters: Filters,
 }
 
 #[repr(C)]
@@ -68,6 +137,9 @@ struct ItemConstants {
     uv: [f32; 4],
     params: [f32; 4],
     bounds: [f32; 4],
+    color: [f32; 4],
+    key: [f32; 4],
+    key2: [f32; 4],
 }
 
 pub struct Compositor {
@@ -251,6 +323,15 @@ impl Compositor {
             uv: [u0, v0, u1, v1],
             params: [item.opacity.clamp(0.0, 1.0), 0.0, 0.0, 0.0],
             bounds: [u0 + hx, v0 + hy, (u1 - hx).max(u0 + hx), (v1 - hy).max(v0 + hy)],
+            color: {
+                let f = item.filters;
+                [f.brightness.clamp(-1.0, 1.0), f.contrast.clamp(0.0, 4.0), f.saturation.clamp(0.0, 4.0), f.gamma.clamp(0.1, 4.0)]
+            },
+            key: match item.filters.chroma {
+                Some(k) => [k.color[0] as f32 / 255.0, k.color[1] as f32 / 255.0, k.color[2] as f32 / 255.0, 1.0],
+                None => [0.0; 4],
+            },
+            key2: item.filters.chroma.map_or([0.0; 4], |k| [k.similarity.clamp(0.0, 1.0), k.smoothness.clamp(0.0, 1.0), 0.0, 0.0]),
         }
     }
 
@@ -329,8 +410,8 @@ mod tests {
         let green = solid(&gpu, 4, 4, [0, 255, 0, 255]);
         comp.render(
             &[
-                DrawItem { texture: red, rect: Rect { x: 0.0, y: 0.0, w: 32.0, h: 32.0 }, crop: Crop::default(), opacity: 1.0 },
-                DrawItem { texture: green, rect: Rect { x: 16.0, y: 0.0, w: 32.0, h: 16.0 }, crop: Crop::default(), opacity: 0.5 },
+                DrawItem { texture: red, rect: Rect { x: 0.0, y: 0.0, w: 32.0, h: 32.0 }, crop: Crop::default(), opacity: 1.0, filters: Filters::default() },
+                DrawItem { texture: green, rect: Rect { x: 16.0, y: 0.0, w: 32.0, h: 16.0 }, crop: Crop::default(), opacity: 0.5, filters: Filters::default() },
             ],
             [0.0, 0.0, 0.0, 1.0],
         )
@@ -351,10 +432,39 @@ mod tests {
         // Mitad izquierda azul, mitad derecha blanca; recortamos la izquierda.
         let px: Vec<u8> = (0..8 * 8).flat_map(|i| if i % 8 < 4 { [255, 0, 0, 255] } else { [255, 255, 255, 255] }).collect();
         let tex = texture_from_pixels(&gpu, 8, 8, &px).unwrap();
-        comp.render(&[DrawItem { texture: tex, rect: Rect { x: 0.0, y: 0.0, w: 8.0, h: 8.0 }, crop: Crop { left: 4, ..Default::default() }, opacity: 1.0 }], [0.0; 4])
+        comp.render(&[DrawItem { texture: tex, rect: Rect { x: 0.0, y: 0.0, w: 8.0, h: 8.0 }, crop: Crop { left: 4, ..Default::default() }, opacity: 1.0, filters: Filters::default() }], [0.0; 4])
             .unwrap();
         let out = comp.read_pixels().unwrap();
         assert_eq!(at(&out, 8, 0, 0), [255, 255, 255, 255]);
         assert_eq!(at(&out, 8, 7, 7), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn filtros_de_color_y_croma() {
+        let Ok(gpu) = Gpu::new() else { return };
+        let mut comp = Compositor::new(&gpu, 8, 4).unwrap();
+        // Izquierda verde de croma, derecha roja.
+        let px: Vec<u8> = (0..8 * 4).flat_map(|i| if i % 8 < 4 { [40, 220, 30, 255] } else { [0, 0, 200, 255] }).collect();
+        let tex = texture_from_pixels(&gpu, 8, 4, &px).unwrap();
+        let item = |filters| DrawItem { texture: tex.clone(), rect: Rect { x: 0.0, y: 0.0, w: 8.0, h: 4.0 }, crop: Crop::default(), opacity: 1.0, filters };
+        // Filtros neutros: idéntico.
+        comp.render(&[item(Filters::default())], [0.0; 4]).unwrap();
+        let out = comp.read_pixels().unwrap();
+        assert_eq!(at(&out, 8, 1, 1), [40, 220, 30, 255]);
+        // Croma verde: el verde desaparece, el rojo sigue opaco.
+        comp.render(&[item(Filters { chroma: Some(ChromaKey::default()), ..Default::default() })], [0.0; 4]).unwrap();
+        let out = comp.read_pixels().unwrap();
+        assert_eq!(at(&out, 8, 1, 1)[3], 0, "el verde debería ser transparente");
+        let red = at(&out, 8, 6, 1);
+        assert_eq!(red[3], 255);
+        assert!(red[2] > 180 && red[1] < 20, "{red:?}");
+        // Saturación 0: gris (los tres canales iguales).
+        comp.render(&[item(Filters { saturation: 0.0, ..Default::default() })], [0.0; 4]).unwrap();
+        let g = at(&comp.read_pixels().unwrap(), 8, 6, 1);
+        assert!(g[0].abs_diff(g[1]) <= 1 && g[1].abs_diff(g[2]) <= 1, "{g:?}");
+        // Brillo +0.2 aclara.
+        comp.render(&[item(Filters { brightness: 0.2, ..Default::default() })], [0.0; 4]).unwrap();
+        let b = at(&comp.read_pixels().unwrap(), 8, 6, 1);
+        assert!(b[2] > 240 && b[0] > 40, "{b:?}");
     }
 }

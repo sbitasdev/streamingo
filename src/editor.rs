@@ -4,6 +4,7 @@
 //!
 //! Los índices de elementos son los de `Scene::items`: el último se dibuja encima.
 
+use crate::compositor::Filters;
 use crate::config::{Config, Scene, SceneItem, SourceConfig};
 use anyhow::{Result, anyhow, bail};
 
@@ -32,7 +33,7 @@ pub fn fit(canvas: (u32, u32), size: (u32, u32)) -> (f32, f32, f32, f32) {
 }
 
 fn new_item(source: &str, rect: (f32, f32, f32, f32)) -> SceneItem {
-    SceneItem { source: source.to_owned(), x: rect.0, y: rect.1, w: rect.2, h: rect.3, crop: [0; 4], opacity: 1.0, visible: true }
+    SceneItem { source: source.to_owned(), x: rect.0, y: rect.1, w: rect.2, h: rect.3, crop: [0; 4], opacity: 1.0, visible: true, filters: Filters::default() }
 }
 
 /// Crea una fuente nueva (con nombre único) y la pone encima de todo en la escena.
