@@ -33,6 +33,9 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
 - **Fundido entre escenas** (300 ms; se cambia en el menú de escenas) y **limitador** en la mezcla de audio para que
   los picos no distorsionen.
 - **Se actualiza solo**: ver más abajo.
+- **A prueba de despistes**: abrirlo dos veces trae la ventana que ya estaba (nunca dos emisiones), copia diaria de la
+  configuración en `%APPDATA%\NoOBS\copias` (si `config.json` se estropea, se recupera solo) y los fallos inesperados
+  quedan en el registro con su traza.
 - **Compatible con obs-websocket v5**: el deck del móvil, `server.js` y `herramientas/obs.js` del kit funcionan sin cambios.
 - **Importa tu colección de OBS** con escenas, fuentes, audio y destinos.
 - **Chat de Twitch y Kick** en un panel, solo lectura y sin cuentas. Se configura en el JSON:
