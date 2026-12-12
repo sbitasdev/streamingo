@@ -62,10 +62,11 @@ impl Overlay {
 
     /// Reparte un mensaje a todas las páginas abiertas (los avisos de estado no se muestran).
     pub fn publish(&self, ev: &ChatEvent) {
-        let ChatEvent::Message { platform, user, color, text } = ev else { return };
+        let ChatEvent::Message { platform, user, color, text, emotes } = ev else { return };
+        let e: Vec<_> = emotes.iter().map(|e| serde_json::json!([e.start, e.end, e.url])).collect();
         let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
         let p = if *platform == Platform::Twitch { "twitch" } else { "kick" };
-        let json = serde_json::json!({ "p": p, "u": user, "c": color, "t": text, "ts": ts }).to_string();
+        let json = serde_json::json!({ "p": p, "u": user, "c": color, "t": text, "e": e, "ts": ts }).to_string();
         // Mismo cerrojo que al conectarse: ningún mensaje se pierde ni se repite.
         let mut history = self.hub.history.lock();
         history.push_back(json.clone());
@@ -145,6 +146,7 @@ const PAGE: &str = r##"<!doctype html>
   .kick .p { background: #53fc18; }
   .u { font-weight: 800; margin-right: .25em; }
   .t { font-weight: 500; }
+  .e { height: 1.5em; vertical-align: middle; margin: -.25em .05em; }
 </style></head><body>
 <script>
   const q = new URLSearchParams(location.search);
@@ -159,7 +161,15 @@ const PAGE: &str = r##"<!doctype html>
     const p = document.createElement("span"); p.className = "p";
     const u = document.createElement("span"); u.className = "u"; u.textContent = m.u + ":";
     u.style.color = m.c || fallback[m.p];
-    const t = document.createElement("span"); t.className = "t"; t.textContent = m.t;
+    const t = document.createElement("span"); t.className = "t";
+    // Emotes: posiciones en caracteres (no en unidades UTF-16), como las da Twitch.
+    const chars = Array.from(m.t); let pos = 0;
+    for (const [s, e, url] of (m.e || [])) {
+      if (s > pos) t.append(chars.slice(pos, s).join(""));
+      const img = document.createElement("img"); img.className = "e"; img.src = url; img.alt = chars.slice(s, e).join("");
+      t.append(img); pos = e;
+    }
+    if (pos < chars.length) t.append(chars.slice(pos).join(""));
     d.append(p, u, t);
     document.body.append(d);
     while (document.body.querySelectorAll(".m").length > max) document.body.querySelector(".m").remove();
@@ -200,14 +210,14 @@ mod tests {
         let mut page = get(o.port, "/chat?max=5");
         assert!(read_until(&mut page, "</html>").starts_with("HTTP/1.1 200"));
         // Un mensaje antes de conectarse llega como historial; otro después, en directo.
-        let msg = |user: &str, text: &str| ChatEvent::Message { platform: Platform::Kick, user: user.into(), color: None, text: text.into() };
+        let msg = |user: &str, text: &str| ChatEvent::Message { platform: Platform::Kick, user: user.into(), color: None, text: text.into(), emotes: vec![] };
         o.publish(&msg("ana", "hola <b>"));
         let mut events = get(o.port, "/events");
         let first = read_until(&mut events, "hola");
         assert!(first.contains("text/event-stream") && first.contains(r#""u":"ana""#) && first.contains(r#""p":"kick""#), "{first}");
         // Los avisos de estado no se muestran en pantalla.
         o.publish(&ChatEvent::Status { platform: Platform::Twitch, text: "conectado".into() });
-        o.publish(&ChatEvent::Message { platform: Platform::Twitch, user: "Bea".into(), color: Some("#FF0000".into()), text: "gg".into() });
+        o.publish(&ChatEvent::Message { platform: Platform::Twitch, user: "Bea".into(), color: Some("#FF0000".into()), text: "gg".into(), emotes: vec![] });
         let live = read_until(&mut events, "gg");
         assert!(live.contains(r##""c":"#FF0000""##) && !live.contains("conectado"), "{live}");
         let mut missing = get(o.port, "/nada");

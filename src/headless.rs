@@ -52,7 +52,15 @@ pub fn run(args: &[String]) -> Result<()> {
             (Platform::Kick, "ana.lol", Some("#FF69B4"), "gg wp"),
         ];
         for (platform, user, color, text) in msgs {
-            o.publish(&ChatEvent::Message { platform, user: user.into(), color: color.map(str::to_owned), text: text.into() });
+            o.publish(&ChatEvent::Message { platform, user: user.into(), color: color.map(str::to_owned), text: text.into(), emotes: vec![] });
+        }
+        // Con emotes de verdad (los sirven Twitch y Kick).
+        if let Some(ev) = crate::chat::parse_twitch("@color=#9ACD32;display-name=Rata;emotes=25:3-7 :rata!rata@rata.tmi.twitch.tv PRIVMSG #sbitas :gg Kappa wp") {
+            o.publish(&ev);
+        }
+        let kick = r##"{"event":"App\\Events\\ChatMessageEvent","data":{"content":"[emote:37226:KEKW] qué jugada","sender":{"username":"kicker","identity":{"color":"#00FFAA"}}}}"##;
+        if let Some(ev) = crate::chat::parse_kick(kick) {
+            o.publish(&ev);
         }
         println!("Chat en pantalla de ejemplo en {}", o.url());
     }

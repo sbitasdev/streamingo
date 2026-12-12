@@ -24,8 +24,37 @@ pub enum Platform {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChatEvent {
-    Message { platform: Platform, user: String, color: Option<String>, text: String },
+    /// `text` lleva los emotes como su nombre (KEKW); `emotes` dice dónde están, para pintarlos.
+    Message { platform: Platform, user: String, color: Option<String>, text: String, emotes: Vec<Emote> },
     Status { platform: Platform, text: String },
+}
+
+/// Un emote dentro del texto: caracteres `start..end` (no bytes) y su imagen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Emote {
+    pub start: usize,
+    pub end: usize,
+    pub url: String,
+}
+
+/// Etiqueta `emotes` de Twitch: `25:0-4,12-16/1902:6-10` (posiciones en caracteres, fin incluido).
+fn twitch_emotes(tag: &str, text_chars: usize) -> Vec<Emote> {
+    let mut out: Vec<Emote> = tag
+        .split('/')
+        .filter_map(|e| e.split_once(':'))
+        .flat_map(|(id, ranges)| {
+            ranges.split(',').filter_map(move |r| {
+                let (a, b) = r.split_once('-')?;
+                let (start, end): (usize, usize) = (a.parse().ok()?, b.parse::<usize>().ok()? + 1);
+                // Los ids son alfanuméricos y con «_»: nada que se pueda colar en la URL.
+                let safe = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                (safe && start < end && end <= text_chars).then(|| Emote { start, end, url: format!("https://static-cdn.jtvnw.net/emoticons/v2/{id}/default/dark/2.0") })
+            })
+        })
+        .collect();
+    out.sort_by_key(|e| e.start);
+    out.dedup_by(|b, a| b.start < a.end); // sin solapes
+    out
 }
 
 pub struct Chat {
@@ -103,7 +132,8 @@ pub fn parse_twitch(line: &str) -> Option<ChatEvent> {
     let user = tag("display-name").map(|n| n.replace("\\s", " ")).unwrap_or_else(|| login.to_owned());
     // /me llega como ACTION envuelto en \x01.
     let text = text.strip_prefix("\x01ACTION ").and_then(|t| t.strip_suffix('\x01')).unwrap_or(text);
-    Some(ChatEvent::Message { platform: Platform::Twitch, user, color: tag("color").map(str::to_owned), text: text.to_owned() })
+    let emotes = tag("emotes").map(|e| twitch_emotes(e, text.chars().count())).unwrap_or_default();
+    Some(ChatEvent::Message { platform: Platform::Twitch, user, color: tag("color").map(str::to_owned), text: text.to_owned(), emotes })
 }
 
 fn twitch(channel: &str, tx: &Sender<ChatEvent>, stop: &AtomicBool) -> Result<()> {
@@ -145,15 +175,23 @@ fn twitch(channel: &str, tx: &Sender<ChatEvent>, stop: &AtomicBool) -> Result<()
 // ------------------------------------------------------------------ Kick
 
 /// `[emote:123:nombre]` → `nombre`.
-fn strip_kick_emotes(text: &str) -> String {
+/// `gg [emote:37226:KEKW] wp` → `gg KEKW wp` y dónde está el emote.
+fn strip_kick_emotes(text: &str) -> (String, Vec<Emote>) {
     let mut out = String::new();
+    let mut emotes = Vec::new();
     let mut rest = text;
     while let Some(i) = rest.find("[emote:") {
         out.push_str(&rest[..i]);
         let after = &rest[i + 7..];
         match after.find(']') {
             Some(end) => {
-                out.push_str(after[..end].split(':').nth(1).unwrap_or(""));
+                let mut parts = after[..end].splitn(2, ':');
+                let (id, name) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+                let start = out.chars().count();
+                out.push_str(name);
+                if !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) && !name.is_empty() {
+                    emotes.push(Emote { start, end: start + name.chars().count(), url: format!("https://files.kick.com/emotes/{id}/fullsize") });
+                }
                 rest = &after[end + 1..];
             }
             None => {
@@ -163,7 +201,7 @@ fn strip_kick_emotes(text: &str) -> String {
         }
     }
     out.push_str(rest);
-    out
+    (out, emotes)
 }
 
 /// Un mensaje de Pusher → mensaje de chat (si es uno).
@@ -178,12 +216,8 @@ pub fn parse_kick(raw: &str) -> Option<ChatEvent> {
         d => d.clone(),
     };
     let sender = &data["sender"];
-    Some(ChatEvent::Message {
-        platform: Platform::Kick,
-        user: sender["username"].as_str()?.to_owned(),
-        color: sender["identity"]["color"].as_str().map(str::to_owned),
-        text: strip_kick_emotes(data["content"].as_str().unwrap_or("")),
-    })
+    let (text, emotes) = strip_kick_emotes(data["content"].as_str().unwrap_or(""));
+    Some(ChatEvent::Message { platform: Platform::Kick, user: sender["username"].as_str()?.to_owned(), color: sender["identity"]["color"].as_str().map(str::to_owned), text, emotes })
 }
 
 /// Pide el id del chatroom a la API pública de Kick.
@@ -268,7 +302,14 @@ mod tests {
     #[test]
     fn mensaje_de_twitch() {
         let l = "@badge-info=;color=#FF4500;display-name=Sbitas;emotes=;id=1 :sbitas!sbitas@sbitas.tmi.twitch.tv PRIVMSG #sbitas :hola chat";
-        assert_eq!(parse_twitch(l), Some(ChatEvent::Message { platform: Platform::Twitch, user: "Sbitas".into(), color: Some("#FF4500".into()), text: "hola chat".into() }));
+        assert_eq!(parse_twitch(l), Some(ChatEvent::Message { platform: Platform::Twitch, user: "Sbitas".into(), color: Some("#FF4500".into()), text: "hola chat".into(), emotes: vec![] }));
+        let e = "@color=;display-name=Ana;emotes=25:0-4,12-16/emotesv2_ab12:6-10 :ana!ana@ana.tmi.twitch.tv PRIVMSG #sbitas :Kappa Keepo Kappa";
+        let Some(ChatEvent::Message { emotes, .. }) = parse_twitch(e) else { panic!() };
+        let spans: Vec<_> = emotes.iter().map(|e| (e.start, e.end)).collect();
+        assert_eq!(spans, [(0, 5), (6, 11), (12, 17)]);
+        assert!(emotes[1].url.contains("/emotesv2_ab12/"));
+        // Posiciones fuera del texto o ids raros se ignoran.
+        assert!(twitch_emotes("25:0-99/a\"b:0-1", 5).is_empty());
         let me = ":jorge!jorge@jorge.tmi.twitch.tv PRIVMSG #sbitas :\x01ACTION saluda\x01";
         assert!(matches!(parse_twitch(me), Some(ChatEvent::Message { user, text, .. }) if user == "jorge" && text == "saluda"));
         assert_eq!(parse_twitch(":tmi.twitch.tv 001 justinfan1 :Welcome"), None);
@@ -282,7 +323,7 @@ mod tests {
     #[test]
     fn mensaje_de_kick() {
         let raw = r##"{"event":"App\\Events\\ChatMessageEvent","data":"{\"content\":\"gg [emote:37226:KEKW] wp\",\"sender\":{\"username\":\"Yugueross__\",\"identity\":{\"color\":\"#FF283A\"}}}","channel":"chatrooms.1.v2"}"##;
-        assert_eq!(parse_kick(raw), Some(ChatEvent::Message { platform: Platform::Kick, user: "Yugueross__".into(), color: Some("#FF283A".into()), text: "gg KEKW wp".into() }));
+        assert_eq!(parse_kick(raw), Some(ChatEvent::Message { platform: Platform::Kick, user: "Yugueross__".into(), color: Some("#FF283A".into()), text: "gg KEKW wp".into(), emotes: vec![Emote { start: 3, end: 7, url: "https://files.kick.com/emotes/37226/fullsize".into() }] }));
         assert_eq!(parse_kick(r#"{"event":"pusher:pong","data":{}}"#), None);
     }
 }
