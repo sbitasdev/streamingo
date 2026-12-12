@@ -481,6 +481,11 @@ impl Engine {
 }
 
 /// Fecha y hora local para nombres de archivo (2026-12-10 17-30-05).
+/// Fecha local como 2026-12-12.
+pub fn today() -> String {
+    chrono_like_now()[..10].to_owned()
+}
+
 fn chrono_like_now() -> String {
     use windows::Win32::System::SystemInformation::GetLocalTime;
     let t = unsafe { GetLocalTime() };

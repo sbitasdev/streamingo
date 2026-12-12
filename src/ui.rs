@@ -993,7 +993,22 @@ pub fn run() -> Result<()> {
         let icc = INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES };
         let _ = InitCommonControlsEx(&icc);
     }
-    let config = Config::load()?;
+    // Una sola instancia: si ya hay un NoOBS abierto, se trae al frente y este se cierra.
+    // (Dos a la vez se pelearían por los puertos y podrían emitir dos veces.)
+    let _instance = unsafe { windows::Win32::System::Threading::CreateMutexW(None, true, w!("Local\\NoOBS.Instancia")) };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        if let Ok(existing) = unsafe { FindWindowW(w!("NoOBSMain"), PCWSTR::null()) } {
+            unsafe {
+                let _ = ShowWindow(existing, SW_RESTORE);
+                let _ = SetForegroundWindow(existing);
+            }
+        }
+        return Ok(());
+    }
+    if let Err(e) = Config::backup_daily() {
+        log::warn!("copia de la configuración: {e:#}");
+    }
+    let (config, recovered) = Config::load_or_recover()?;
     let engine = Engine::start(config)?;
     let ws_cfg = crate::obsws::obs_config();
     let ws_error = crate::obsws::start(engine.clone(), ws_cfg).err();
@@ -1087,6 +1102,9 @@ pub fn run() -> Result<()> {
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
         SetTimer(Some(hwnd), TIMER_FRAME, 16, None);
+    }
+    if let Some(msg) = recovered {
+        message_box(hwnd, &msg);
     }
     if let Some(e) = ws_error {
         message_box(hwnd, &format!("El control remoto (obs-websocket) no arrancó: {e:#}\n\nEl deck del móvil no podrá controlar NoOBS hasta que cierres OBS y reinicies NoOBS."));

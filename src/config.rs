@@ -252,6 +252,71 @@ impl Config {
         Self::load_from(&path)
     }
 
+    /// Copia diaria de config.json en `copias\` (se guardan las 10 últimas).
+    pub fn backup_daily() -> Result<()> {
+        Self::backup_daily_in(&config_dir(), &crate::engine::today())
+    }
+
+    fn backup_daily_in(dir: &std::path::Path, today: &str) -> Result<()> {
+        let src = dir.join("config.json");
+        if !src.exists() {
+            return Ok(());
+        }
+        let backups = dir.join("copias");
+        std::fs::create_dir_all(&backups)?;
+        let dst = backups.join(format!("config-{today}.json"));
+        if !dst.exists() {
+            std::fs::copy(&src, &dst)?;
+        }
+        let mut all = Self::backups_in(dir);
+        while all.len() > 10 {
+            let _ = std::fs::remove_file(all.remove(all.len() - 1));
+        }
+        Ok(())
+    }
+
+    /// Copias de seguridad, la más nueva primero.
+    fn backups_in(dir: &std::path::Path) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(dir.join("copias"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("config-") && n.ends_with(".json")))
+            .collect();
+        v.sort();
+        v.reverse();
+        v
+    }
+
+    /// Carga la configuración; si está dañada, aparta la dañada y usa la copia más nueva
+    /// que funcione. Devuelve también un aviso para el usuario si pasó eso.
+    pub fn load_or_recover() -> Result<(Self, Option<String>)> {
+        if !config_dir().join("config.json").exists() {
+            return Ok((Self::load()?, None));
+        }
+        Self::load_or_recover_in(&config_dir())
+    }
+
+    fn load_or_recover_in(dir: &std::path::Path) -> Result<(Self, Option<String>)> {
+        let err = match Self::load_from(&dir.join("config.json")) {
+            Ok(c) => return Ok((c, None)),
+            Err(e) => e,
+        };
+        for b in Self::backups_in(dir) {
+            if let Ok(c) = Self::load_from(&b) {
+                let damaged = dir.join("config.dañada.json");
+                let _ = std::fs::rename(dir.join("config.json"), &damaged);
+                let tmp = dir.join("config.json.tmp");
+                std::fs::write(&tmp, serde_json::to_string_pretty(&c)?)?;
+                std::fs::rename(&tmp, dir.join("config.json"))?;
+                let when = b.file_stem().and_then(|s| s.to_str()).unwrap_or("").trim_start_matches("config-").to_owned();
+                return Ok((c, Some(format!("La configuración no se podía leer ({err:#}).\n\nSe ha recuperado la copia del {when}. La dañada se guardó como {}.", damaged.display()))));
+            }
+        }
+        Err(err)
+    }
+
     /// Guarda de forma atómica (archivo temporal + renombrar): nunca queda a medias.
     pub fn save(&self) -> Result<()> {
         let dir = config_dir();
@@ -287,6 +352,30 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn copias_y_recuperacion() {
+        let dir = std::env::temp_dir().join(format!("noobs-copias-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = serde_json::to_string(&Config::default()).unwrap();
+        std::fs::write(dir.join("config.json"), &good).unwrap();
+        // Doce días de copias: se quedan las 10 más nuevas.
+        for d in 1..=12 {
+            Config::backup_daily_in(&dir, &format!("2026-12-{d:02}")).unwrap();
+        }
+        let b = Config::backups_in(&dir);
+        assert_eq!(b.len(), 10);
+        assert!(b[0].ends_with("config-2026-12-12.json"));
+        // Se estropea el archivo: se recupera la copia más nueva y se aparta el dañado.
+        std::fs::write(dir.join("config.json"), "{ esto no es json").unwrap();
+        let (cfg, msg) = Config::load_or_recover_in(&dir).unwrap();
+        assert_eq!(cfg, Config::default());
+        assert!(msg.unwrap().contains("2026-12-12"));
+        assert!(dir.join("config.dañada.json").exists());
+        assert!(Config::load_from(&dir.join("config.json")).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn micro_antiguo_y_concreto() {
         let old: AudioInputConfig = serde_json::from_str(r#"{"name":"Micro","kind":"mic"}"#).unwrap();

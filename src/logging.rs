@@ -31,9 +31,33 @@ pub fn init() {
     let file = std::env::var_os("LOCALAPPDATA").and_then(|base| {
         let dir = std::path::Path::new(&base).join("NoOBS").join("logs");
         std::fs::create_dir_all(&dir).ok()?;
-        std::fs::OpenOptions::new().create(true).append(true).open(dir.join("noobs.log")).ok()
+        let path = dir.join("noobs.log");
+        // Que no crezca sin fin: pasado 5 MB se aparta como noobs.1.log.
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > 5 * 1024 * 1024) {
+            let _ = std::fs::rename(&path, dir.join("noobs.1.log"));
+        }
+        std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
     });
     let logger = Box::leak(Box::new(Logger { file: file.map(Mutex::new) }));
     let _ = log::set_logger(logger);
     log::set_max_level(log::LevelFilter::Debug);
+    // Un fallo inesperado queda en el registro (con dónde pasó) antes de cerrar.
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let bt = std::backtrace::Backtrace::force_capture();
+        log::error!("fallo inesperado: {info}\n{bt}");
+        // Si cae el hilo principal, la ventana desaparece: al menos que se sepa por qué.
+        if std::thread::current().name() == Some("main") && cfg!(not(test)) {
+            let text = format!("NoOBS se ha cerrado por un fallo inesperado:\n\n{info}\n\nEl detalle está en %LOCALAPPDATA%\\NoOBS\\logs\\noobs.log");
+            unsafe {
+                windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                    None,
+                    &windows::core::HSTRING::from(text),
+                    windows::core::w!("NoOBS"),
+                    windows::Win32::UI::WindowsAndMessaging::MB_OK | windows::Win32::UI::WindowsAndMessaging::MB_ICONERROR,
+                );
+            }
+        }
+        default(info);
+    }));
 }
