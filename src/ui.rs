@@ -235,6 +235,8 @@ struct App {
     swallow_alt: bool,
     /// CSS editado en el Bloc de notas: (fuente, CSS) cuando se cierra.
     css_done: (crossbeam_channel::Sender<(String, String)>, Receiver<(String, String)>),
+    /// Página de chat en pantalla que reciben las fuentes web.
+    overlay: Option<crate::overlay::Overlay>,
 }
 
 fn app<'a>(hwnd: HWND) -> Option<&'a mut App> {
@@ -566,6 +568,9 @@ impl App {
         let mut added = false;
         while let Ok(ev) = chat.rx.try_recv() {
             use crate::chat::{ChatEvent, Platform};
+            if let Some(o) = &self.overlay {
+                o.publish(&ev);
+            }
             let tag = |p: Platform| if p == Platform::Twitch { "Twitch" } else { "Kick" };
             let line = match ev {
                 ChatEvent::Message { platform, user, text, .. } => format!("[{}] {user}: {text}", tag(platform)),
@@ -996,6 +1001,13 @@ pub fn run() -> Result<()> {
         chat: crate::chat::start(&engine.config().chat),
         swallow_alt: false,
         css_done: crossbeam_channel::unbounded(),
+        overlay: match crate::overlay::Overlay::start(engine.config().chat.overlay_port) {
+            Ok(o) => Some(o),
+            Err(e) => {
+                log::warn!("{e:#}");
+                None
+            }
+        },
     });
     let app_ptr = Box::into_raw(app_box);
     unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize) };
@@ -1055,6 +1067,7 @@ const MENU_REMOVE: u32 = 1508;
 const MENU_CROP: u32 = 1509;
 const MENU_CSS: u32 = 1510;
 const MENU_SHUTDOWN: u32 = 1511;
+const MENU_CHAT_OVERLAY: u32 = 1303;
 const MENU_FILTER_COLOR: u32 = 1520;
 const MENU_FILTER_CHROMA: u32 = 1521;
 const MENU_FILTER_CHROMA_COLOR: u32 = 1522;
@@ -1377,6 +1390,7 @@ impl App {
             menu_add(add, MENU_IMAGE, "Imagen…", true);
             menu_add(add, MENU_COLOR, "Color…", true);
             menu_add(add, MENU_WEB, "Página web (overlay)…", true);
+            menu_add(add, MENU_CHAT_OVERLAY, "Chat en pantalla (Twitch + Kick)", self.overlay.is_some());
             if !existing.is_empty() {
                 menu_sep(add);
                 let ex = CreatePopupMenu().unwrap_or_default();
@@ -1473,6 +1487,18 @@ impl App {
                     let Some(url) = self.ask("Página web", "Dirección de la página (overlay, alertas, chat…):", "http://localhost:8787/") else { return Ok(()) };
                     let kind = SourceKind::Web { url: url.clone(), width: canvas.0, height: canvas.1, css: None, shutdown: false };
                     add_new(self, SourceConfig { name: web_name(&url), kind }, (0.0, 0.0, canvas.0 as f32, canvas.1 as f32))?;
+                }
+                MENU_CHAT_OVERLAY => {
+                    let url = format!("{}?max=12&fade=60", self.overlay.as_ref().unwrap().url());
+                    // Columna a la derecha, como suele ir el chat; mensajes de abajo arriba.
+                    let (cw, ch) = (canvas.0 as f32, canvas.1 as f32);
+                    let (w, h) = ((cw * 0.22).round(), (ch * 0.6).round());
+                    let rect = ((cw - w - cw * 0.01).round(), ((ch - h) / 2.0).round(), w, h);
+                    let kind = SourceKind::Web { url, width: w as u32, height: h as u32, css: None, shutdown: false };
+                    add_new(self, SourceConfig { name: "Chat en pantalla".into(), kind }, rect)?;
+                    if self.chat.is_none() {
+                        message_box(self.hwnd, "Añadido. Para que salgan mensajes, pon tus canales en la configuración: \"chat\": { \"twitch\": \"tu_canal\", \"kick\": \"tu_canal\" } y pulsa Recargar.");
+                    }
                 }
                 _ if (MENU_EXISTING..MENU_EXISTING + 100).contains(&cmd) => {
                     let name = existing[(cmd - MENU_EXISTING) as usize].clone();

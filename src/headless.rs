@@ -2,6 +2,7 @@
 //!
 //!   noobs run --config escena.json --secs 10 --snapshot lienzo.png --record
 //!   noobs run --secs 30 --rtmp rtmp://127.0.0.1:1935/app        (clave en NOOBS_STREAM_KEY)
+//!   noobs run --chat-demo           (chat en pantalla con mensajes de ejemplo, para ver el estilo)
 
 use crate::config::Config;
 use crate::engine::Engine;
@@ -17,6 +18,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut rtmp = Vec::new();
     let mut scene_after = None;
     let mut ws = false;
+    let mut chat_demo = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().cloned().with_context(|| format!("falta el valor de {a}"));
@@ -29,6 +31,7 @@ pub fn run(args: &[String]) -> Result<()> {
             // Cambia de escena a mitad de la prueba: --switch "Nombre"
             "--switch" => scene_after = Some(val()?),
             "--ws" => ws = true,
+            "--chat-demo" => chat_demo = true,
             other => anyhow::bail!("opción desconocida: {other}"),
         }
     }
@@ -38,6 +41,21 @@ pub fn run(args: &[String]) -> Result<()> {
     };
     // En pruebas no se toca la configuración guardada del usuario.
     unsafe { std::env::set_var("NOOBS_NO_SAVE", "1") };
+    // El chat en pantalla tiene que estar escuchando antes de que las fuentes web lo abran.
+    let demo = if chat_demo { Some(crate::overlay::Overlay::start(cfg.chat.overlay_port)?) } else { None };
+    if let Some(o) = &demo {
+        use crate::chat::{ChatEvent, Platform};
+        let msgs = [
+            (Platform::Twitch, "Yugueross__", Some("#1E90FF"), "buenas sbitas!! hoy toca subir a diamante"),
+            (Platform::Kick, "jorge_kick", None, "vamos esa jungla 🔥"),
+            (Platform::Twitch, "pepito99", None, "qué tal el nuevo programa de stream?"),
+            (Platform::Kick, "ana.lol", Some("#FF69B4"), "gg wp"),
+        ];
+        for (platform, user, color, text) in msgs {
+            o.publish(&ChatEvent::Message { platform, user: user.into(), color: color.map(str::to_owned), text: text.into() });
+        }
+        println!("Chat en pantalla de ejemplo en {}", o.url());
+    }
     let engine = Engine::start(cfg)?;
     if ws {
         crate::obsws::start(engine.clone(), crate::obsws::obs_config())?;

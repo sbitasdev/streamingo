@@ -23,6 +23,7 @@ mod logging;
 mod obs_import;
 mod obsws;
 mod output;
+mod overlay;
 mod recorder;
 mod rtmp;
 mod secrets;

@@ -28,11 +28,13 @@ pub struct ChatSettings {
     /// Si la API de Kick no responde, el id del chatroom puesto a mano.
     pub kick_chatroom_id: Option<u64>,
     pub kick_pusher_key: String,
+    /// Puerto local de la página de chat en pantalla (http://127.0.0.1:PUERTO/chat).
+    pub overlay_port: u16,
 }
 
 impl Default for ChatSettings {
     fn default() -> Self {
-        Self { twitch: None, kick: None, kick_chatroom_id: None, kick_pusher_key: "34bf7a0ff419a2a775b9".into() }
+        Self { twitch: None, kick: None, kick_chatroom_id: None, kick_pusher_key: "34bf7a0ff419a2a775b9".into(), overlay_port: crate::overlay::DEFAULT_PORT }
     }
 }
 
