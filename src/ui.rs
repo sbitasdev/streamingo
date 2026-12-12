@@ -1144,6 +1144,7 @@ const MENU_SCENE_UP: u32 = 2003;
 const MENU_SCENE_DOWN: u32 = 2004;
 const MENU_SCENE_DELETE: u32 = 2005;
 const MENU_SCENE_HOTKEY: u32 = 2006;
+const MENU_SCENE_FADE: u32 = 2007;
 const MENU_HOTKEY: u32 = 2100;
 const MENU_REPLAY_TOGGLE: u32 = 2101;
 const MENU_REPLAY_SAVE: u32 = 2102;
@@ -1741,6 +1742,8 @@ impl App {
             menu_add(menu, MENU_SCENE_DOWN, "Bajar", has);
             menu_sep(menu);
             menu_add(menu, MENU_SCENE_DELETE, "Borrar", has && cfg.scenes.len() > 1);
+            menu_sep(menu);
+            menu_add(menu, MENU_SCENE_FADE, &format!("Duración del fundido… ({} ms)", cfg.video.transition_ms), true);
             popup(self.hwnd, menu, at)
         };
         let before = cfg.current_scene.clone();
@@ -1760,6 +1763,14 @@ impl App {
                     let old = target.clone().unwrap();
                     let Some(new) = self.ask("Renombrar escena", "Nombre nuevo:", &old) else { return Ok(()) };
                     self.edit(|c| editor::rename_scene(c, &old, &new))?;
+                }
+                MENU_SCENE_FADE => {
+                    let Some(v) = self.ask("Fundido", "Duración del fundido al cambiar de escena, en milisegundos (0 = corte seco, máximo 5000):", &cfg.video.transition_ms.to_string()) else { return Ok(()) };
+                    let ms: u32 = v.trim_end_matches("ms").trim().parse().map_err(|_| anyhow::anyhow!("«{v}» no es un número de milisegundos"))?;
+                    self.edit(|c| {
+                        c.video.transition_ms = ms.min(5000);
+                        Ok(())
+                    })?;
                 }
                 MENU_SCENE_HOTKEY => self.ask_hotkey(crate::hotkeys::HotkeyAction::Scene { scene: target.clone().unwrap() })?,
                 MENU_SCENE_UP | MENU_SCENE_DOWN => {

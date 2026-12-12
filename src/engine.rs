@@ -106,7 +106,20 @@ struct Inner {
     opened_kinds: Mutex<HashMap<String, SourceKind>>,
     /// La repetición la encendió el directo (y la apagará al terminar).
     replay_auto: AtomicBool,
+    transition: Mutex<TransitionState>,
 }
+
+/// Fundido entre escenas: el último frame de la escena anterior, congelado, y encima la
+/// nueva cada vez más opaca.
+#[derive(Default)]
+struct TransitionState {
+    scene: String,
+    frozen: Option<ID3D11Texture2D>,
+    next: Option<ID3D11Texture2D>,
+    started: Option<Instant>,
+}
+
+unsafe impl Send for TransitionState {}
 
 #[derive(Clone)]
 pub struct Engine {
@@ -140,6 +153,7 @@ impl Engine {
             source_errors: Mutex::new(HashMap::new()),
             opened_kinds: Mutex::new(HashMap::new()),
             replay_auto: AtomicBool::new(false),
+            transition: Mutex::new(TransitionState::default()),
         });
         inner.open_audio();
         inner.open_missing_sources();
@@ -664,13 +678,19 @@ impl Inner {
                 items.push(DrawItem { texture, rect: it.rect(), crop: it.crop(), opacity: it.opacity, filters: it.filters });
             }
         }
+        let scene_name = cfg.current_scene.clone();
+        let fade = Duration::from_millis(cfg.video.transition_ms.min(5000) as u64);
         drop(sources);
         drop(cfg);
+        let progress = self.transition_progress(&scene_name, fade)?;
+        if let Some(p) = progress {
+            p.to_bits().hash(&mut hasher); // en pleno fundido se redibuja cada frame
+        }
         let sig = hasher.finish();
         let t = Instant::now();
         if sig != *last_sig {
             *last_sig = sig;
-            self.compositor.lock().render(&items, [0.0, 0.0, 0.0, 1.0])?;
+            self.render_frame(&items, progress)?;
             let mut st = self.stats.lock();
             st.frames_rendered += 1;
             st.render_ms = t.elapsed().as_secs_f64() * 1000.0;
@@ -697,6 +717,51 @@ impl Inner {
             s.frame += 1;
         }
         Ok(())
+    }
+
+    /// Si acaba de cambiar la escena, congela el último frame de la anterior. Devuelve el
+    /// avance del fundido (0–1) mientras dura.
+    fn transition_progress(&self, scene: &str, fade: Duration) -> Result<Option<f32>> {
+        let mut tr = self.transition.lock();
+        if tr.scene != scene {
+            let first = tr.scene.is_empty();
+            tr.scene = scene.to_owned();
+            if first || fade.is_zero() {
+                tr.started = None;
+                return Ok(None);
+            }
+            let comp = self.compositor.lock();
+            if tr.frozen.is_none() {
+                let mk = || self.gpu.texture(comp.width, comp.height, windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+                tr.frozen = Some(mk()?);
+                tr.next = Some(mk()?);
+            }
+            // El lienzo aún tiene el último frame de la escena anterior (o del fundido a medias).
+            unsafe { self.gpu.context.CopyResource(tr.frozen.as_ref().unwrap(), &comp.canvas) };
+            tr.started = Some(Instant::now());
+        }
+        Ok(match tr.started {
+            Some(t0) if t0.elapsed() < fade => Some(t0.elapsed().as_secs_f32() / fade.as_secs_f32()),
+            Some(_) => {
+                tr.started = None;
+                None
+            }
+            None => None,
+        })
+    }
+
+    fn render_frame(&self, items: &[DrawItem], fade: Option<f32>) -> Result<()> {
+        let mut comp = self.compositor.lock();
+        comp.render(items, [0.0, 0.0, 0.0, 1.0])?;
+        let Some(p) = fade else { return Ok(()) };
+        let tr = self.transition.lock();
+        let (Some(frozen), Some(next)) = (tr.frozen.clone(), tr.next.clone()) else { return Ok(()) };
+        unsafe { self.gpu.context.CopyResource(&next, &comp.canvas) };
+        let full = crate::compositor::Rect { x: 0.0, y: 0.0, w: comp.width as f32, h: comp.height as f32 };
+        let layer = |texture, opacity| DrawItem { texture, rect: full, crop: Default::default(), opacity, filters: Default::default() };
+        // Suavizado (empieza y acaba despacio), como los fundidos de OBS.
+        let eased = p * p * (3.0 - 2.0 * p);
+        comp.render(&[layer(frozen, 1.0), layer(next, eased)], [0.0, 0.0, 0.0, 1.0])
     }
 
     /// Arranca codificadores y reparto si no estaban ya (los comparten directo y grabación).
