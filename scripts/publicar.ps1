@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Publica una versión nueva de NoOBS: sube el número, compila, pasa los tests,
   hace commit, etiqueta vX.Y.Z y lo sube al remoto. Los NoOBS instalados desde este
