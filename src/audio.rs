@@ -430,7 +430,13 @@ pub struct Mixer {
     /// Entradas que ya han sonado y con qué retraso: a las nuevas (o si cambia el retraso)
     /// se les ajusta la cola de golpe.
     seen: Vec<(*const SourceBuffer, usize)>,
+    /// Ganancia del limitador de la mezcla (1 = sin tocar).
+    limiter: f32,
 }
+
+/// Techo de la mezcla (−0,2 dBFS) y vuelta del limitador a 1 en unos 100 ms.
+const LIMIT_CEILING: f32 = 0.977;
+const LIMIT_RELEASE: f32 = 1.0 / (0.1 * SAMPLE_RATE as f32);
 
 unsafe impl Send for Mixer {}
 
@@ -439,7 +445,7 @@ const DRIFT_FRAMES: usize = SAMPLE_RATE as usize * 120 / 1000;
 
 impl Mixer {
     pub fn new(sources: MixList, frames: usize) -> Self {
-        Self { sources, frames, seen: Vec::new() }
+        Self { sources, frames, seen: Vec::new(), limiter: 1.0 }
     }
 
     /// Mezcla el siguiente bloque a 16 bits intercalados (lo que pide el codificador AAC).
@@ -476,6 +482,18 @@ impl Mixer {
             }
         }
         self.seen = seen;
+        // Limitador: si la suma pasa del techo baja la ganancia al instante y la recupera
+        // despacio, en vez de recortar la onda (que suena a distorsión).
+        for frame in acc.chunks_mut(CHANNELS) {
+            let peak = frame.iter().fold(0f32, |m, v| m.max(v.abs()));
+            self.limiter += (1.0 - self.limiter) * LIMIT_RELEASE;
+            if peak > 0.0 {
+                self.limiter = self.limiter.min(LIMIT_CEILING / peak);
+            }
+            for v in frame {
+                *v *= self.limiter;
+            }
+        }
         acc.into_iter().map(|v| (v.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).collect()
     }
 }
@@ -528,6 +546,26 @@ mod tests {
     }
 
     #[test]
+    fn limitador_sin_recortar() {
+        let loud = source(&vec![0.8; 4800 * CHANNELS]);
+        let loud2 = source(&vec![0.8; 4800 * CHANNELS]);
+        let mut m = Mixer::new(list(vec![loud, loud2]), 4800);
+        // 0,8 + 0,8 = 1,6: sin limitador sería recorte duro a 1,0.
+        let out = m.mix();
+        let max = out.iter().map(|s| s.unsigned_abs()).max().unwrap() as f32 / i16::MAX as f32;
+        assert!(max <= LIMIT_CEILING + 0.001, "{max}");
+        assert!(max > 0.95, "no debería bajar de más: {max}");
+        // Cuando vuelve a sonar flojo, la ganancia se recupera.
+        let quiet = source(&vec![0.3; 48000 * CHANNELS]);
+        *m.sources.lock() = vec![quiet];
+        m.mix();
+        for _ in 0..9 {
+            m.mix();
+        }
+        assert!(m.limiter > 0.99, "{}", m.limiter);
+    }
+
+    #[test]
     fn retraso_por_entrada() {
         let a = source(&[0.5; 16]);
         let shared = list(vec![a.clone()]);
@@ -563,7 +601,10 @@ mod tests {
         let c = source(&[0.5; 4]);
         c.muted.store(true, Ordering::Relaxed);
         let mut m = Mixer::new(list(vec![a, b, c]), 2);
-        assert!(m.mix().iter().all(|&s| s == i16::MAX));
+        // 0,9 + 0,9 pasa del techo: el limitador lo deja justo debajo (la silenciada no suma).
+        let ceiling = (LIMIT_CEILING * i16::MAX as f32) as i16;
+        let out = m.mix();
+        assert!(out.iter().all(|&s| (ceiling - 2..=ceiling).contains(&s)), "{out:?} techo {ceiling}");
     }
 
     #[test]
