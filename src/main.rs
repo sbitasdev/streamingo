@@ -32,6 +32,7 @@ mod selftest;
 mod sink;
 mod sources;
 mod ui;
+mod update;
 mod web;
 mod ws;
 
@@ -41,7 +42,8 @@ const HELP: &str = "Uso:
   noobs selftest --secs 10 --flv prueba.flv [--mic] [--desktop] [--app programa.exe] [--rtmp url]
   noobs sink --port 1935 --dir carpeta        receptor RTMP local para pruebas
   noobs devices                               cámaras y monitores
-  noobs import-obs [--coleccion X] [--perfil Y] [--salida archivo] [--claves]";
+  noobs import-obs [--coleccion X] [--perfil Y] [--salida archivo] [--claves]
+  noobs update [--check]                      trae la última versión publicada y recompila";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -51,11 +53,13 @@ fn main() {
         }
     }
     logging::init();
+    update::cleanup_old();
     let result = match args.first().map(String::as_str) {
         None => ui::run(),
         Some("selftest") => selftest::Options::parse(&args[1..]).and_then(selftest::run),
         Some("sink") => sink::run(&args[1..]),
         Some("run") => headless::run(&args[1..]),
+        Some("update") => update::cli(&args[1..]),
         Some("import-obs") => obs_import::run(&args[1..]),
         // noobs chat twitch:canal kick:canal — muestra el chat en la consola (pruebas)
         Some("chat") => {
