@@ -30,7 +30,8 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
 - **Chat de Twitch y Kick** en un panel, solo lectura y sin cuentas. Se configura en el JSON:
   `"chat": { "twitch": "sbitas", "kick": "sbitas" }`.
 - **Chat en pantalla propio** (Añadir → Chat en pantalla): los dos chats juntos en una fuente transparente, sin Social
-  Stream Ninja, con los **emotes como imagen** (los de Twitch y los de Kick). Es una página local, `http://127.0.0.1:4466/chat?max=12&fade=60&size=22` (`fade` en segundos, 0 = no
+  Stream Ninja, con los **emotes como imagen**: los de Twitch, los de Kick y los de 7TV y BetterTTV (globales y
+  los de tu canal, que se descargan al conectar). Es una página local, `http://127.0.0.1:4466/chat?max=12&fade=60&size=22` (`fade` en segundos, 0 = no
   desaparecen), así que se le puede cambiar el estilo con **CSS personalizado…**. `noobs run --chat-demo` la enseña
   con mensajes de ejemplo.
 - Solo vuelve a dibujar el lienzo cuando cambia algo.
@@ -75,11 +76,11 @@ noobs selftest --secs 10 --flv prueba.flv --mic --app Discord.exe
 noobs sink --port 1935 --dir carpeta [--kbps 3000]   # receptor RTMP local (con subida lenta simulada)
 noobs devices                                 # cámaras, monitores y micros
 noobs chat twitch:canal kick:canal            # muestra el chat en la consola
-cargo test                                    # 46 tests (RTMP, FLV, MP4, compositor en GPU, mezclador, config…)
+cargo test                                    # 48 tests (RTMP, FLV, MP4, compositor en GPU, mezclador, config…)
 ```
 
 ## Pendiente
 
-- Escribir en el chat desde NoOBS. Emotes de 7TV/BTTV en el chat en pantalla.
+- Escribir en el chat desde NoOBS.
 - Lienzo vertical 9:16 y más filtros (desenfoque, máscara de imagen).
 - Juegos en pantalla completa exclusiva: la captura de Windows no los ve; LoL en «sin bordes» sí.

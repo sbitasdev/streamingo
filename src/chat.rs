@@ -7,6 +7,7 @@
 //! Cada plataforma vive en su hilo y reconecta sola.
 
 use crate::config::ChatSettings;
+use crate::emotes::ExtraEmotes;
 use anyhow::{Context, Result, anyhow, bail};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use serde_json::Value;
@@ -105,12 +106,17 @@ pub fn start(cfg: &ChatSettings) -> Option<Chat> {
     }
     let (tx, rx) = unbounded();
     let stop = Arc::new(AtomicBool::new(false));
+    // Emotes de 7TV/BTTV del canal de Twitch: se usan también en los mensajes de Kick.
+    let extra = ExtraEmotes::default();
+    let loading = Arc::new(AtomicBool::new(false));
     if let Some(channel) = cfg.twitch.clone() {
-        supervise(Platform::Twitch, stop.clone(), tx.clone(), move |tx, stop| twitch(&channel, tx, stop));
+        let (extra, loading) = (extra.clone(), loading.clone());
+        supervise(Platform::Twitch, stop.clone(), tx.clone(), move |tx, stop| twitch(&channel, tx, stop, &extra, &loading));
     }
     if let Some(slug) = cfg.kick.clone() {
         let (id, key) = (cfg.kick_chatroom_id, cfg.kick_pusher_key.clone());
-        supervise(Platform::Kick, stop.clone(), tx, move |tx, stop| kick(&slug, id, &key, tx, stop));
+        let extra = extra.clone();
+        supervise(Platform::Kick, stop.clone(), tx, move |tx, stop| kick(&slug, id, &key, tx, stop, &extra));
     }
     Some(Chat { rx, stop })
 }
@@ -136,7 +142,7 @@ pub fn parse_twitch(line: &str) -> Option<ChatEvent> {
     Some(ChatEvent::Message { platform: Platform::Twitch, user, color: tag("color").map(str::to_owned), text: text.to_owned(), emotes })
 }
 
-fn twitch(channel: &str, tx: &Sender<ChatEvent>, stop: &AtomicBool) -> Result<()> {
+fn twitch(channel: &str, tx: &Sender<ChatEvent>, stop: &AtomicBool, extra: &ExtraEmotes, loading: &Arc<AtomicBool>) -> Result<()> {
     let channel = channel.trim().trim_start_matches('#').to_lowercase();
     let mut s = tls_connect("irc.chat.twitch.tv", 6697)?;
     let mut n = [0u8; 4];
@@ -166,7 +172,18 @@ fn twitch(channel: &str, tx: &Sender<ChatEvent>, stop: &AtomicBool) -> Result<()
             bail!("Twitch pidió reconectar");
         } else if l.contains(" ROOMSTATE ") {
             let _ = tx.send(ChatEvent::Status { platform: Platform::Twitch, text: format!("conectado a #{channel}") });
-        } else if let Some(ev) = parse_twitch(l) {
+            // El id numérico del canal llega aquí; con él se piden los emotes de 7TV/BTTV (una vez).
+            let room = l.split([';', ' ']).find_map(|t| t.strip_prefix("@room-id=").or_else(|| t.strip_prefix("room-id=")));
+            if let Some(room) = room.filter(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_digit()))
+                && !loading.swap(true, Ordering::Relaxed)
+            {
+                let (extra, room) = (extra.clone(), room.to_owned());
+                std::thread::spawn(move || extra.load_twitch_channel(&room));
+            }
+        } else if let Some(mut ev) = parse_twitch(l) {
+            if let ChatEvent::Message { text, emotes, .. } = &mut ev {
+                extra.mark(text, emotes);
+            }
             let _ = tx.send(ev);
         }
     }
@@ -221,26 +238,28 @@ pub fn parse_kick(raw: &str) -> Option<ChatEvent> {
 }
 
 /// Pide el id del chatroom a la API pública de Kick.
-fn kick_chatroom(slug: &str) -> Result<u64> {
-    let mut s = tls_connect("kick.com", 443)?;
-    write!(
-        s,
-        "GET /api/v2/channels/{slug} HTTP/1.1\r\nHost: kick.com\r\nAccept: application/json\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) NoOBS\r\nConnection: close\r\n\r\n"
-    )?;
+/// GET por HTTPS que devuelve JSON (APIs públicas de Kick, 7TV y BTTV).
+pub(crate) fn https_get_json(host: &str, path: &str) -> Result<Value> {
+    let mut s = tls_connect(host, 443)?;
+    write!(s, "GET {path} HTTP/1.1\r\nHost: {host}\r\nAccept: application/json\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) NoOBS\r\nConnection: close\r\n\r\n")?;
     s.flush()?;
     let mut raw = Vec::new();
     let _ = s.read_to_end(&mut raw);
-    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| anyhow!("respuesta de Kick vacía"))?;
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| anyhow!("respuesta vacía de {host}"))?;
     let head = String::from_utf8_lossy(&raw[..split]).to_ascii_lowercase();
     let status = head.lines().next().unwrap_or("").to_owned();
     if !status.contains(" 200") {
-        bail!("Kick no dio el id del chat ({status}); ponlo en «kick_chatroom_id»");
+        bail!("{host} respondió {status}");
     }
     let mut body = raw[split + 4..].to_vec();
     if head.contains("transfer-encoding: chunked") {
         body = dechunk(&body)?;
     }
-    let v: Value = serde_json::from_slice(&body).context("JSON de Kick no válido")?;
+    serde_json::from_slice(&body).with_context(|| format!("JSON no válido de {host}"))
+}
+
+fn kick_chatroom(slug: &str) -> Result<u64> {
+    let v = https_get_json("kick.com", &format!("/api/v2/channels/{slug}")).context("Kick no dio el id del chat; ponlo en «kick_chatroom_id»")?;
     v["chatroom"]["id"].as_u64().ok_or_else(|| anyhow!("la respuesta de Kick no trae chatroom.id"))
 }
 
@@ -263,7 +282,7 @@ fn dechunk(mut data: &[u8]) -> Result<Vec<u8>> {
     }
 }
 
-fn kick(slug: &str, id: Option<u64>, key: &str, tx: &Sender<ChatEvent>, stop: &AtomicBool) -> Result<()> {
+fn kick(slug: &str, id: Option<u64>, key: &str, tx: &Sender<ChatEvent>, stop: &AtomicBool, extra: &ExtraEmotes) -> Result<()> {
     let id = match id {
         Some(i) => i,
         None => kick_chatroom(slug).context("id del chat de Kick")?,
@@ -289,7 +308,10 @@ fn kick(slug: &str, id: Option<u64>, key: &str, tx: &Sender<ChatEvent>, stop: &A
             bail!("Pusher: {text}");
         } else if text.contains("pusher_internal:subscription_succeeded") {
             let _ = tx.send(ChatEvent::Status { platform: Platform::Kick, text: format!("conectado a {slug}") });
-        } else if let Some(ev) = parse_kick(&text) {
+        } else if let Some(mut ev) = parse_kick(&text) {
+            if let ChatEvent::Message { text, emotes, .. } = &mut ev {
+                extra.mark(text, emotes);
+            }
             let _ = tx.send(ev);
         }
     }

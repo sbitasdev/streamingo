@@ -14,6 +14,7 @@ mod compositor;
 mod config;
 mod convert;
 mod editor;
+mod emotes;
 mod encoder;
 mod engine;
 mod flv;
