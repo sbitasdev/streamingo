@@ -33,6 +33,7 @@ mod secrets;
 mod selftest;
 mod sink;
 mod sources;
+mod theme;
 mod ui;
 mod update;
 mod web;

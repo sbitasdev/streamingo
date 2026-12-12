@@ -10,6 +10,10 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
 - **Escenas** con fuentes de pantalla, ventana o juego (por ejecutable, se engancha sola cuando el programa se abre),
   cámara, imágenes, colores y **páginas web** (tus overlays de `localhost:8787`, el chat de SSN, VDO.Ninja) con fondo
   transparente y su CSS personalizado.
+- **Interfaz oscura y ajustable**: tema oscuro con barra de título a juego, botones con iconos, medidores de
+  audio por segmentos (verde, amarillo, rojo) y chat con el color de cada usuario. Los paneles se ajustan
+  arrastrando el hueco entre ellos (vista previa, columna derecha, mezclador, escenas, fuentes y chat), y el tamaño
+  se recuerda en `%APPDATA%\NoOBS\interfaz.json`.
 - **Editor en la interfaz**: clic derecho en Escenas o Fuentes para añadir (pantalla, ventana, cámara, imagen, color,
   web o una fuente de otra escena), ordenar, renombrar, ajustar al lienzo, recortar, cambiar propiedades y quitar. En las
   fuentes web, **CSS personalizado…** lo abre en el Bloc de notas y se aplica cada vez que guardas. Las fuentes
@@ -104,7 +108,7 @@ noobs sink --port 1935 --dir carpeta [--kbps 3000]   # receptor RTMP local (con 
 noobs devices                                 # cámaras, monitores y micros
 noobs update [--check]                        # trae la última versión publicada y recompila
 noobs chat twitch:canal kick:canal            # muestra el chat en la consola
-cargo test                                    # 57 tests (RTMP, FLV, MP4, compositor en GPU, mezclador, config…)
+cargo test                                    # 61 tests (RTMP, FLV, MP4, compositor en GPU, mezclador, config…)
 ```
 
 ## Pendiente

@@ -7,8 +7,10 @@ use crate::editor;
 use crate::engine::{Engine, Event};
 use crate::output::DestState;
 use crate::secrets::Secrets;
+use crate::theme::{self, Style};
 use anyhow::Result;
 use crossbeam_channel::Receiver;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 use windows::Win32::Foundation::*;
@@ -46,8 +48,77 @@ const ID_KEY_ON: i32 = 700;
 const ID_KEY_SAVE: i32 = 800;
 
 const TIMER_FRAME: usize = 1;
-const SIDE: i32 = 330;
-const BOTTOM: i32 = 190;
+/// Alto de la barra de estado (px lógicos).
+const STATUS_H: i32 = 30;
+
+/// Tamaño de los paneles, que el usuario cambia arrastrando los huecos entre ellos.
+/// Se guarda en `interfaz.json` (px lógicos y fracciones de la columna derecha).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct UiLayout {
+    side: i32,
+    bottom: i32,
+    scenes: f32,
+    sources: f32,
+}
+
+impl Default for UiLayout {
+    fn default() -> Self {
+        Self { side: 340, bottom: 210, scenes: 0.27, sources: 0.58 }
+    }
+}
+
+impl UiLayout {
+    fn path() -> std::path::PathBuf {
+        crate::config::config_dir().join("interfaz.json")
+    }
+
+    fn load() -> Self {
+        std::fs::read(Self::path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    fn save(&self) {
+        if let Ok(json) = serde_json::to_vec_pretty(self)
+            && let Err(e) = std::fs::write(Self::path(), json)
+        {
+            log::warn!("guardar interfaz.json: {e}");
+        }
+    }
+}
+
+/// Hueco entre paneles que se puede arrastrar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Split {
+    /// Entre la vista previa y la columna derecha.
+    Side,
+    /// Entre la parte de arriba y el mezclador.
+    Bottom,
+    /// Entre escenas y fuentes.
+    Scenes,
+    /// Entre fuentes y chat.
+    Sources,
+}
+
+/// Dónde va cada panel, calculado a partir del tamaño de la ventana y de [`UiLayout`].
+struct Geo {
+    preview: RECT,
+    col: RECT,
+    scenes: RECT,
+    sources: RECT,
+    chat: RECT,
+    mixer: RECT,
+    controls: RECT,
+    status: RECT,
+    splits: [(Split, RECT); 4],
+}
+
+fn inset(r: RECT, l: i32, t: i32, rr: i32, b: i32) -> RECT {
+    RECT { left: r.left + l, top: r.top + t, right: r.right - rr, bottom: r.bottom - b }
+}
+
+fn contains(r: &RECT, x: i32, y: i32) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
 
 fn wide(s: &str) -> HSTRING {
     HSTRING::from(s)
@@ -172,7 +243,7 @@ impl Preview {
             }
         }
         let rtv = self.rtv.clone().unwrap();
-        self.comp.render_to(&rtv, size.0, size.1, &items, [0.09, 0.09, 0.1, 1.0])?;
+        self.comp.render_to(&rtv, size.0, size.1, &items, theme::PREVIEW_CLEAR)?;
         unsafe {
             let _ = self.swapchain.Present(0, DXGI_PRESENT(0));
         }
@@ -235,6 +306,15 @@ struct App {
     hotkey_errors: Vec<String>,
     /// Terminar el directo con un atajo pide pulsarlo dos veces en 3 s.
     stop_armed: Option<Instant>,
+    /// Tamaño de los paneles y el hueco que se está arrastrando.
+    ui: UiLayout,
+    split_drag: Option<Split>,
+    /// Ancho de la lista de chat con el que se calcularon los altos de sus líneas.
+    chat_w: Cell<i32>,
+    /// Línea de chat que se está añadiendo (para WM_MEASUREITEM).
+    chat_pending: RefCell<String>,
+    /// Entradas del mezclador que no caben en su panel.
+    mixer_hidden: Cell<usize>,
 }
 
 /// (fuente, CSS) del Bloc de notas al hilo de la interfaz.
@@ -283,8 +363,12 @@ fn item(parent: HWND, id: i32) -> HWND {
 }
 
 fn set_text(hwnd: HWND, text: &str) {
+    if get_text(hwnd) == text {
+        return;
+    }
     unsafe {
         let _ = SetWindowTextW(hwnd, &wide(text));
+        let _ = InvalidateRect(Some(hwnd), None, false);
     }
 }
 
@@ -295,27 +379,37 @@ impl App {
 
     fn create_controls(&mut self) {
         let h = self.hwnd;
-        child(h, w!("STATIC"), "Escenas (clic derecho para editar)", WINDOW_STYLE(0), 90);
-        child(h, w!("LISTBOX"), "", WS_BORDER | WS_VSCROLL | WINDOW_STYLE(LBS_NOTIFY as u32), ID_SCENES);
-        child(h, w!("STATIC"), "Fuentes (arrastra, Alt recorta; clic derecho edita)", WINDOW_STYLE(0), 91);
-        let lv = child(h, WC_LISTVIEWW, "", WS_BORDER | WINDOW_STYLE(LVS_REPORT | LVS_NOCOLUMNHEADER | LVS_SINGLESEL | LVS_SHOWSELALWAYS), ID_SOURCES);
+        // LBS_OWNERDRAWFIXED | LBS_HASSTRINGS: filas propias con la escena actual resaltada.
+        let scenes = child(h, w!("LISTBOX"), "", WS_VSCROLL | WINDOW_STYLE((LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS) as u32), ID_SCENES);
+        theme::dark_control(scenes);
+        let lv = child(h, WC_LISTVIEWW, "", WINDOW_STYLE(LVS_REPORT | LVS_NOCOLUMNHEADER | LVS_SINGLESEL | LVS_SHOWSELALWAYS), ID_SOURCES);
+        theme::dark_control(lv);
         unsafe {
-            SendMessageW(lv, LVM_SETEXTENDEDLISTVIEWSTYLE, Some(WPARAM(0)), Some(LPARAM((LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT) as isize)));
-            let mut col = LVCOLUMNW { mask: LVCF_WIDTH, cx: self.px(SIDE - 40), ..Default::default() };
+            SendMessageW(lv, LVM_SETEXTENDEDLISTVIEWSTYLE, Some(WPARAM(0)), Some(LPARAM((LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize)));
+            let mut col = LVCOLUMNW { mask: LVCF_WIDTH, cx: self.px(280), ..Default::default() };
             SendMessageW(lv, LVM_INSERTCOLUMNW, Some(WPARAM(0)), Some(LPARAM(&mut col as *mut _ as isize)));
+            for msg in [LVM_SETBKCOLOR, LVM_SETTEXTBKCOLOR] {
+                SendMessageW(lv, msg, None, Some(LPARAM(theme::PANEL.0 as isize)));
+            }
+            SendMessageW(lv, LVM_SETTEXTCOLOR, None, Some(LPARAM(theme::TEXT.0 as isize)));
+            // Una lista de imágenes de 1 px de ancho solo para que las filas sean más altas.
+            let il = ImageList_Create(1, self.px(30), ILC_COLOR32, 1, 0);
+            SendMessageW(lv, LVM_SETIMAGELIST, Some(WPARAM(LVSIL_SMALL as usize)), Some(LPARAM(il.0 as isize)));
         }
-        child(h, w!("BUTTON"), "Iniciar emisión", WINDOW_STYLE(BS_PUSHBUTTON as u32), ID_STREAM);
-        child(h, w!("BUTTON"), "Grabar", WINDOW_STYLE(BS_PUSHBUTTON as u32), ID_RECORD);
-        child(h, w!("BUTTON"), "Claves y destinos…", WINDOW_STYLE(BS_PUSHBUTTON as u32), ID_KEYS);
-        child(h, w!("BUTTON"), "Editar escenas (JSON)", WINDOW_STYLE(BS_PUSHBUTTON as u32), ID_CONFIG);
-        child(h, w!("BUTTON"), "Recargar", WINDOW_STYLE(BS_PUSHBUTTON as u32), ID_RELOAD);
-        child(h, w!("STATIC"), "", WINDOW_STYLE(0x0C), ID_STATUS);
-        let up = child(h, w!("BUTTON"), "Actualizar", WINDOW_STYLE(BS_PUSHBUTTON as u32), ID_UPDATE);
+        theme::button(h, "Iniciar emisión", ID_STREAM, Style::Primary, Some(theme::ICON_STREAM));
+        theme::button(h, "Grabar", ID_RECORD, Style::Record, Some(theme::ICON_RECORD));
+        theme::button(h, "Claves y destinos", ID_KEYS, Style::Neutral, Some(theme::ICON_KEY));
+        theme::button(h, "Editar escenas (JSON)", ID_CONFIG, Style::Neutral, Some(theme::ICON_EDIT));
+        theme::button(h, "Recargar", ID_RELOAD, Style::Neutral, Some(theme::ICON_RELOAD));
+        // SS_OWNERDRAW (0x0D): la barra de estado la pintamos nosotros.
+        child(h, w!("STATIC"), "", WINDOW_STYLE(0x0D), ID_STATUS);
+        let up = theme::button(h, "Actualizar", ID_UPDATE, Style::Primary, Some(theme::ICON_DOWNLOAD));
         unsafe {
             let _ = ShowWindow(up, SW_HIDE);
         }
-        child(h, w!("STATIC"), "Chat", WINDOW_STYLE(0), 92);
-        child(h, w!("LISTBOX"), "", WS_BORDER | WS_VSCROLL | WINDOW_STYLE((LBS_NOINTEGRALHEIGHT | LBS_NOSEL) as u32), ID_CHAT);
+        // LBS_OWNERDRAWVARIABLE: cada mensaje ocupa las líneas que necesite.
+        let chat = child(h, w!("LISTBOX"), "", WS_VSCROLL | WINDOW_STYLE((LBS_NOINTEGRALHEIGHT | LBS_NOSEL | LBS_OWNERDRAWVARIABLE | LBS_HASSTRINGS) as u32), ID_CHAT);
+        theme::dark_control(chat);
         self.rebuild_audio();
         self.apply_font();
     }
@@ -332,15 +426,11 @@ impl App {
         for (i, input) in cfg.audio.inputs.iter().enumerate() {
             let i = i as i32;
             // SS_NOTIFY (0x100): para que el clic derecho llegue con el menú de la entrada.
-            child(self.hwnd, w!("STATIC"), &format!("{}  ▾", input.name), WINDOW_STYLE(0x0C | 0x100), ID_AUDIO_LABEL + i);
-            let meter = child(self.hwnd, PROGRESS_CLASSW, "", WINDOW_STYLE(PBS_SMOOTH), ID_AUDIO_METER + i);
-            unsafe {
-                SendMessageW(meter, PBM_SETRANGE32, Some(WPARAM(0)), Some(LPARAM(1000)));
-            }
-            let mute = child(self.hwnd, w!("BUTTON"), "Silenciar", WINDOW_STYLE(BS_AUTOCHECKBOX as u32), ID_AUDIO_MUTE + i);
-            unsafe {
-                SendMessageW(mute, BM_SETCHECK, Some(WPARAM(if input.muted { 1 } else { 0 })), None);
-            }
+            // SS_LEFTNOWORDWRAP | SS_CENTERIMAGE | SS_ENDELLIPSIS.
+            child(self.hwnd, w!("STATIC"), &format!("{}  ▾", input.name), WINDOW_STYLE(0x0C | 0x100 | 0x200 | 0x4000), ID_AUDIO_LABEL + i);
+            child(self.hwnd, theme::METER_CLASS, "", WINDOW_STYLE(0), ID_AUDIO_METER + i);
+            let mute = theme::button(self.hwnd, "", ID_AUDIO_MUTE + i, Style::Mute, None);
+            theme::set_on(mute, input.muted);
         }
         self.audio_rows = cfg.audio.inputs.len();
         self.apply_font();
@@ -357,52 +447,260 @@ impl App {
         }
     }
 
-    fn layout(&self) {
+    fn client(&self) -> (i32, i32) {
         let mut r = RECT::default();
         unsafe {
             let _ = GetClientRect(self.hwnd, &mut r);
         }
-        let (w, h) = (r.right, r.bottom);
-        let (side, bottom, pad) = (self.px(SIDE), self.px(BOTTOM), self.px(8));
-        let row = self.px(24);
-        let mv = |id: i32, x: i32, y: i32, cw: i32, ch: i32| unsafe {
-            let _ = MoveWindow(item(self.hwnd, id), x, y, cw.max(1), ch.max(1), true);
-        };
-        if let Some(p) = &self.preview {
-            unsafe {
-                let _ = MoveWindow(p.hwnd, 0, 0, (w - side).max(1), (h - bottom).max(1), true);
+        (r.right, r.bottom)
+    }
+
+    fn geometry(&self) -> Geo {
+        let (w, h) = self.client();
+        let g = self.px(8);
+        let edge = h - self.px(STATUS_H);
+        let side = self.px(self.ui.side).clamp(self.px(250), (w - self.px(420)).max(self.px(250)));
+        let bottom = self.px(self.ui.bottom).clamp(self.px(140), (edge - self.px(260)).max(self.px(140)));
+        let (vx, hy) = (w - side, edge - bottom);
+        let col = RECT { left: vx + g / 2, top: g, right: w - g, bottom: hy - g / 2 };
+        let ch = (col.bottom - col.top).max(1) as f32;
+        let min = self.px(90);
+        let y1 = (col.top + (ch * self.ui.scenes) as i32).clamp(col.top + min, (col.bottom - 2 * min - g).max(col.top + min));
+        let y2 = (col.top + (ch * self.ui.sources) as i32).clamp(y1 + g + min, (col.bottom - min).max(y1 + g + min));
+        let bar = |x0: i32, y0: i32, x1: i32, y1: i32| RECT { left: x0, top: y0, right: x1, bottom: y1 };
+        Geo {
+            preview: RECT { left: g, top: g, right: vx - g / 2, bottom: hy - g / 2 },
+            col,
+            scenes: RECT { bottom: y1 - g / 2, ..col },
+            sources: RECT { top: y1 + g / 2, bottom: y2 - g / 2, ..col },
+            chat: RECT { top: y2 + g / 2, ..col },
+            mixer: RECT { left: g, top: hy + g / 2, right: vx - g / 2, bottom: edge },
+            controls: RECT { left: vx + g / 2, top: hy + g / 2, right: w - g, bottom: edge },
+            status: RECT { left: 0, top: edge + self.px(4), right: w, bottom: h },
+            splits: [
+                (Split::Scenes, bar(col.left, y1 - g / 2 - 2, col.right, y1 + g / 2 + 2)),
+                (Split::Sources, bar(col.left, y2 - g / 2 - 2, col.right, y2 + g / 2 + 2)),
+                (Split::Bottom, bar(g, hy - g / 2 - 2, w - g, hy + g / 2 + 2)),
+                (Split::Side, bar(vx - g / 2 - 2, g, vx + g / 2 + 2, edge)),
+            ],
+        }
+    }
+
+    fn split_at(&self, x: i32, y: i32) -> Option<Split> {
+        self.geometry().splits.iter().find(|(_, r)| contains(r, x, y)).map(|(s, _)| *s)
+    }
+
+    fn drag_split(&mut self, split: Split, x: i32, y: i32) {
+        let geo = self.geometry();
+        let (w, h) = self.client();
+        let logical = |v: i32| (v as f32 / self.scale).round() as i32;
+        let frac = |y: i32| (y - geo.col.top) as f32 / (geo.col.bottom - geo.col.top).max(1) as f32;
+        match split {
+            Split::Side => self.ui.side = logical(w - x),
+            Split::Bottom => self.ui.bottom = logical(h - self.px(STATUS_H) - y),
+            Split::Scenes => {
+                self.ui.scenes = frac(y).clamp(0.05, 0.85);
+                self.ui.sources = self.ui.sources.max(self.ui.scenes + 0.1);
+            }
+            Split::Sources => {
+                self.ui.sources = frac(y).clamp(0.15, 0.95);
+                self.ui.scenes = self.ui.scenes.min(self.ui.sources - 0.1);
             }
         }
-        let sx = w - side + pad;
-        let sw = side - 2 * pad;
-        // Escenas y fuentes arriba; el chat se queda con el resto de la columna.
-        let list_h = ((h - bottom - 4 * row - 5 * pad) / 4).max(row);
-        mv(90, sx, pad, sw, row);
-        mv(ID_SCENES, sx, pad + row, sw, list_h);
-        mv(91, sx, 2 * pad + row + list_h, sw, row);
-        mv(ID_SOURCES, sx, 2 * pad + 2 * row + list_h, sw, list_h);
-        let cy = 3 * pad + 2 * row + 2 * list_h;
-        mv(92, sx, cy, sw, row);
-        mv(ID_CHAT, sx, cy + row, sw, h - bottom - cy - row - pad);
-        // Abajo: mezclador a la izquierda, botones a la derecha, estado en la última línea.
-        let by = h - bottom + pad;
-        let mixer_w = w - side - 2 * pad;
-        for i in 0..self.audio_rows as i32 {
-            let y = by + i * (row + self.px(4));
-            mv(ID_AUDIO_LABEL + i, pad, y, self.px(150), row);
-            mv(ID_AUDIO_METER + i, pad + self.px(155), y + self.px(4), (mixer_w - self.px(260)).max(20), row - self.px(8));
-            mv(ID_AUDIO_MUTE + i, pad + mixer_w - self.px(95), y, self.px(95), row);
+        self.layout();
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
-        let bh = self.px(32);
-        mv(ID_STREAM, sx, by, sw, bh);
-        mv(ID_RECORD, sx, by + bh + pad, sw / 2 - pad / 2, bh);
-        mv(ID_KEYS, sx + sw / 2 + pad / 2, by + bh + pad, sw / 2 - pad / 2, bh);
-        mv(ID_CONFIG, sx, by + 2 * (bh + pad), sw * 2 / 3 - pad / 2, bh);
-        mv(ID_RELOAD, sx + sw * 2 / 3 + pad / 2, by + 2 * (bh + pad), sw / 3 - pad / 2, bh);
-        let up_w = self.px(230);
+    }
+
+    /// Al soltar: lo que se guarda es lo que se ve (ya ajustado a los mínimos).
+    fn end_split_drag(&mut self) {
+        let geo = self.geometry();
+        let (w, h) = self.client();
+        let logical = |v: i32| (v as f32 / self.scale).round() as i32;
+        let g = self.px(8);
+        let ch = (geo.col.bottom - geo.col.top).max(1) as f32;
+        self.ui = UiLayout {
+            side: logical(w - geo.col.left + g / 2),
+            bottom: logical(h - self.px(STATUS_H) - geo.mixer.top + g / 2),
+            scenes: (geo.scenes.bottom + g / 2 - geo.col.top) as f32 / ch,
+            sources: (geo.sources.bottom + g / 2 - geo.col.top) as f32 / ch,
+        };
+        self.ui.save();
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    fn layout(&self) {
+        let geo = self.geometry();
+        let (w, _) = self.client();
+        let mv = |id: i32, r: RECT| unsafe {
+            let _ = MoveWindow(item(self.hwnd, id), r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1), true);
+        };
+        if let Some(p) = &self.preview {
+            let r = inset(geo.preview, 1, 1, 1, 1);
+            unsafe {
+                let _ = MoveWindow(p.hwnd, r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1), true);
+            }
+        }
+        let body = |r: RECT| inset(r, self.px(6), self.px(theme::HEADER), self.px(6), self.px(6));
+        mv(ID_SCENES, body(geo.scenes));
+        mv(ID_SOURCES, body(geo.sources));
+        unsafe {
+            SendMessageW(item(self.hwnd, ID_SOURCES), LVM_SETCOLUMNWIDTH, Some(WPARAM(0)), Some(LPARAM(-2)));
+        }
+        mv(ID_CHAT, body(geo.chat));
+        // Mezclador: nombre, medidor y botón de silencio por fila; las que no caben se ocultan.
+        let m = inset(body(geo.mixer), self.px(6), 0, self.px(6), 0);
+        let (row, gap) = (self.px(32), self.px(6));
+        let mut hidden = 0;
+        for i in 0..self.audio_rows as i32 {
+            let y = m.top + i * (row + gap);
+            let fits = y + row <= m.bottom + self.px(4);
+            hidden += usize::from(!fits);
+            for base in [ID_AUDIO_LABEL, ID_AUDIO_METER, ID_AUDIO_MUTE] {
+                unsafe {
+                    let _ = ShowWindow(item(self.hwnd, base + i), if fits { SW_SHOWNA } else { SW_HIDE });
+                }
+            }
+            let label_w = self.px(170).min((m.right - m.left) / 3);
+            let mute_w = self.px(128);
+            mv(ID_AUDIO_LABEL + i, RECT { left: m.left, top: y, right: m.left + label_w, bottom: y + row });
+            let mh = self.px(10);
+            mv(ID_AUDIO_METER + i, RECT { left: m.left + label_w + self.px(10), top: y + (row - mh) / 2, right: m.right - mute_w - self.px(14), bottom: y + (row + mh) / 2 });
+            mv(ID_AUDIO_MUTE + i, RECT { left: m.right - mute_w, top: y, right: m.right, bottom: y + row });
+        }
+        self.mixer_hidden.set(hidden);
+        // Botones de emisión: tres filas que se encogen si el panel es bajo.
+        let c = inset(body(geo.controls), self.px(4), 0, self.px(4), 0);
+        let gap = self.px(8);
+        let bh = ((c.bottom - c.top - 2 * gap) / 3).clamp(self.px(26), self.px(42));
+        let cw = c.right - c.left;
+        let row2 = c.top + bh + gap;
+        let row3 = row2 + bh + gap;
+        mv(ID_STREAM, RECT { bottom: c.top + bh, ..c });
+        mv(ID_RECORD, RECT { left: c.left, top: row2, right: c.left + cw / 2 - gap / 2, bottom: row2 + bh });
+        mv(ID_KEYS, RECT { left: c.left + cw / 2 + gap / 2, top: row2, right: c.right, bottom: row2 + bh });
+        mv(ID_CONFIG, RECT { left: c.left, top: row3, right: c.left + cw * 3 / 5 - gap / 2, bottom: row3 + bh });
+        mv(ID_RELOAD, RECT { left: c.left + cw * 3 / 5 + gap / 2, top: row3, right: c.right, bottom: row3 + bh });
+        // Barra de estado, con el botón de actualizar a la derecha si hay versión nueva.
+        let st = geo.status;
+        let up_w = self.px(210);
         let up_visible = unsafe { IsWindowVisible(item(self.hwnd, ID_UPDATE)) }.as_bool();
-        mv(ID_STATUS, pad, h - row - pad / 2, w - 2 * pad - if up_visible { up_w + pad } else { 0 }, row);
-        mv(ID_UPDATE, w - pad - up_w, h - row - pad / 2 - self.px(3), up_w, row + self.px(4));
+        mv(ID_STATUS, RECT { left: self.px(12), top: st.top, right: w - self.px(12) - if up_visible { up_w + self.px(10) } else { 0 }, bottom: st.bottom });
+        mv(ID_UPDATE, RECT { left: w - self.px(12) - up_w, top: st.top + self.px(3), right: w - self.px(12), bottom: st.bottom - self.px(3) });
+        // Si cambia el ancho del chat, los mensajes ocupan otras líneas: se vuelven a medir.
+        let chat_w = body(geo.chat).right - body(geo.chat).left;
+        if chat_w != self.chat_w.get() {
+            self.chat_w.set(chat_w);
+            self.remeasure_chat();
+        }
+    }
+
+    fn add_chat_line(&self, line: &str) {
+        let list = item(self.hwnd, ID_CHAT);
+        *self.chat_pending.borrow_mut() = line.to_owned();
+        let t = wide(line);
+        unsafe {
+            SendMessageW(list, LB_ADDSTRING, None, Some(LPARAM(t.as_ptr() as isize)));
+        }
+    }
+
+    fn remeasure_chat(&self) {
+        let list = item(self.hwnd, ID_CHAT);
+        let n = unsafe { SendMessageW(list, LB_GETCOUNT, None, None) }.0.max(0) as usize;
+        let lines: Vec<String> = (0..n).map(|i| list_text(list, i)).collect();
+        unsafe {
+            SendMessageW(list, WM_SETREDRAW, Some(WPARAM(0)), None);
+            SendMessageW(list, LB_RESETCONTENT, None, None);
+        }
+        for l in &lines {
+            self.add_chat_line(l);
+        }
+        unsafe {
+            SendMessageW(list, LB_SETTOPINDEX, Some(WPARAM(n.saturating_sub(1))), None);
+            SendMessageW(list, WM_SETREDRAW, Some(WPARAM(1)), None);
+            let _ = InvalidateRect(Some(list), None, true);
+        }
+    }
+
+    fn measure_item(&self, mis: &mut MEASUREITEMSTRUCT) {
+        match mis.CtlID as i32 {
+            ID_SCENES => mis.itemHeight = self.px(34) as u32,
+            ID_CHAT => {
+                let list = item(self.hwnd, ID_CHAT);
+                let mut r = RECT::default();
+                unsafe {
+                    let _ = GetClientRect(list, &mut r);
+                    let hdc = GetDC(Some(list));
+                    mis.itemHeight = theme::chat_height(hdc, &self.chat_pending.borrow(), r.right - r.left);
+                    ReleaseDC(Some(list), hdc);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn draw_item(&self, dis: &DRAWITEMSTRUCT) {
+        match dis.CtlType {
+            ODT_BUTTON => theme::draw_button(dis, if dis.CtlID as i32 == ID_UPDATE { theme::STATUS_BG } else { theme::PANEL }),
+            ODT_STATIC => theme::draw_status(dis),
+            ODT_LISTBOX if dis.itemID != u32::MAX => {
+                let text = list_text(dis.hwndItem, dis.itemID as usize);
+                if dis.CtlID as i32 == ID_SCENES {
+                    let hotkey = self.hotkey_for(&crate::hotkeys::HotkeyAction::Scene { scene: text.clone() });
+                    theme::draw_scene(dis, &text, hotkey.as_deref());
+                } else {
+                    theme::draw_chat(dis, &text);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn paint(&self) {
+        let mut ps = PAINTSTRUCT::default();
+        let hdc = unsafe { BeginPaint(self.hwnd, &mut ps) };
+        let geo = self.geometry();
+        let (w, h) = self.client();
+        let cfg = self.engine.config();
+        let chat_hint = match (&cfg.chat.twitch, &cfg.chat.kick) {
+            (Some(_), Some(_)) => "Twitch + Kick",
+            (Some(_), None) => "Twitch",
+            (None, Some(_)) => "Kick",
+            (None, None) => "sin canales configurados",
+        };
+        let dests: Vec<&str> = cfg.destinations.iter().filter(|d| d.enabled).map(|d| d.name.as_str()).collect();
+        let dest_hint = if dests.is_empty() { "ningún destino activo".to_owned() } else { format!("a {}", dests.join(" · ")) };
+        let hidden = self.mixer_hidden.get();
+        let mixer_hint = if hidden > 0 { format!("{hidden} sin sitio: agranda el panel") } else { "clic en un nombre para ajustarlo".to_owned() };
+        theme::buffered(hdc, RECT { left: 0, top: 0, right: w, bottom: h }, |dc, r| {
+            theme::fill(dc, r, theme::BG);
+            theme::round(dc, geo.preview, self.px(6), theme::PREVIEW_BG, Some(theme::BORDER));
+            theme::card(dc, geo.scenes, "ESCENAS", "clic derecho para editar");
+            theme::card(dc, geo.sources, "FUENTES", "arrastra · Alt recorta · clic derecho");
+            theme::card(dc, geo.chat, "CHAT", chat_hint);
+            theme::card(dc, geo.mixer, "MEZCLADOR", &mixer_hint);
+            theme::card(dc, geo.controls, "EMISIÓN", &dest_hint);
+            theme::fill(dc, RECT { top: geo.status.top - self.px(4), ..geo.status }, theme::STATUS_BG);
+            theme::fill(dc, RECT { top: geo.status.top - self.px(4), bottom: geo.status.top - self.px(3), ..geo.status }, theme::BORDER);
+            // Mientras se arrastra, el hueco se marca con el color de acento.
+            if let Some(split) = self.split_drag
+                && let Some((_, s)) = geo.splits.iter().find(|(k, _)| *k == split)
+            {
+                let t = self.px(2);
+                let line = if split == Split::Side {
+                    RECT { left: (s.left + s.right) / 2 - t / 2, right: (s.left + s.right) / 2 + t / 2 + 1, ..*s }
+                } else {
+                    RECT { top: (s.top + s.bottom) / 2 - t / 2, bottom: (s.top + s.bottom) / 2 + t / 2 + 1, ..*s }
+                };
+                theme::round(dc, line, t, theme::ACCENT, None);
+            }
+        });
+        unsafe {
+            let _ = EndPaint(self.hwnd, &ps);
+        }
     }
 
     fn refresh_lists(&mut self) {
@@ -498,7 +796,7 @@ impl App {
                 }
                 _ if (ID_AUDIO_MUTE..ID_AUDIO_MUTE + 100).contains(&id) => {
                     let i = (id - ID_AUDIO_MUTE) as usize;
-                    let checked = unsafe { SendMessageW(item(self.hwnd, id), BM_GETCHECK, None, None) }.0 == 1;
+                    let checked = theme::is_on(item(self.hwnd, id));
                     if let Some(input) = engine.config().audio.inputs.get(i) {
                         engine.set_audio_muted(&input.name, checked)?;
                     }
@@ -550,7 +848,7 @@ impl App {
                 Event::SceneChanged(_) | Event::SourceVisibility { .. } => refresh = true,
                 Event::InputMute { input, muted } => {
                     if let Some(i) = self.engine.config().audio.inputs.iter().position(|a| a.name == input) {
-                        unsafe { SendMessageW(item(self.hwnd, ID_AUDIO_MUTE + i as i32), BM_SETCHECK, Some(WPARAM(muted as usize)), None) };
+                        theme::set_on(item(self.hwnd, ID_AUDIO_MUTE + i as i32), muted);
                     }
                 }
                 _ => {}
@@ -563,7 +861,7 @@ impl App {
             // Escala en dB: −60 dBFS = vacío, 0 dBFS = lleno.
             let db = if *level > 0.0 { 20.0 * level.log10() } else { -60.0 };
             let pos = ((db + 60.0) / 60.0 * 1000.0).clamp(0.0, 1000.0) as usize;
-            unsafe { SendMessageW(item(self.hwnd, ID_AUDIO_METER + i as i32), PBM_SETPOS, Some(WPARAM(pos)), None) };
+            theme::set_meter(item(self.hwnd, ID_AUDIO_METER + i as i32), pos);
         }
         self.pump_chat();
         while let Ok((name, css)) = self.css_done.1.try_recv() {
@@ -598,12 +896,11 @@ impl App {
             }
             let tag = |p: Platform| if p == Platform::Twitch { "Twitch" } else { "Kick" };
             let line = match ev {
-                ChatEvent::Message { platform, user, text, .. } => format!("[{}] {user}: {text}", tag(platform)),
-                ChatEvent::Status { platform, text } => format!("— {} {text}", tag(platform)),
+                ChatEvent::Message { platform, user, color, text, .. } => theme::chat_encode(if platform == Platform::Twitch { 'T' } else { 'K' }, color.as_deref(), &user, &text),
+                ChatEvent::Status { platform, text } => theme::chat_encode('S', None, "", &format!("{} {text}", tag(platform))),
             };
-            let t = wide(&line);
+            self.add_chat_line(&line);
             unsafe {
-                SendMessageW(list, LB_ADDSTRING, None, Some(LPARAM(t.as_ptr() as isize)));
                 if SendMessageW(list, LB_GETCOUNT, None, None).0 as usize > CHAT_LINES {
                     SendMessageW(list, LB_DELETESTRING, Some(WPARAM(0)), None);
                 }
@@ -666,9 +963,16 @@ impl App {
             UpdateState::Failed(m) => parts.push(format!("No se pudo actualizar: {m}")),
             _ => {}
         }
-        set_text(item(self.hwnd, ID_STATUS), &parts.join("   ·   "));
-        set_text(item(self.hwnd, ID_STREAM), if e.is_streaming() { "Terminar emisión" } else { "Iniciar emisión" });
-        set_text(item(self.hwnd, ID_RECORD), if e.is_recording() { "Parar grabación" } else { "Grabar" });
+        set_text(item(self.hwnd, ID_STATUS), &parts.join(theme::STATUS_SEP));
+        let (stream, record) = (item(self.hwnd, ID_STREAM), item(self.hwnd, ID_RECORD));
+        let live = e.is_streaming();
+        set_text(stream, if live { "Terminar emisión" } else { "Iniciar emisión" });
+        theme::set_style(stream, if live { Style::Danger } else { Style::Primary });
+        theme::set_icon(stream, Some(if live { theme::ICON_STOP } else { theme::ICON_STREAM }));
+        let rec = e.is_recording();
+        set_text(record, if rec { "Parar grabación" } else { "Grabar" });
+        theme::set_style(record, if rec { Style::Danger } else { Style::Record });
+        theme::set_icon(record, Some(if rec { theme::ICON_STOP } else { theme::ICON_RECORD }));
     }
 
     fn open_keys(&mut self) {
@@ -709,12 +1013,13 @@ impl App {
             for (i, d) in cfg.destinations.iter().enumerate() {
                 let i = i as i32;
                 let y = pad + self.px(34) + i * self.px(64);
-                let on = mk(w!("BUTTON"), &d.name, WINDOW_STYLE(BS_AUTOCHECKBOX as u32), ID_KEY_ON + i, pad, y, self.px(110));
-                SendMessageW(on, BM_SETCHECK, Some(WPARAM(d.enabled as usize)), None);
-                mk(w!("EDIT"), &d.url, WS_BORDER | WINDOW_STYLE(ES_AUTOHSCROLL as u32), ID_KEY_URL + i, pad + self.px(115), y, w - 2 * pad - self.px(130));
+                let on = theme::button(hwnd, &d.name, ID_KEY_ON + i, Style::Toggle, None);
+                let _ = MoveWindow(on, pad, y, self.px(110), self.px(24), true);
+                theme::set_on(on, d.enabled);
+                theme::dark_edit(mk(w!("EDIT"), &d.url, WS_BORDER | WINDOW_STYLE(ES_AUTOHSCROLL as u32), ID_KEY_URL + i, pad + self.px(115), y, w - 2 * pad - self.px(130)));
                 let hint = if secrets.has(&d.name) { "clave guardada ✓ — escribe otra para cambiarla" } else { "sin clave: pégala aquí" };
                 mk(w!("STATIC"), hint, WINDOW_STYLE(0), 0, pad, y + self.px(28), self.px(260));
-                mk(
+                theme::dark_edit(mk(
                     w!("EDIT"),
                     "",
                     WS_BORDER | WINDOW_STYLE((ES_PASSWORD | ES_AUTOHSCROLL) as u32),
@@ -722,10 +1027,11 @@ impl App {
                     pad + self.px(270),
                     y + self.px(28),
                     w - 2 * pad - self.px(285),
-                );
+                ));
             }
-            let save = mk(w!("BUTTON"), "Guardar", WINDOW_STYLE(BS_DEFPUSHBUTTON as u32), ID_KEY_SAVE, w - pad - self.px(130), h - self.px(80), self.px(110));
-            let _ = MoveWindow(save, w - pad - self.px(130), h - self.px(80), self.px(110), self.px(30), true);
+            let save = theme::button(hwnd, "Guardar", ID_KEY_SAVE, Style::Primary, None);
+            let _ = MoveWindow(save, w - pad - self.px(130), h - self.px(84), self.px(110), self.px(32), true);
+            theme::dark_window(hwnd);
             let _ = EnumChildWindows(Some(hwnd), Some(set_font_proc), LPARAM(self.font.0 as isize));
             self.keys_hwnd = Some(hwnd);
         }
@@ -745,7 +1051,7 @@ impl App {
             let mut dests = cfg.destinations.clone();
             for (i, d) in dests.iter_mut().enumerate() {
                 let i = i as i32;
-                d.enabled = unsafe { SendMessageW(item(dlg, ID_KEY_ON + i), BM_GETCHECK, None, None) }.0 == 1;
+                d.enabled = theme::is_on(item(dlg, ID_KEY_ON + i));
                 let url = read(ID_KEY_URL + i);
                 crate::rtmp::parse_url(&url)?;
                 d.url = url.trim().to_owned();
@@ -783,7 +1089,83 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             }
             WM_GETMINMAXINFO => {
                 let mm = &mut *(lparam.0 as *mut MINMAXINFO);
-                mm.ptMinTrackSize = POINT { x: 900, y: 600 };
+                let s = GetDpiForWindow(hwnd) as i32;
+                mm.ptMinTrackSize = POINT { x: 980 * s / 96, y: 640 * s / 96 };
+                LRESULT(0)
+            }
+            WM_ERASEBKGND => LRESULT(1),
+            WM_PAINT => {
+                match app(hwnd) {
+                    Some(a) => a.paint(),
+                    None => return DefWindowProcW(hwnd, msg, wparam, lparam),
+                }
+                LRESULT(0)
+            }
+            WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX => {
+                let hdc = HDC(wparam.0 as *mut _);
+                SetTextColor(hdc, theme::TEXT);
+                SetBkColor(hdc, theme::PANEL);
+                LRESULT(theme::brush(theme::PANEL).0 as isize)
+            }
+            WM_DRAWITEM => {
+                if let Some(a) = app(hwnd) {
+                    a.draw_item(&*(lparam.0 as *const DRAWITEMSTRUCT));
+                }
+                LRESULT(1)
+            }
+            WM_MEASUREITEM => {
+                if let Some(a) = app(hwnd) {
+                    a.measure_item(&mut *(lparam.0 as *mut MEASUREITEMSTRUCT));
+                }
+                LRESULT(1)
+            }
+            WM_SETCURSOR if HWND(wparam.0 as *mut _) == hwnd && (lparam.0 & 0xFFFF) as u32 == HTCLIENT => {
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                let _ = ScreenToClient(hwnd, &mut pt);
+                match app(hwnd).and_then(|a| a.split_drag.or_else(|| a.split_at(pt.x, pt.y))) {
+                    Some(s) => {
+                        SetCursor(LoadCursorW(None, if s == Split::Side { IDC_SIZEWE } else { IDC_SIZENS }).ok());
+                        LRESULT(1)
+                    }
+                    None => DefWindowProcW(hwnd, msg, wparam, lparam),
+                }
+            }
+            WM_LBUTTONDOWN => {
+                let (x, y) = ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32);
+                if let Some(a) = app(hwnd)
+                    && let Some(s) = a.split_at(x, y)
+                {
+                    a.split_drag = Some(s);
+                    SetCapture(hwnd);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let (x, y) = ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32);
+                if let Some(a) = app(hwnd)
+                    && let Some(s) = a.split_drag
+                {
+                    a.drag_split(s, x, y);
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                if let Some(a) = app(hwnd)
+                    && a.split_drag.take().is_some()
+                {
+                    let _ = ReleaseCapture();
+                    a.end_split_drag();
+                }
+                LRESULT(0)
+            }
+            WM_CAPTURECHANGED => {
+                if let Some(a) = app(hwnd)
+                    && a.split_drag.take().is_some()
+                {
+                    a.end_split_drag();
+                }
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == TIMER_FRAME => {
@@ -959,11 +1341,32 @@ unsafe extern "system" fn keys_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 }
                 LRESULT(0)
             }
-            WM_CTLCOLORSTATIC => {
-                SetBkMode(HDC(wparam.0 as *mut _), TRANSPARENT);
-                LRESULT(GetSysColorBrush(COLOR_WINDOW).0 as isize)
-            }
+            WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_DRAWITEM => dialog_colors(msg, wparam, lparam),
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+/// Colores oscuros de los diálogos (claves, preguntas): textos, cuadros de texto y botones propios.
+fn dialog_colors(msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_DRAWITEM => {
+                theme::draw_button(&*(lparam.0 as *const DRAWITEMSTRUCT), theme::PANEL);
+                LRESULT(1)
+            }
+            WM_CTLCOLOREDIT => {
+                let hdc = HDC(wparam.0 as *mut _);
+                SetTextColor(hdc, theme::TEXT);
+                SetBkColor(hdc, theme::RAISED);
+                LRESULT(theme::brush(theme::RAISED).0 as isize)
+            }
+            _ => {
+                let hdc = HDC(wparam.0 as *mut _);
+                SetTextColor(hdc, theme::TEXT);
+                SetBkColor(hdc, theme::PANEL);
+                LRESULT(theme::brush(theme::PANEL).0 as isize)
+            }
         }
     }
 }
@@ -1013,10 +1416,11 @@ pub fn run() -> Result<()> {
     let ws_cfg = crate::obsws::obs_config();
     let ws_error = crate::obsws::start(engine.clone(), ws_cfg).err();
 
-    register(w!("NoOBSMain"), Some(main_proc), unsafe { GetSysColorBrush(COLOR_BTNFACE) })?;
+    register(w!("NoOBSMain"), Some(main_proc), theme::brush(theme::BG))?;
     register(w!("NoOBSPreview"), Some(preview_proc), HBRUSH::default())?;
-    register(w!("NoOBSKeys"), Some(keys_proc), unsafe { GetSysColorBrush(COLOR_WINDOW) })?;
-    register(w!("NoOBSPrompt"), Some(prompt_proc), unsafe { GetSysColorBrush(COLOR_WINDOW) })?;
+    register(w!("NoOBSKeys"), Some(keys_proc), theme::brush(theme::PANEL))?;
+    register(w!("NoOBSPrompt"), Some(prompt_proc), theme::brush(theme::PANEL))?;
+    theme::register_meter();
     let hwnd = unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
@@ -1037,9 +1441,9 @@ pub fn run() -> Result<()> {
     unsafe {
         let _ = SetWindowPos(hwnd, None, 0, 0, (1400.0 * scale) as i32, (900.0 * scale) as i32, SWP_NOMOVE | SWP_NOZORDER);
     }
-    let font = unsafe {
-        CreateFontW(-(15.0 * scale) as i32, 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI"))
-    };
+    theme::init(scale);
+    theme::dark_window(hwnd);
+    let font = theme::fonts().text;
     let events = engine.subscribe();
     let app_box = Box::new(App {
         engine: engine.clone(),
@@ -1061,6 +1465,11 @@ pub fn run() -> Result<()> {
         hotkey_errors: Vec::new(),
         stop_armed: None,
         swallow_alt: false,
+        ui: UiLayout::load(),
+        split_drag: None,
+        chat_w: Cell::new(0),
+        chat_pending: RefCell::new(String::new()),
+        mixer_hidden: Cell::new(0),
         css_done: crossbeam_channel::unbounded(),
         overlay: match crate::overlay::Overlay::start(engine.config().chat.overlay_port) {
             Ok(o) => Some(o),
@@ -1154,6 +1563,17 @@ const MENU_REPLAY_SAVE: u32 = 2102;
 const MENU_REPLAY_HOTKEY: u32 = 2103;
 const MAX_MENU_ITEMS: usize = 40;
 
+/// Texto de la fila `i` de un LISTBOX.
+fn list_text(list: HWND, i: usize) -> String {
+    let n = unsafe { SendMessageW(list, LB_GETTEXTLEN, Some(WPARAM(i)), None) }.0;
+    if n <= 0 {
+        return String::new();
+    }
+    let mut buf = vec![0u16; n as usize + 1];
+    let got = unsafe { SendMessageW(list, LB_GETTEXT, Some(WPARAM(i)), Some(LPARAM(buf.as_mut_ptr() as isize))) }.0.max(0) as usize;
+    String::from_utf16_lossy(&buf[..got.min(n as usize)])
+}
+
 fn get_text(h: HWND) -> String {
     let n = unsafe { GetWindowTextLengthW(h) } as usize;
     let mut buf = vec![0u16; n + 1];
@@ -1238,10 +1658,12 @@ fn prompt(owner: HWND, font: HFONT, scale: f32, title: &str, label: &str, initia
         let cw = cr.right - 2 * pad;
         place(child(dlg, w!("STATIC"), label, WINDOW_STYLE(0), 0), pad, pad, cw, px(22));
         let edit = child(dlg, w!("EDIT"), initial, WS_BORDER | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32), ID_PROMPT_EDIT);
+        theme::dark_edit(edit);
         place(edit, pad, pad + px(26), cw, px(26));
-        let by = cr.bottom - pad - px(30);
-        place(child(dlg, w!("BUTTON"), "Aceptar", WS_TABSTOP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32), IDOK.0), cr.right - pad - px(220), by, px(105), px(30));
-        place(child(dlg, w!("BUTTON"), "Cancelar", WS_TABSTOP | WINDOW_STYLE(BS_PUSHBUTTON as u32), IDCANCEL.0), cr.right - pad - px(105), by, px(105), px(30));
+        let by = cr.bottom - pad - px(32);
+        place(theme::button(dlg, "Aceptar", IDOK.0, Style::Primary, None), cr.right - pad - px(224), by, px(106), px(32));
+        place(theme::button(dlg, "Cancelar", IDCANCEL.0, Style::Neutral, None), cr.right - pad - px(106), by, px(106), px(32));
+        theme::dark_window(dlg);
         let _ = EnumChildWindows(Some(dlg), Some(set_font_proc), LPARAM(font.0 as isize));
         let _ = SetFocus(Some(edit));
         SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
@@ -1284,10 +1706,7 @@ unsafe extern "system" fn prompt_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                 }
                 LRESULT(0)
             }
-            WM_CTLCOLORSTATIC => {
-                SetBkMode(HDC(wparam.0 as *mut _), TRANSPARENT);
-                LRESULT(GetSysColorBrush(COLOR_WINDOW).0 as isize)
-            }
+            WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_DRAWITEM => dialog_colors(msg, wparam, lparam),
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
     }

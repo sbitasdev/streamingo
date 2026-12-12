@@ -1,0 +1,770 @@
+//! Aspecto de la interfaz: tema oscuro, colores, fuentes y dibujo de los controles propios
+//! (botones, interruptores, medidores de audio, tarjetas, barra de estado y chat).
+//! Todo con GDI: sin frameworks y sin coste apreciable.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED, SetWindowTheme, WM_MOUSELEAVE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{BOOL, HSTRING, PCSTR, PCWSTR, w};
+
+// ------------------------------------------------------------------ colores
+
+pub const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
+    COLORREF(r as u32 | (g as u32) << 8 | (b as u32) << 16)
+}
+
+fn channels(c: COLORREF) -> (f32, f32, f32) {
+    ((c.0 & 0xFF) as f32, ((c.0 >> 8) & 0xFF) as f32, ((c.0 >> 16) & 0xFF) as f32)
+}
+
+/// Mezcla `a` con `b`: t = 0 → a, t = 1 → b.
+pub fn mix(a: COLORREF, b: COLORREF, t: f32) -> COLORREF {
+    let (a, b) = (channels(a), channels(b));
+    let m = |x: f32, y: f32| (x + (y - x) * t).round().clamp(0.0, 255.0) as u8;
+    rgb(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
+}
+
+pub const BG: COLORREF = rgb(0x11, 0x12, 0x17);
+pub const STATUS_BG: COLORREF = rgb(0x0c, 0x0d, 0x11);
+pub const PANEL: COLORREF = rgb(0x1a, 0x1c, 0x23);
+pub const RAISED: COLORREF = rgb(0x26, 0x29, 0x33);
+pub const RAISED_HOT: COLORREF = rgb(0x31, 0x35, 0x41);
+pub const BORDER: COLORREF = rgb(0x2a, 0x2d, 0x38);
+pub const TEXT: COLORREF = rgb(0xe7, 0xe9, 0xef);
+pub const TITLE: COLORREF = rgb(0xb3, 0xb8, 0xc6);
+pub const MUTED: COLORREF = rgb(0x83, 0x89, 0x98);
+pub const ACCENT: COLORREF = rgb(0x7c, 0x5c, 0xff);
+pub const ACCENT_HOT: COLORREF = rgb(0x93, 0x79, 0xff);
+pub const ACCENT_DIM: COLORREF = rgb(0x2f, 0x29, 0x55);
+pub const LIVE: COLORREF = rgb(0xe5, 0x3e, 0x4f);
+pub const LIVE_HOT: COLORREF = rgb(0xf0, 0x5a, 0x69);
+pub const REC: COLORREF = rgb(0xf0, 0x8c, 0x1f);
+pub const WARN: COLORREF = rgb(0xf5, 0xc5, 0x42);
+pub const OK: COLORREF = rgb(0x3d, 0xd6, 0x8c);
+pub const TWITCH: COLORREF = rgb(0x91, 0x46, 0xff);
+pub const KICK: COLORREF = rgb(0x53, 0xfc, 0x18);
+pub const WHITE: COLORREF = rgb(0xff, 0xff, 0xff);
+/// Fondo de la vista previa alrededor del lienzo (RGBA lineal para el compositor).
+pub const PREVIEW_BG: COLORREF = rgb(0x0b, 0x0c, 0x10);
+pub const PREVIEW_CLEAR: [f32; 4] = [0x0b as f32 / 255.0, 0x0c as f32 / 255.0, 0x10 as f32 / 255.0, 1.0];
+
+/// Alto de la cabecera de cada tarjeta (px lógicos).
+pub const HEADER: i32 = 32;
+
+// ------------------------------------------------------------------ iconos (Segoe Fluent Icons / MDL2)
+
+pub const ICON_STREAM: char = '\u{E93E}';
+pub const ICON_STOP: char = '\u{E71A}';
+pub const ICON_RECORD: char = '\u{E7C8}';
+pub const ICON_KEY: char = '\u{E8D7}';
+pub const ICON_EDIT: char = '\u{E70F}';
+pub const ICON_RELOAD: char = '\u{E72C}';
+pub const ICON_DOWNLOAD: char = '\u{E896}';
+pub const ICON_VOLUME: char = '\u{E767}';
+pub const ICON_MUTED: char = '\u{E74F}';
+
+// ------------------------------------------------------------------ estado (hilo de la interfaz)
+
+#[derive(Clone, Copy, Default)]
+pub struct Fonts {
+    pub text: HFONT,
+    pub bold: HFONT,
+    pub small: HFONT,
+    pub head: HFONT,
+    pub icon: HFONT,
+}
+
+thread_local! {
+    static FONTS: Cell<Fonts> = Cell::new(Fonts::default());
+    static SCALE: Cell<f32> = const { Cell::new(1.0) };
+    static BRUSHES: RefCell<HashMap<u32, usize>> = RefCell::new(HashMap::new());
+}
+
+/// Crea las fuentes para esta escala de pantalla y activa los menús oscuros.
+pub fn init(scale: f32) {
+    SCALE.set(scale);
+    let fonts_dir = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| "C:\\Windows".into()).join("Fonts");
+    // Windows 11 trae Segoe UI Variable y Segoe Fluent Icons; Windows 10, Segoe UI y MDL2.
+    let face = if fonts_dir.join("SegUIVar.ttf").exists() { w!("Segoe UI Variable Text") } else { w!("Segoe UI") };
+    let icons = if fonts_dir.join("SegoeIcons.ttf").exists() { w!("Segoe Fluent Icons") } else { w!("Segoe MDL2 Assets") };
+    let mk = |size: f32, weight: i32, face: PCWSTR| unsafe {
+        CreateFontW(-(size * scale).round() as i32, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, face)
+    };
+    FONTS.set(Fonts { text: mk(14.5, 400, face), bold: mk(14.5, 600, face), small: mk(12.5, 400, face), head: mk(11.5, 700, face), icon: mk(15.0, 400, icons) });
+    allow_dark_menus();
+}
+
+pub fn fonts() -> Fonts {
+    FONTS.get()
+}
+
+pub fn px(v: i32) -> i32 {
+    (v as f32 * SCALE.get()).round() as i32
+}
+
+/// Pincel sólido de ese color (se crean una vez y se reutilizan).
+pub fn brush(c: COLORREF) -> HBRUSH {
+    BRUSHES.with_borrow_mut(|m| HBRUSH(*m.entry(c.0).or_insert_with(|| unsafe { CreateSolidBrush(c) }.0 as usize) as *mut _))
+}
+
+/// Menús contextuales oscuros. `SetPreferredAppMode` (ordinal 135 de uxtheme) no está
+/// documentada, pero es la que usan el Explorador y el Bloc de notas; si falta, los
+/// menús simplemente salen claros.
+fn allow_dark_menus() {
+    unsafe {
+        let Ok(ux) = LoadLibraryW(w!("uxtheme.dll")) else { return };
+        if let Some(f) = GetProcAddress(ux, PCSTR(135usize as *const u8)) {
+            let set: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(f);
+            set(2);
+        }
+        if let Some(f) = GetProcAddress(ux, PCSTR(136usize as *const u8)) {
+            let flush: unsafe extern "system" fn() = std::mem::transmute(f);
+            flush();
+        }
+    }
+}
+
+/// Barra de título oscura (Windows 11 también le pone nuestro color).
+pub fn dark_window(hwnd: HWND) {
+    unsafe {
+        let on = BOOL(1);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &on as *const _ as *const _, 4);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &BG as *const _ as *const _, 4);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &BORDER as *const _ as *const _, 4);
+    }
+}
+
+/// Barras de desplazamiento y selección oscuras en listas.
+pub fn dark_control(hwnd: HWND) {
+    unsafe {
+        let _ = SetWindowTheme(hwnd, w!("DarkMode_Explorer"), PCWSTR::null());
+    }
+}
+
+/// Cuadros de texto oscuros.
+pub fn dark_edit(hwnd: HWND) {
+    unsafe {
+        let _ = SetWindowTheme(hwnd, w!("DarkMode_CFD"), PCWSTR::null());
+    }
+}
+
+// ------------------------------------------------------------------ dibujo básico
+
+pub fn fill(hdc: HDC, r: RECT, c: COLORREF) {
+    unsafe {
+        FillRect(hdc, &r, brush(c));
+    }
+}
+
+/// Rectángulo redondeado relleno, con borde opcional.
+pub fn round(hdc: HDC, r: RECT, radius: i32, fill: COLORREF, border: Option<COLORREF>) {
+    unsafe {
+        let pen: HGDIOBJ = match border {
+            Some(b) => CreatePen(PS_SOLID, 1, b).into(),
+            None => GetStockObject(NULL_PEN),
+        };
+        let old_pen = SelectObject(hdc, pen);
+        let old_brush = SelectObject(hdc, brush(fill).into());
+        // Sin lápiz, RoundRect deja fuera la última fila y columna.
+        let d = if border.is_some() { 0 } else { 1 };
+        let _ = RoundRect(hdc, r.left, r.top, r.right + d, r.bottom + d, radius * 2, radius * 2);
+        SelectObject(hdc, old_pen);
+        SelectObject(hdc, old_brush);
+        if border.is_some() {
+            let _ = DeleteObject(pen);
+        }
+    }
+}
+
+pub fn text(hdc: HDC, s: &str, mut r: RECT, font: HFONT, color: COLORREF, flags: DRAW_TEXT_FORMAT) {
+    if s.is_empty() {
+        return;
+    }
+    unsafe {
+        let old = SelectObject(hdc, font.into());
+        SetTextColor(hdc, color);
+        SetBkMode(hdc, TRANSPARENT);
+        let mut buf: Vec<u16> = s.encode_utf16().collect();
+        DrawTextW(hdc, &mut buf, &mut r, flags | DT_NOPREFIX);
+        SelectObject(hdc, old);
+    }
+}
+
+/// Ancho del texto con la fuente que ya tenga seleccionada `hdc`.
+fn extent(hdc: HDC, s: &str) -> i32 {
+    let buf: Vec<u16> = s.encode_utf16().collect();
+    let mut size = SIZE::default();
+    unsafe {
+        let _ = GetTextExtentPoint32W(hdc, &buf, &mut size);
+    }
+    size.cx
+}
+
+pub fn text_width(hdc: HDC, s: &str, font: HFONT) -> i32 {
+    unsafe {
+        let old = SelectObject(hdc, font.into());
+        let w = extent(hdc, s);
+        SelectObject(hdc, old);
+        w
+    }
+}
+
+fn line_height(hdc: HDC, font: HFONT) -> i32 {
+    unsafe {
+        let old = SelectObject(hdc, font.into());
+        let mut tm = TEXTMETRICW::default();
+        let _ = GetTextMetricsW(hdc, &mut tm);
+        SelectObject(hdc, old);
+        tm.tmHeight
+    }
+}
+
+fn window_text(h: HWND) -> String {
+    let n = unsafe { GetWindowTextLengthW(h) } as usize;
+    let mut buf = vec![0u16; n + 1];
+    let got = unsafe { GetWindowTextW(h, &mut buf) } as usize;
+    String::from_utf16_lossy(&buf[..got])
+}
+
+/// Pinta con doble búfer (sin parpadeo) en el rectángulo `r` de `hdc`.
+pub fn buffered(hdc: HDC, r: RECT, paint: impl FnOnce(HDC, RECT)) {
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    unsafe {
+        let mem = CreateCompatibleDC(Some(hdc));
+        let bmp = CreateCompatibleBitmap(hdc, w, h);
+        let old = SelectObject(mem, bmp.into());
+        paint(mem, RECT { left: 0, top: 0, right: w, bottom: h });
+        let _ = BitBlt(hdc, r.left, r.top, w, h, Some(mem), 0, 0, SRCCOPY);
+        SelectObject(mem, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mem);
+    }
+}
+
+/// Tarjeta con título en versalitas y una pista a la derecha.
+pub fn card(hdc: HDC, r: RECT, title: &str, hint: &str) {
+    round(hdc, r, px(8), PANEL, Some(BORDER));
+    let f = fonts();
+    let head = RECT { left: r.left + px(14), top: r.top, right: r.right - px(12), bottom: r.top + px(HEADER) };
+    let spacing = px(1).max(1);
+    unsafe { SetTextCharacterExtra(hdc, spacing) };
+    text(hdc, title, head, f.head, TITLE, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+    let tw = text_width(hdc, title, f.head) + spacing * title.chars().count() as i32;
+    unsafe { SetTextCharacterExtra(hdc, 0) };
+    let hint_r = RECT { left: head.left + tw + px(14), ..head };
+    if hint_r.right > hint_r.left {
+        text(hdc, hint, hint_r, f.small, MUTED, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS);
+    }
+}
+
+// ------------------------------------------------------------------ botones propios
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Style {
+    Neutral = 1,
+    Primary,
+    Danger,
+    /// Neutro con el icono en rojo (Grabar).
+    Record,
+    /// Interruptor con texto (activar destinos).
+    Toggle,
+    /// Silenciar una entrada del mezclador.
+    Mute,
+}
+
+impl Style {
+    fn from(v: isize) -> Self {
+        match v {
+            2 => Self::Primary,
+            3 => Self::Danger,
+            4 => Self::Record,
+            5 => Self::Toggle,
+            6 => Self::Mute,
+            _ => Self::Neutral,
+        }
+    }
+}
+
+const P_STYLE: PCWSTR = w!("noobs.style");
+const P_ICON: PCWSTR = w!("noobs.icon");
+const P_ON: PCWSTR = w!("noobs.on");
+const P_HOT: PCWSTR = w!("noobs.hot");
+
+fn prop(h: HWND, name: PCWSTR) -> isize {
+    unsafe { GetPropW(h, name).0 as isize }
+}
+
+fn set_prop(h: HWND, name: PCWSTR, v: isize) -> bool {
+    if prop(h, name) == v {
+        return false;
+    }
+    unsafe {
+        let _ = SetPropW(h, name, Some(HANDLE(v as *mut _)));
+        let _ = InvalidateRect(Some(h), None, false);
+    }
+    true
+}
+
+/// Botón dibujado por nosotros (con hover, icono y estilo).
+pub fn button(parent: HWND, text: &str, id: i32, style: Style, icon: Option<char>) -> HWND {
+    let h = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("BUTTON"),
+            &HSTRING::from(text),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32),
+            0,
+            0,
+            10,
+            10,
+            Some(parent),
+            Some(HMENU(id as isize as *mut _)),
+            GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0)),
+            None,
+        )
+    }
+    .unwrap_or_default();
+    set_style(h, style);
+    set_icon(h, icon);
+    unsafe {
+        let _ = SetWindowSubclass(h, Some(button_proc), 1, 0);
+    }
+    h
+}
+
+pub fn set_style(h: HWND, style: Style) {
+    set_prop(h, P_STYLE, style as isize);
+}
+
+pub fn set_icon(h: HWND, icon: Option<char>) {
+    set_prop(h, P_ICON, icon.map_or(0, |c| c as isize));
+}
+
+/// Estado de un interruptor (Toggle) o de silencio (Mute).
+pub fn set_on(h: HWND, on: bool) {
+    set_prop(h, P_ON, on as isize);
+}
+
+pub fn is_on(h: HWND) -> bool {
+    prop(h, P_ON) != 0
+}
+
+unsafe extern "system" fn button_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_MOUSEMOVE if prop(h, P_HOT) == 0 => {
+                set_prop(h, P_HOT, 1);
+                let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
+                let _ = TrackMouseEvent(&mut t);
+            }
+            WM_MOUSELEAVE => {
+                set_prop(h, P_HOT, 0);
+            }
+            // Los botones propios convierten el segundo clic rápido en doble clic: que cuente como clic.
+            WM_LBUTTONDBLCLK => return DefSubclassProc(h, WM_LBUTTONDOWN, wp, lp),
+            WM_LBUTTONUP => {
+                // Como una casilla automática: cambia antes de avisar al padre.
+                let style = Style::from(prop(h, P_STYLE));
+                let pushed = SendMessageW(h, BM_GETSTATE, None, None).0 & 4 != 0;
+                if pushed && matches!(style, Style::Toggle | Style::Mute) {
+                    set_on(h, !is_on(h));
+                }
+            }
+            WM_NCDESTROY => {
+                for p in [P_STYLE, P_ICON, P_ON, P_HOT] {
+                    let _ = RemovePropW(h, p);
+                }
+                let _ = RemoveWindowSubclass(h, Some(button_proc), 1);
+            }
+            _ => {}
+        }
+        DefSubclassProc(h, msg, wp, lp)
+    }
+}
+
+/// WM_DRAWITEM de un botón creado con [`button`]. `bg` es el color de lo que hay detrás.
+pub fn draw_button(dis: &DRAWITEMSTRUCT, bg: COLORREF) {
+    let h = dis.hwndItem;
+    let style = Style::from(prop(h, P_STYLE));
+    let hot = prop(h, P_HOT) != 0;
+    let pressed = dis.itemState.0 & ODS_SELECTED.0 != 0;
+    let disabled = dis.itemState.0 & ODS_DISABLED.0 != 0;
+    let on = is_on(h);
+    let icon = char::from_u32(prop(h, P_ICON) as u32).filter(|c| *c != '\0');
+    let label = window_text(h);
+    let f = fonts();
+    buffered(dis.hDC, dis.rcItem, |hdc, r| {
+        fill(hdc, r, bg);
+        if style == Style::Toggle {
+            let th = px(18);
+            let track = RECT { left: r.left + px(2), top: (r.top + r.bottom - th) / 2, right: r.left + px(2) + px(34), bottom: (r.top + r.bottom + th) / 2 };
+            let track_color = if on {
+                if hot { ACCENT_HOT } else { ACCENT }
+            } else if hot {
+                RAISED_HOT
+            } else {
+                RAISED
+            };
+            round(hdc, track, th / 2, track_color, if on { None } else { Some(BORDER) });
+            let k = th - px(6);
+            let kx = if on { track.right - px(3) - k } else { track.left + px(3) };
+            round(hdc, RECT { left: kx, top: track.top + px(3), right: kx + k, bottom: track.top + px(3) + k }, k / 2, if on { WHITE } else { MUTED }, None);
+            let tr = RECT { left: track.right + px(10), ..r };
+            text(hdc, &label, tr, f.text, if disabled { MUTED } else { TEXT }, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+            return;
+        }
+        let (mut face, mut fg, mut icon_fg, font) = match style {
+            Style::Primary => (if hot { ACCENT_HOT } else { ACCENT }, WHITE, WHITE, f.bold),
+            Style::Danger => (if hot { LIVE_HOT } else { LIVE }, WHITE, WHITE, f.bold),
+            Style::Record => (if hot { RAISED_HOT } else { RAISED }, TEXT, LIVE, f.text),
+            Style::Mute if on => (mix(PANEL, LIVE, if hot { 0.32 } else { 0.22 }), mix(TEXT, LIVE, 0.4), LIVE, f.text),
+            Style::Mute => (if hot { RAISED_HOT } else { RAISED }, TEXT, OK, f.text),
+            _ => (if hot { RAISED_HOT } else { RAISED }, TEXT, TITLE, f.text),
+        };
+        if pressed {
+            face = mix(face, BG, 0.25);
+        }
+        if disabled {
+            (face, fg, icon_fg) = (RAISED, MUTED, MUTED);
+        }
+        round(hdc, r, px(6), face, None);
+        let (icon, label) = match style {
+            Style::Mute => (Some(if on { ICON_MUTED } else { ICON_VOLUME }), if on { "Silenciado" } else { "Sonando" }.to_owned()),
+            _ => (icon, label),
+        };
+        let gap = px(8);
+        let icon_s = icon.map(|c| c.to_string()).unwrap_or_default();
+        let iw = if icon.is_some() { text_width(hdc, &icon_s, f.icon) + gap } else { 0 };
+        let lw = text_width(hdc, &label, font).min(r.right - r.left - iw - px(16));
+        let x = r.left + ((r.right - r.left) - iw - lw).max(0) / 2;
+        if icon.is_some() {
+            // Los glifos de iconos quedan un pelo altos respecto al texto.
+            let ir = RECT { left: x, top: r.top + px(1), right: x + iw, bottom: r.bottom + px(1) };
+            text(hdc, &icon_s, ir, f.icon, icon_fg, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        }
+        let lr = RECT { left: x + iw, top: r.top, right: x + iw + lw + px(2), bottom: r.bottom };
+        text(hdc, &label, lr, font, fg, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+        if dis.itemState.0 & ODS_FOCUS.0 != 0 && dis.itemState.0 & ODS_NOFOCUSRECT.0 == 0 {
+            round(hdc, r, px(6), face, Some(ACCENT_HOT));
+            text(hdc, &icon_s, RECT { left: x, top: r.top + px(1), right: x + iw, bottom: r.bottom + px(1) }, f.icon, icon_fg, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+            text(hdc, &label, lr, font, fg, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+        }
+    });
+}
+
+// ------------------------------------------------------------------ medidor de audio
+
+pub const METER_CLASS: PCWSTR = w!("NoOBSMeter");
+
+pub fn register_meter() {
+    unsafe {
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(meter_proc),
+            hInstance: GetModuleHandleW(None).map(|h| h.into()).unwrap_or_default(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: METER_CLASS,
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+    }
+}
+
+/// Nivel 0‥1000 (−60‥0 dBFS). Guarda también el pico, que cae poco a poco.
+pub fn set_meter(h: HWND, pos: usize) {
+    unsafe {
+        let old = GetWindowLongPtrW(h, GWLP_USERDATA) as usize;
+        let peak = (old >> 16).saturating_sub(5).max(pos);
+        let new = pos.min(1000) | peak.min(1000) << 16;
+        if new != old {
+            SetWindowLongPtrW(h, GWLP_USERDATA, new as isize);
+            let _ = InvalidateRect(Some(h), None, false);
+        }
+    }
+}
+
+fn meter_zone(frac: f32) -> COLORREF {
+    let db = -60.0 + 60.0 * frac;
+    if db < -18.0 {
+        OK
+    } else if db < -6.0 {
+        WARN
+    } else {
+        LIVE
+    }
+}
+
+unsafe extern "system" fn meter_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let hdc = BeginPaint(h, &mut ps);
+                let mut cr = RECT::default();
+                let _ = GetClientRect(h, &mut cr);
+                let v = GetWindowLongPtrW(h, GWLP_USERDATA) as usize;
+                let (level, peak) = (v & 0xFFFF, v >> 16);
+                buffered(hdc, cr, |hdc, r| {
+                    fill(hdc, r, PANEL);
+                    let (seg, gap) = (px(3).max(2), px(1).max(1));
+                    let n = ((r.right - r.left + gap) / (seg + gap)).max(1);
+                    let peak_i = if peak > 0 { ((peak as i32 * n + 999) / 1000 - 1).clamp(0, n - 1) } else { -1 };
+                    for i in 0..n {
+                        let frac = (i + 1) as f32 / n as f32;
+                        let zone = meter_zone(frac);
+                        let lit = frac * 1000.0 <= level as f32 + 0.5 || i == peak_i;
+                        let x = r.left + i * (seg + gap);
+                        fill(hdc, RECT { left: x, top: r.top, right: x + seg, bottom: r.bottom }, if lit { zone } else { mix(zone, PANEL, 0.84) });
+                    }
+                });
+                let _ = EndPaint(h, &ps);
+                LRESULT(0)
+            }
+            WM_ERASEBKGND => LRESULT(1),
+            _ => DefWindowProcW(h, msg, wp, lp),
+        }
+    }
+}
+
+// ------------------------------------------------------------------ barra de estado
+
+/// Separador entre las partes del texto de estado.
+pub const STATUS_SEP: &str = "   ·   ";
+
+/// WM_DRAWITEM de la barra de estado (un STATIC con SS_OWNERDRAW): las partes importantes
+/// (en directo, grabando, repetición) salen como etiquetas de color.
+pub fn draw_status(dis: &DRAWITEMSTRUCT) {
+    let label = window_text(dis.hwndItem);
+    let f = fonts();
+    buffered(dis.hDC, dis.rcItem, |hdc, r| {
+        fill(hdc, r, STATUS_BG);
+        let mut x = r.left;
+        for (i, part) in label.split(STATUS_SEP).filter(|p| !p.is_empty()).enumerate() {
+            if x >= r.right {
+                break;
+            }
+            if i > 0 {
+                round(hdc, RECT { left: x + px(6), top: (r.top + r.bottom) / 2 - px(2), right: x + px(10), bottom: (r.top + r.bottom) / 2 + px(2) }, px(2), BORDER, None);
+                x += px(16);
+            }
+            let pill = if part.starts_with("EN DIRECTO") {
+                Some(LIVE)
+            } else if part.starts_with("GRABANDO") {
+                Some(REC)
+            } else if part.starts_with("REPETICIÓN") {
+                Some(ACCENT)
+            } else {
+                None
+            };
+            match pill {
+                Some(color) => {
+                    let w = text_width(hdc, part, f.bold) + px(22);
+                    let ph = px(20);
+                    let pr = RECT { left: x, top: (r.top + r.bottom - ph) / 2, right: x + w, bottom: (r.top + r.bottom + ph) / 2 };
+                    round(hdc, pr, ph / 2, color, None);
+                    text(hdc, part, pr, f.bold, WHITE, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                    x += w;
+                }
+                None => {
+                    let low = part.to_lowercase();
+                    let warn = ["perdid", "lenta", "no se ve", "no se pudo", "ya usa", "reconectando", "no existe", "error"].iter().any(|k| low.contains(k));
+                    let w = text_width(hdc, part, f.text);
+                    let tr = RECT { left: x, top: r.top, right: r.right, bottom: r.bottom };
+                    text(hdc, part, tr, f.text, if warn { WARN } else { MUTED }, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+                    x += w;
+                }
+            }
+        }
+    });
+}
+
+// ------------------------------------------------------------------ lista de escenas
+
+/// Fila de la lista de escenas: la actual resaltada con el color de acento.
+pub fn draw_scene(dis: &DRAWITEMSTRUCT, name: &str, hotkey: Option<&str>) {
+    let selected = dis.itemState.0 & ODS_SELECTED.0 != 0;
+    let f = fonts();
+    buffered(dis.hDC, dis.rcItem, |hdc, r| {
+        fill(hdc, r, PANEL);
+        let inner = RECT { left: r.left + px(2), top: r.top + px(2), right: r.right - px(2), bottom: r.bottom - px(2) };
+        if selected {
+            round(hdc, inner, px(6), ACCENT_DIM, None);
+            round(hdc, RECT { left: inner.left, top: inner.top + px(6), right: inner.left + px(3), bottom: inner.bottom - px(6) }, px(1), ACCENT, None);
+        }
+        let mut tr = RECT { left: inner.left + px(12), right: inner.right - px(10), ..inner };
+        if let Some(k) = hotkey {
+            let kw = text_width(hdc, k, f.small);
+            text(hdc, k, tr, f.small, MUTED, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+            tr.right -= kw + px(10);
+        }
+        text(hdc, name, tr, if selected { f.bold } else { f.text }, if selected { WHITE } else { TEXT }, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+    });
+}
+
+// ------------------------------------------------------------------ chat
+
+/// Línea de chat guardada en la lista: tipo (T = Twitch, K = Kick, S = aviso), color,
+/// usuario y texto, separados por U+001F.
+pub fn chat_encode(kind: char, color: Option<&str>, user: &str, text: &str) -> String {
+    format!("{kind}\u{1f}{}\u{1f}{user}\u{1f}{text}", color.unwrap_or(""))
+}
+
+fn chat_decode(s: &str) -> (char, &str, &str, &str) {
+    let mut it = s.splitn(4, '\u{1f}');
+    let kind = it.next().and_then(|k| k.chars().next()).unwrap_or('S');
+    (kind, it.next().unwrap_or(""), it.next().unwrap_or(""), it.next().unwrap_or(s))
+}
+
+/// Color legible del nombre: el que eligió en Twitch (aclarado si es muy oscuro) o uno fijo por nombre.
+fn user_color(color: &str, user: &str) -> COLORREF {
+    let hex = color.trim_start_matches('#');
+    if hex.len() == 6
+        && let Ok(v) = u32::from_str_radix(hex, 16)
+    {
+        let c = rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+        let (r, g, b) = channels(c);
+        let luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
+        return if luma < 0.45 { mix(c, WHITE, 0.45) } else { c };
+    }
+    const PALETTE: [COLORREF; 6] = [rgb(0xff, 0x7a, 0x85), rgb(0x7a, 0xc8, 0xff), rgb(0xff, 0xc8, 0x57), rgb(0x8b, 0xe9, 0x9b), rgb(0xc9, 0x9b, 0xff), rgb(0xff, 0x9b, 0xd6)];
+    let h = user.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+    PALETTE[h as usize % PALETTE.len()]
+}
+
+/// Parte `text` en líneas de `width` px; la primera empieza `indent` px más a la derecha.
+/// Usa la fuente seleccionada en `hdc`. Las palabras más largas que la línea (enlaces) se cortan.
+fn wrap(hdc: HDC, text: &str, indent: i32, width: i32) -> Vec<String> {
+    let width = width.max(px(40));
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut avail = width - indent;
+    for word in text.split(' ') {
+        let candidate = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
+        if extent(hdc, &candidate) <= avail {
+            line = candidate;
+            continue;
+        }
+        if !line.is_empty() || (lines.is_empty() && avail < width) {
+            lines.push(std::mem::take(&mut line));
+            avail = width;
+            if extent(hdc, word) <= avail {
+                line = word.to_owned();
+                continue;
+            }
+        }
+        for ch in word.chars() {
+            line.push(ch);
+            if extent(hdc, &line) > avail && line.chars().count() > 1 {
+                line.pop();
+                lines.push(std::mem::take(&mut line));
+                avail = width;
+                line.push(ch);
+            }
+        }
+    }
+    if !line.is_empty() || lines.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+struct ChatLayout {
+    lines: Vec<String>,
+    name_w: i32,
+    line_h: i32,
+    message: bool,
+}
+
+const CHAT_X: i32 = 14;
+const CHAT_PAD_Y: i32 = 4;
+
+fn chat_layout(hdc: HDC, entry: &str, width: i32) -> ChatLayout {
+    let f = fonts();
+    let (kind, _, user, body) = chat_decode(entry);
+    let avail = width - px(CHAT_X) - px(8);
+    let message = kind != 'S';
+    let font = if message { f.text } else { f.small };
+    let name_w = if message { text_width(hdc, user, f.bold) + px(7) } else { 0 };
+    let lines = unsafe {
+        let old = SelectObject(hdc, font.into());
+        let l = wrap(hdc, body, name_w, avail);
+        SelectObject(hdc, old);
+        l
+    };
+    ChatLayout { lines, name_w, line_h: line_height(hdc, font) + px(1), message }
+}
+
+/// Alto de una línea de chat para una lista de `width` px (máximo 255, límite de las listas).
+pub fn chat_height(hdc: HDC, entry: &str, width: i32) -> u32 {
+    let l = chat_layout(hdc, entry, width);
+    (l.lines.len() as i32 * l.line_h + 2 * px(CHAT_PAD_Y)).clamp(1, 255) as u32
+}
+
+pub fn draw_chat(dis: &DRAWITEMSTRUCT, entry: &str) {
+    let f = fonts();
+    let (kind, color, user, _) = chat_decode(entry);
+    buffered(dis.hDC, dis.rcItem, |hdc, r| {
+        fill(hdc, r, PANEL);
+        let l = chat_layout(hdc, entry, r.right - r.left);
+        let top = r.top + px(CHAT_PAD_Y);
+        let x0 = r.left + px(CHAT_X);
+        if l.message {
+            let bar = if kind == 'K' { KICK } else { TWITCH };
+            round(hdc, RECT { left: r.left + px(4), top: top + px(2), right: r.left + px(7), bottom: r.bottom - px(CHAT_PAD_Y) - px(2) }, px(1), bar, None);
+            let nr = RECT { left: x0, top, right: r.right, bottom: top + l.line_h };
+            text(hdc, user, nr, f.bold, user_color(color, user), DT_SINGLELINE | DT_LEFT | DT_TOP);
+        }
+        let font = if l.message { f.text } else { f.small };
+        for (i, line) in l.lines.iter().enumerate() {
+            let y = top + i as i32 * l.line_h;
+            let x = if i == 0 { x0 + l.name_w } else { x0 };
+            text(hdc, line, RECT { left: x, top: y, right: r.right, bottom: y + l.line_h }, font, if l.message { TEXT } else { MUTED }, DT_SINGLELINE | DT_LEFT | DT_TOP);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mezcla_de_colores() {
+        assert_eq!(mix(rgb(0, 0, 0), rgb(200, 100, 50), 0.5), rgb(100, 50, 25));
+        assert_eq!(mix(ACCENT, BG, 0.0), ACCENT);
+    }
+
+    #[test]
+    fn linea_de_chat_ida_y_vuelta() {
+        let e = chat_encode('T', Some("#FF0000"), "pepe", "hola: qué tal");
+        assert_eq!(chat_decode(&e), ('T', "#FF0000", "pepe", "hola: qué tal"));
+        let s = chat_encode('S', None, "", "Twitch conectado");
+        assert_eq!(chat_decode(&s), ('S', "", "", "Twitch conectado"));
+    }
+
+    #[test]
+    fn nombres_oscuros_se_aclaran() {
+        let dark = user_color("#000080", "x");
+        let (r, g, b) = channels(dark);
+        assert!(r > 100.0 && g > 100.0 && b > 150.0);
+        assert_eq!(user_color("#FFD700", "x"), rgb(0xff, 0xd7, 0x00));
+        assert_eq!(user_color("", "ana"), user_color("", "ana"));
+    }
+
+    #[test]
+    fn zonas_del_medidor() {
+        assert_eq!(meter_zone(0.5), OK);
+        assert_eq!(meter_zone(0.8), WARN);
+        assert_eq!(meter_zone(1.0), LIVE);
+    }
+}
