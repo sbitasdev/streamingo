@@ -19,7 +19,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_MENU, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetKeyState, HOT_KEY_MODIFIERS, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, w};
@@ -243,6 +243,11 @@ struct App {
     last_update_check: Instant,
     /// Ejecutable nuevo que abrir al cerrar esta ventana.
     relaunch: Option<std::path::PathBuf>,
+    /// Atajos registrados ahora mismo en Windows (para volver a registrarlos si cambian).
+    registered_hotkeys: Vec<crate::hotkeys::Hotkey>,
+    hotkey_errors: Vec<String>,
+    /// Terminar el directo con un atajo pide pulsarlo dos veces en 3 s.
+    stop_armed: Option<Instant>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -583,6 +588,7 @@ impl App {
             }
         }
         self.poll_update();
+        self.sync_hotkeys();
         if self.last_status.elapsed().as_millis() >= 500 {
             self.last_status = Instant::now();
             self.update_status();
@@ -652,6 +658,9 @@ impl App {
             {
                 parts.push(format!("«{}» no se ve: {err}", it.source));
             }
+        }
+        for e in &self.hotkey_errors {
+            parts.push(e.clone());
         }
         if st.encoder_dropped > 0 {
             parts.push(format!("{} frames perdidos en el codificador", st.encoder_dropped));
@@ -787,6 +796,12 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 LRESULT(0)
             }
             WM_SYSCOMMAND if (wparam.0 & 0xFFF0) == SC_KEYMENU as usize && lparam.0 == 0 && app(hwnd).is_some_and(|a| std::mem::take(&mut a.swallow_alt)) => LRESULT(0),
+            WM_HOTKEY => {
+                if let Some(a) = app(hwnd) {
+                    a.on_hotkey(wparam.0);
+                }
+                LRESULT(0)
+            }
             WM_CONTEXTMENU => {
                 if let Some(a) = app(hwnd) {
                     let keyboard = lparam.0 as i32 == -1;
@@ -802,6 +817,9 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                         a.source_menu(at, keyboard);
                     } else if from == item(hwnd, ID_SCENES) {
                         a.scene_menu(at, keyboard);
+                    } else if from == item(hwnd, ID_STREAM) || from == item(hwnd, ID_RECORD) {
+                        let action = if from == item(hwnd, ID_STREAM) { crate::hotkeys::HotkeyAction::ToggleStream } else { crate::hotkeys::HotkeyAction::ToggleRecord };
+                        a.hotkey_menu(action, at);
                     } else if let Some(i) = (0..a.audio_rows as i32).find(|i| from == item(hwnd, ID_AUDIO_LABEL + i)) {
                         a.audio_menu(i as usize, at);
                     }
@@ -1036,6 +1054,9 @@ pub fn run() -> Result<()> {
         // Primera comprobación a los pocos segundos de abrir.
         last_update_check: Instant::now() - UPDATE_EVERY + std::time::Duration::from_secs(5),
         relaunch: None,
+        registered_hotkeys: Vec::new(),
+        hotkey_errors: Vec::new(),
+        stop_armed: None,
         swallow_alt: false,
         css_done: crossbeam_channel::unbounded(),
         overlay: match crate::overlay::Overlay::start(engine.config().chat.overlay_port) {
@@ -1119,6 +1140,8 @@ const MENU_SCENE_RENAME: u32 = 2002;
 const MENU_SCENE_UP: u32 = 2003;
 const MENU_SCENE_DOWN: u32 = 2004;
 const MENU_SCENE_DELETE: u32 = 2005;
+const MENU_SCENE_HOTKEY: u32 = 2006;
+const MENU_HOTKEY: u32 = 2100;
 const MAX_MENU_ITEMS: usize = 40;
 
 fn get_text(h: HWND) -> String {
@@ -1705,6 +1728,8 @@ impl App {
             menu_add(menu, MENU_SCENE_NEW, "Nueva escena…", true);
             menu_add(menu, MENU_SCENE_DUP, "Duplicar…", has);
             menu_add(menu, MENU_SCENE_RENAME, "Renombrar…", has);
+            let keys = target.as_ref().and_then(|t| self.hotkey_for(&crate::hotkeys::HotkeyAction::Scene { scene: t.clone() }));
+            menu_add(menu, MENU_SCENE_HOTKEY, &format!("Atajo de teclado…{}", keys.map(|k| format!(" ({k})")).unwrap_or_default()), has);
             menu_sep(menu);
             menu_add(menu, MENU_SCENE_UP, "Subir", has);
             menu_add(menu, MENU_SCENE_DOWN, "Bajar", has);
@@ -1730,6 +1755,7 @@ impl App {
                     let Some(new) = self.ask("Renombrar escena", "Nombre nuevo:", &old) else { return Ok(()) };
                     self.edit(|c| editor::rename_scene(c, &old, &new))?;
                 }
+                MENU_SCENE_HOTKEY => self.ask_hotkey(crate::hotkeys::HotkeyAction::Scene { scene: target.clone().unwrap() })?,
                 MENU_SCENE_UP | MENU_SCENE_DOWN => {
                     let name = target.clone().unwrap();
                     self.edit(|c| editor::move_scene(c, &name, if cmd == MENU_SCENE_UP { -1 } else { 1 }))?;
@@ -1773,6 +1799,7 @@ const MENU_AUDIO_ADD_DESKTOP: u32 = 3104;
 const MENU_AUDIO_ADD_WEB: u32 = 3105;
 const MENU_AUDIO_ADD_APP: u32 = 3200;
 const MENU_AUDIO_DELAY: u32 = 3106;
+const MENU_AUDIO_HOTKEY: u32 = 3107;
 
 impl App {
     /// Menú de una entrada del mezclador: dispositivo, volumen, nombre, añadir y quitar.
@@ -1817,6 +1844,8 @@ impl App {
             menu_add(menu, MENU_AUDIO_VOLUME, &format!("Volumen… ({:+.1} dB)", input.gain_db), true);
             menu_add(menu, MENU_AUDIO_DELAY, &format!("Retardo… ({} ms)", input.delay_ms), true);
             menu_add(menu, MENU_AUDIO_RENAME, "Renombrar…", true);
+            let keys = self.hotkey_for(&crate::hotkeys::HotkeyAction::ToggleMute { input: input.name.clone() });
+            menu_add(menu, MENU_AUDIO_HOTKEY, &format!("Atajo para silenciar…{}", keys.map(|k| format!(" ({k})")).unwrap_or_default()), true);
             menu_sep(menu);
             let add = CreatePopupMenu().unwrap_or_default();
             menu_add(add, MENU_AUDIO_ADD_MIC, "Micrófono", true);
@@ -1864,6 +1893,7 @@ impl App {
                     let db: f32 = v.replace(',', ".").replace('−', "-").trim_end_matches("dB").trim().parse().map_err(|_| anyhow::anyhow!("«{v}» no es un número"))?;
                     self.engine.set_audio_volume_db(&name, db)?;
                 }
+                MENU_AUDIO_HOTKEY => self.ask_hotkey(crate::hotkeys::HotkeyAction::ToggleMute { input: name.clone() })?,
                 MENU_AUDIO_DELAY => {
                     let label = format!("Retraso de «{name}» en milisegundos, para cuadrarlo con la imagen (0 a {}):", crate::audio::MAX_DELAY_MS);
                     let Some(v) = self.ask("Retardo", &label, &input.delay_ms.to_string()) else { return Ok(()) };
@@ -1881,6 +1911,13 @@ impl App {
                         }
                         let i = c.audio.inputs.iter_mut().find(|i| i.name == name).ok_or_else(|| anyhow::anyhow!("la entrada ya no existe"))?;
                         i.name = new.clone();
+                        for h in &mut c.hotkeys {
+                            if let crate::hotkeys::HotkeyAction::ToggleMute { input } = &mut h.action
+                                && *input == name
+                            {
+                                *input = new.clone();
+                            }
+                        }
                         Ok(())
                     })?;
                 }
@@ -2052,5 +2089,124 @@ impl App {
             };
             *state.lock() = next;
         });
+    }
+}
+
+// ------------------------------------------------------------------ atajos de teclado
+
+impl App {
+    fn hotkey_for(&self, action: &crate::hotkeys::HotkeyAction) -> Option<String> {
+        self.engine.config().hotkeys.iter().find(|h| &h.action == action).map(|h| h.keys.clone())
+    }
+
+    /// Mensaje en la barra de estado durante unos segundos.
+    fn flash(&mut self, text: &str) {
+        set_text(item(self.hwnd, ID_STATUS), text);
+        self.last_status = Instant::now() + std::time::Duration::from_secs(4);
+    }
+
+    /// Pide la combinación para una acción. Vacío = quitar el atajo.
+    fn ask_hotkey(&mut self, action: crate::hotkeys::HotkeyAction) -> Result<()> {
+        let current = self.hotkey_for(&action).unwrap_or_default();
+        let label = format!("Atajo para {} (ej. Ctrl+Alt+1, Ctrl+Shift+F9). Déjalo vacío para quitarlo:", action.describe());
+        let Some(text) = prompt(self.hwnd, self.font, self.scale, "Atajo de teclado", &label, &current) else { return Ok(()) };
+        let text = text.trim();
+        let keys = if text.is_empty() { None } else { Some(crate::hotkeys::normalize(text)?) };
+        if let Some(k) = &keys
+            && let Some(other) = self.engine.config().hotkeys.iter().find(|h| &h.keys == k && h.action != action)
+        {
+            anyhow::bail!("{k} ya es el atajo de {}", other.action.describe());
+        }
+        self.edit(|c| {
+            c.hotkeys.retain(|h| h.action != action);
+            if let Some(keys) = keys {
+                c.hotkeys.push(crate::hotkeys::Hotkey { keys, action });
+            }
+            Ok(())
+        })
+    }
+
+    /// Menú pequeño de los botones de emitir y grabar.
+    fn hotkey_menu(&mut self, action: crate::hotkeys::HotkeyAction, at: (i32, i32)) {
+        let keys = self.hotkey_for(&action);
+        let cmd = unsafe {
+            let menu = CreatePopupMenu().unwrap_or_default();
+            menu_add(menu, MENU_HOTKEY, &format!("Atajo de teclado…{}", keys.map(|k| format!(" ({k})")).unwrap_or_default()), true);
+            popup(self.hwnd, menu, at)
+        };
+        if cmd == MENU_HOTKEY
+            && let Err(e) = self.ask_hotkey(action)
+        {
+            message_box(self.hwnd, &format!("{e:#}"));
+        }
+    }
+
+    /// Registra en Windows los atajos de la configuración si han cambiado.
+    fn sync_hotkeys(&mut self) {
+        let wanted = self.engine.config().hotkeys;
+        if wanted == self.registered_hotkeys {
+            return;
+        }
+        unsafe {
+            for i in 0..self.registered_hotkeys.len() {
+                let _ = UnregisterHotKey(Some(self.hwnd), i as i32 + 1);
+            }
+        }
+        self.hotkey_errors.clear();
+        for (i, h) in wanted.iter().enumerate() {
+            let result = crate::hotkeys::parse(&h.keys).and_then(|(mods, vk)| {
+                // MOD_NOREPEAT: mantener pulsado no repite la acción.
+                unsafe { RegisterHotKey(Some(self.hwnd), i as i32 + 1, HOT_KEY_MODIFIERS(mods | 0x4000), vk) }.map_err(|_| anyhow::anyhow!("otro programa ya usa {}", h.keys))
+            });
+            if let Err(e) = result {
+                self.hotkey_errors.push(format!("atajo de {}: {e:#}", h.action.describe()));
+            }
+        }
+        self.registered_hotkeys = wanted;
+    }
+
+    fn on_hotkey(&mut self, id: usize) {
+        use crate::hotkeys::HotkeyAction;
+        let Some(h) = id.checked_sub(1).and_then(|i| self.registered_hotkeys.get(i)).cloned() else { return };
+        let engine = self.engine.clone();
+        let result: Result<()> = (|| {
+            match &h.action {
+                HotkeyAction::Scene { scene } => engine.set_scene(scene)?,
+                HotkeyAction::ToggleMute { input } => {
+                    let muted = engine.config().audio.inputs.iter().find(|i| &i.name == input).map(|i| i.muted).ok_or_else(|| anyhow::anyhow!("no existe la entrada «{input}»"))?;
+                    engine.set_audio_muted(input, !muted)?;
+                    self.flash(&format!("«{input}» {}", if muted { "activado" } else { "silenciado" }));
+                }
+                HotkeyAction::ToggleStream => {
+                    if !engine.is_streaming() {
+                        engine.start_stream()?;
+                    } else if self.stop_armed.is_some_and(|t| t.elapsed().as_secs() < 3) {
+                        self.stop_armed = None;
+                        engine.stop_stream();
+                    } else {
+                        self.stop_armed = Some(Instant::now());
+                        self.flash(&format!("Pulsa {} otra vez para terminar el directo", h.keys));
+                    }
+                }
+                HotkeyAction::ToggleRecord => {
+                    if engine.is_recording() {
+                        if let Some(p) = engine.stop_recording() {
+                            self.flash(&format!("Grabación guardada en {p}"));
+                        }
+                    } else {
+                        engine.start_recording()?;
+                    }
+                }
+                HotkeyAction::SaveReplay => self.save_replay(),
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            self.flash(&format!("Atajo {}: {e:#}", h.keys));
+        }
+    }
+
+    fn save_replay(&mut self) {
+        self.flash("La repetición instantánea aún no está disponible");
     }
 }

@@ -128,6 +128,13 @@ pub fn rename_scene(cfg: &mut Config, old: &str, new: &str) -> Result<()> {
     if cfg.current_scene == old {
         cfg.current_scene = new.to_owned();
     }
+    for h in &mut cfg.hotkeys {
+        if let crate::hotkeys::HotkeyAction::Scene { scene } = &mut h.action
+            && scene == old
+        {
+            *scene = new.to_owned();
+        }
+    }
     Ok(())
 }
 
@@ -138,6 +145,7 @@ pub fn delete_scene(cfg: &mut Config, name: &str) -> Result<()> {
     }
     let pos = cfg.scenes.iter().position(|s| s.name == name).ok_or_else(|| anyhow!("no existe la escena «{name}»"))?;
     let removed = cfg.scenes.remove(pos);
+    cfg.hotkeys.retain(|h| h.action != crate::hotkeys::HotkeyAction::Scene { scene: name.to_owned() });
     let used = |n: &str| cfg.scenes.iter().any(|s| s.items.iter().any(|i| i.source == n));
     let orphans: Vec<String> = removed.items.iter().map(|i| i.source.clone()).filter(|n| !used(n)).collect();
     cfg.sources.retain(|s| !orphans.contains(&s.name));

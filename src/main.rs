@@ -20,6 +20,7 @@ mod engine;
 mod flv;
 mod gpu;
 mod headless;
+mod hotkeys;
 mod logging;
 mod obs_import;
 mod obsws;

@@ -17,6 +17,8 @@ pub struct Config {
     pub destinations: Vec<DestinationConfig>,
     pub recording: RecordingSettings,
     pub chat: ChatSettings,
+    /// Atajos de teclado globales.
+    pub hotkeys: Vec<crate::hotkeys::Hotkey>,
 }
 
 /// Canales cuyo chat se muestra en la interfaz (solo lectura, sin cuentas).
@@ -212,6 +214,7 @@ impl Default for Config {
             ],
             recording: RecordingSettings::default(),
             chat: ChatSettings::default(),
+            hotkeys: Vec::new(),
         }
     }
 }
