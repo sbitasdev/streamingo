@@ -19,7 +19,7 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
   (o del color que elijas), calculados en el mismo paso de la GPU.
 - **Audio por aplicación** (juego, cliente, Discord, música, overlays) más micro y escritorio, con volumen y silencio.
   El micro puede ser uno concreto (p. ej. NVIDIA Broadcast). Clic en el nombre de una entrada del mezclador para
-  elegir micro, volumen en dB, renombrar, añadir o quitar entradas y ponerles **retardo** (hasta 2 s, para cuadrar el micro con la cámara), también en pleno directo (las que no
+  elegir micro, volumen en dB, renombrar, añadir o quitar entradas, ponerles **puerta de ruido** o **compresor** y **retardo** (hasta 2 s, para cuadrar el micro con la cámara), también en pleno directo (las que no
   cambian no se cortan).
 - **Bitrate adaptativo**: si tu subida no da abasto, baja la calidad en vez de cortarse y la recupera sola cuando la
   conexión se despeja. Probado contra un receptor limitado a 3000 kbps: de 6000 baja a unos 3000 sin perder frames.
@@ -101,14 +101,13 @@ noobs sink --port 1935 --dir carpeta [--kbps 3000]   # receptor RTMP local (con 
 noobs devices                                 # cámaras, monitores y micros
 noobs update [--check]                        # trae la última versión publicada y recompila
 noobs chat twitch:canal kick:canal            # muestra el chat en la consola
-cargo test                                    # 54 tests (RTMP, FLV, MP4, compositor en GPU, mezclador, config…)
+cargo test                                    # 57 tests (RTMP, FLV, MP4, compositor en GPU, mezclador, config…)
 ```
 
 ## Pendiente
 
 - Escribir en el chat desde NoOBS: necesita iniciar sesión (OAuth) en Twitch y en Kick con tu cuenta.
 - Lienzo vertical 9:16 para TikTok/Shorts: un segundo lienzo y codificador con sus propios destinos.
-- Más filtros (desenfoque, máscara de imagen) y filtros de audio por entrada (puerta de ruido, compresor); para el micro
-  ya está NVIDIA Broadcast.
+- Más filtros de imagen (desenfoque, máscara de imagen).
 - Juegos en pantalla completa exclusiva: la captura de Windows no los ve (OBS se inyecta en el juego para eso); LoL en
   «sin bordes» sí.

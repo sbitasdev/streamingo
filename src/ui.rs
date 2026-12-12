@@ -1835,6 +1835,10 @@ const MENU_AUDIO_ADD_WEB: u32 = 3105;
 const MENU_AUDIO_ADD_APP: u32 = 3200;
 const MENU_AUDIO_DELAY: u32 = 3106;
 const MENU_AUDIO_HOTKEY: u32 = 3107;
+const MENU_AUDIO_GATE: u32 = 3108;
+const MENU_AUDIO_GATE_TUNE: u32 = 3109;
+const MENU_AUDIO_COMP: u32 = 3110;
+const MENU_AUDIO_COMP_TUNE: u32 = 3111;
 
 impl App {
     /// Menú de una entrada del mezclador: dispositivo, volumen, nombre, añadir y quitar.
@@ -1878,6 +1882,19 @@ impl App {
             }
             menu_add(menu, MENU_AUDIO_VOLUME, &format!("Volumen… ({:+.1} dB)", input.gain_db), true);
             menu_add(menu, MENU_AUDIO_DELAY, &format!("Retardo… ({} ms)", input.delay_ms), true);
+            let fx = CreatePopupMenu().unwrap_or_default();
+            menu_add(fx, MENU_AUDIO_GATE, "Puerta de ruido (corta el fondo cuando no hablas)", true);
+            if input.filters.gate.is_some() {
+                let _ = CheckMenuItem(fx, MENU_AUDIO_GATE, MF_CHECKED.0);
+            }
+            menu_add(fx, MENU_AUDIO_GATE_TUNE, "Ajustar puerta…", input.filters.gate.is_some());
+            menu_sep(fx);
+            menu_add(fx, MENU_AUDIO_COMP, "Compresor (iguala gritos y susurros)", true);
+            if input.filters.compressor.is_some() {
+                let _ = CheckMenuItem(fx, MENU_AUDIO_COMP, MF_CHECKED.0);
+            }
+            menu_add(fx, MENU_AUDIO_COMP_TUNE, "Ajustar compresor…", input.filters.compressor.is_some());
+            menu_sub(menu, fx, if input.filters.is_empty() { "Filtros" } else { "Filtros (activos)" });
             menu_add(menu, MENU_AUDIO_RENAME, "Renombrar…", true);
             let keys = self.hotkey_for(&crate::hotkeys::HotkeyAction::ToggleMute { input: input.name.clone() });
             menu_add(menu, MENU_AUDIO_HOTKEY, &format!("Atajo para silenciar…{}", keys.map(|k| format!(" ({k})")).unwrap_or_default()), true);
@@ -1913,7 +1930,7 @@ impl App {
             let add = |this: &Self, base: &str, kind: AudioKind| {
                 this.edit(|c| {
                     let n = editor::unique_name(c.audio.inputs.iter().map(|i| i.name.as_str()), base);
-                    c.audio.inputs.push(crate::config::AudioInputConfig { name: n, kind, gain_db: 0.0, muted: false, delay_ms: 0 });
+                    c.audio.inputs.push(crate::config::AudioInputConfig { name: n, kind, gain_db: 0.0, muted: false, delay_ms: 0, filters: Default::default() });
                     Ok(())
                 })
             };
@@ -1927,6 +1944,30 @@ impl App {
                     let Some(v) = self.ask("Volumen", &format!("Volumen de «{name}» en dB (0 = sin cambio, −6 = la mitad, +6 = el doble):"), &format!("{:.1}", input.gain_db)) else { return Ok(()) };
                     let db: f32 = v.replace(',', ".").replace('−', "-").trim_end_matches("dB").trim().parse().map_err(|_| anyhow::anyhow!("«{v}» no es un número"))?;
                     self.engine.set_audio_volume_db(&name, db)?;
+                }
+                MENU_AUDIO_GATE | MENU_AUDIO_GATE_TUNE | MENU_AUDIO_COMP | MENU_AUDIO_COMP_TUNE => {
+                    let mut f = input.filters;
+                    match cmd {
+                        MENU_AUDIO_GATE => f.gate = if f.gate.is_some() { None } else { Some(Default::default()) },
+                        MENU_AUDIO_COMP => f.compressor = if f.compressor.is_some() { None } else { Some(Default::default()) },
+                        MENU_AUDIO_GATE_TUNE => {
+                            let g = f.gate.unwrap_or_default();
+                            let Some(v) = self.ask("Puerta de ruido", "Umbral en dB (−60 a 0; más alto = corta más) y espera en ms antes de cerrar:", &format!("{}, {}", g.threshold_db, g.hold_ms)) else { return Ok(()) };
+                            let n = parse_numbers(&v, 2).ok_or_else(|| anyhow::anyhow!("escribe dos números, por ejemplo -45, 200"))?;
+                            f.gate = Some(crate::audio_fx::Gate { threshold_db: n[0].clamp(-90.0, 0.0), hold_ms: n[1].clamp(0.0, 2000.0) });
+                        }
+                        _ => {
+                            let c = f.compressor.unwrap_or_default();
+                            let Some(v) = self.ask("Compresor", "Umbral en dB, proporción (4 = 4:1) y ganancia de compensación en dB:", &format!("{}, {}, {}", c.threshold_db, c.ratio, c.makeup_db)) else { return Ok(()) };
+                            let n = parse_numbers(&v, 3).ok_or_else(|| anyhow::anyhow!("escribe tres números, por ejemplo -18, 4, 3"))?;
+                            f.compressor = Some(crate::audio_fx::Compressor { threshold_db: n[0].clamp(-60.0, 0.0), ratio: n[1].clamp(1.0, 20.0), makeup_db: n[2].clamp(-20.0, 20.0) });
+                        }
+                    }
+                    self.edit(|c| {
+                        let i = c.audio.inputs.iter_mut().find(|i| i.name == name).ok_or_else(|| anyhow::anyhow!("la entrada ya no existe"))?;
+                        i.filters = f;
+                        Ok(())
+                    })?;
                 }
                 MENU_AUDIO_HOTKEY => self.ask_hotkey(crate::hotkeys::HotkeyAction::ToggleMute { input: name.clone() })?,
                 MENU_AUDIO_DELAY => {

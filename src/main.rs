@@ -8,6 +8,7 @@ mod aac;
 mod abr;
 mod amf;
 mod audio;
+mod audio_fx;
 mod capture;
 mod chat;
 mod compositor;

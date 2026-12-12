@@ -61,6 +61,8 @@ pub struct SourceBuffer {
     pub muted: AtomicBool,
     /// Retraso que el mezclador mantiene en la cola, en muestras por canal.
     pub delay_frames: AtomicU32,
+    /// Puerta de ruido y compresor de esta entrada.
+    pub filters: Mutex<crate::audio_fx::AudioFilters>,
 }
 
 /// El retraso máximo admitido por entrada.
@@ -85,6 +87,7 @@ impl AudioSource {
             gain: Mutex::new(1.0),
             muted: AtomicBool::new(false),
             delay_frames: AtomicU32::new(0),
+            filters: Mutex::new(Default::default()),
         });
         let stop = Arc::new(AtomicBool::new(false));
         let label = input.label();
@@ -432,6 +435,8 @@ pub struct Mixer {
     seen: Vec<(*const SourceBuffer, usize)>,
     /// Ganancia del limitador de la mezcla (1 = sin tocar).
     limiter: f32,
+    /// Estado de los filtros de cada entrada.
+    fx: std::collections::HashMap<*const SourceBuffer, crate::audio_fx::FxState>,
 }
 
 /// Techo de la mezcla (−0,2 dBFS) y vuelta del limitador a 1 en unos 100 ms.
@@ -445,7 +450,7 @@ const DRIFT_FRAMES: usize = SAMPLE_RATE as usize * 120 / 1000;
 
 impl Mixer {
     pub fn new(sources: MixList, frames: usize) -> Self {
-        Self { sources, frames, seen: Vec::new(), limiter: 1.0 }
+        Self { sources, frames, seen: Vec::new(), limiter: 1.0, fx: Default::default() }
     }
 
     /// Mezcla el siguiente bloque a 16 bits intercalados (lo que pide el codificador AAC).
@@ -477,10 +482,21 @@ impl Mixer {
             }
             let take = q.len().min(n);
             let gain = if src.muted.load(Ordering::Relaxed) { 0.0 } else { *src.gain.lock() };
-            for (a, s) in acc.iter_mut().zip(q.drain(..take)) {
-                *a += s * gain;
+            let filters = *src.filters.lock();
+            if filters.is_empty() {
+                for (a, s) in acc.iter_mut().zip(q.drain(..take)) {
+                    *a += s * gain;
+                }
+            } else {
+                let mut block: Vec<f32> = q.drain(..take).collect();
+                drop(q);
+                self.fx.entry(id).or_insert_with(crate::audio_fx::FxState::new).process(&filters, &mut block);
+                for (a, s) in acc.iter_mut().zip(block) {
+                    *a += s * gain;
+                }
             }
         }
+        self.fx.retain(|k, _| seen.iter().any(|(p, _)| p == k));
         self.seen = seen;
         // Limitador: si la suma pasa del techo baja la ganancia al instante y la recupera
         // despacio, en vez de recortar la onda (que suena a distorsión).
@@ -542,6 +558,7 @@ mod tests {
             gain: Mutex::new(1.0),
             muted: AtomicBool::new(false),
             delay_frames: AtomicU32::new(0),
+            filters: Mutex::new(Default::default()),
         })
     }
 

@@ -508,6 +508,7 @@ impl Inner {
                 *src.buffer.gain.lock() = db_to_gain(input.gain_db);
                 src.buffer.muted.store(input.muted, Ordering::Relaxed);
                 src.buffer.delay_frames.store(audio::delay_frames(input.delay_ms), Ordering::Relaxed);
+                *src.buffer.filters.lock() = input.filters;
                 list.push((n, src));
                 continue;
             }
@@ -521,6 +522,7 @@ impl Inner {
             *src.buffer.gain.lock() = db_to_gain(input.gain_db);
             src.buffer.muted.store(input.muted, Ordering::Relaxed);
             src.buffer.delay_frames.store(audio::delay_frames(input.delay_ms), Ordering::Relaxed);
+            *src.buffer.filters.lock() = input.filters;
             list.push((input.name.clone(), src));
         }
         *self.mix_list.lock() = list.iter().map(|(_, s)| s.buffer.clone()).collect();
@@ -541,6 +543,7 @@ impl Inner {
                 *s.buffer.gain.lock() = db_to_gain(i.gain_db);
                 s.buffer.muted.store(i.muted, Ordering::Relaxed);
                 s.buffer.delay_frames.store(audio::delay_frames(i.delay_ms), Ordering::Relaxed);
+                *s.buffer.filters.lock() = i.filters;
             }
         } else {
             self.open_audio();
