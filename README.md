@@ -25,6 +25,14 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
   conexión se despeja. Probado contra un receptor limitado a 3000 kbps: de 6000 baja a unos 3000 sin perder frames.
   Afecta también a la grabación mientras dure; se apaga con `"adaptive": false` en `video`.
 - **Grabación** a MP4 sin recodificar, que sigue siendo reproducible si se corta la luz.
+- **Repetición instantánea**: los últimos 30 s del directo en memoria (se activa sola al emitir) y un atajo para
+  guardarlos como clip MP4. Clic derecho en **Grabar** para activarla, guardarla o ponerle atajo.
+- **Atajos de teclado globales**, que funcionan con el juego delante: escena, silenciar, emitir, grabar y guardar
+  repetición. Clic derecho en la escena, en la entrada del mezclador o en los botones. Terminar el directo con un
+  atajo pide pulsarlo dos veces.
+- **Fundido entre escenas** (300 ms; se cambia en el menú de escenas) y **limitador** en la mezcla de audio para que
+  los picos no distorsionen.
+- **Se actualiza solo**: ver más abajo.
 - **Compatible con obs-websocket v5**: el deck del móvil, `server.js` y `herramientas/obs.js` del kit funcionan sin cambios.
 - **Importa tu colección de OBS** con escenas, fuentes, audio y destinos.
 - **Chat de Twitch y Kick** en un panel, solo lectura y sin cuentas. Se configura en el JSON:
@@ -66,21 +74,41 @@ quieta; con overlays animados el compositor redibuja más, aunque cada dibujo cu
 La configuración queda en `%APPDATA%\NoOBS\config.json` (botón **Editar escenas (JSON)**) y el registro en
 `%LOCALAPPDATA%\NoOBS\logs\noobs.log`.
 
+## Actualizaciones
+
+NoOBS se ejecuta desde este repositorio y se actualiza con git. Al abrirse (y cada 6 horas) mira si en el remoto hay
+una etiqueta `vX.Y.Z` más nueva. Si la hay, aparece el botón **Actualizar a vX.Y.Z** al lado de la barra de estado. La
+actualización trae el código (`merge --ff-only`), recompila en segundo plano y reinicia NoOBS. Nunca lo hace en
+directo ni grabando. Si hay cambios locales sin guardar, o la rama se ha separado, no toca nada y lo dice.
+
+Para publicar una versión, con el árbol limpio:
+
+```powershell
+.\scripts\publicar.ps1 0.3.0
+```
+
+El script sube el número en `Cargo.toml`, pasa los tests, compila, hace commit, etiqueta `v0.3.0` y lo sube. También
+se puede actualizar a mano con `noobs update` (o comprobar con `noobs update --check`).
+
 ## Comandos
 
 ```powershell
 noobs                                         # la aplicación
 noobs import-obs [--coleccion X] [--perfil Y] [--salida archivo] [--claves]
-noobs run --config escena.json --secs 10 --snapshot lienzo.png --record [--rtmp url] [--ws] [--switch escena]
+noobs run --config escena.json --secs 10 --snapshot lienzo.png --record [--rtmp url] [--ws] [--switch escena] [--replay] [--chat-demo]
 noobs selftest --secs 10 --flv prueba.flv --mic --app Discord.exe
 noobs sink --port 1935 --dir carpeta [--kbps 3000]   # receptor RTMP local (con subida lenta simulada)
 noobs devices                                 # cámaras, monitores y micros
+noobs update [--check]                        # trae la última versión publicada y recompila
 noobs chat twitch:canal kick:canal            # muestra el chat en la consola
-cargo test                                    # 48 tests (RTMP, FLV, MP4, compositor en GPU, mezclador, config…)
+cargo test                                    # 54 tests (RTMP, FLV, MP4, compositor en GPU, mezclador, config…)
 ```
 
 ## Pendiente
 
-- Escribir en el chat desde NoOBS.
-- Lienzo vertical 9:16 y más filtros (desenfoque, máscara de imagen).
-- Juegos en pantalla completa exclusiva: la captura de Windows no los ve; LoL en «sin bordes» sí.
+- Escribir en el chat desde NoOBS: necesita iniciar sesión (OAuth) en Twitch y en Kick con tu cuenta.
+- Lienzo vertical 9:16 para TikTok/Shorts: un segundo lienzo y codificador con sus propios destinos.
+- Más filtros (desenfoque, máscara de imagen) y filtros de audio por entrada (puerta de ruido, compresor); para el micro
+  ya está NVIDIA Broadcast.
+- Juegos en pantalla completa exclusiva: la captura de Windows no los ve (OBS se inyecta en el juego para eso); LoL en
+  «sin bordes» sí.

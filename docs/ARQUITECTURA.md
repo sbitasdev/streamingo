@@ -53,7 +53,9 @@ DPAPI (`CryptProtectData`) en `%APPDATA%\NoOBS\secrets.bin`. Nunca se escriben e
 
 Estado a 2026-12-10: H0–H6 hechos. El chat se muestra en un panel de la interfaz (Twitch IRC y Kick por Pusher);
 el chat en pantalla sigue siendo el de SSN como fuente web. Añadidos fuera de plan: editor de escenas, fuentes y
-mezclador con clic derecho (`editor.rs`), bitrate adaptativo (`abr.rs`) y micro concreto. Las fuentes web se resolvieron como estaba previsto (Visual de composición + WGC).
+mezclador con clic derecho (`editor.rs`), bitrate adaptativo (`abr.rs`), micro concreto, filtros y croma en el
+shader, chat en pantalla propio (`overlay.rs`, `emotes.rs`), atajos globales (`hotkeys.rs`), repetición instantánea,
+fundido entre escenas, limitador y autoactualización con git (`update.rs`, `scripts/publicar.ps1`). Las fuentes web se resolvieron como estaba previsto (Visual de composición + WGC).
 Desviaciones: la interfaz es Win32 nativa en vez de paneles WebView2, por ligereza; el importador de OBS se adelantó.
 
 - **H0. Base:** workspace Cargo, registro en `%LOCALAPPDATA%\NoOBS\logs`, configuración, CLI `--selftest`.
