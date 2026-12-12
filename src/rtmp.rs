@@ -263,10 +263,7 @@ impl RtmpClient {
     /// Conecta, hace el handshake y deja el flujo publicado con la clave `key`.
     pub fn publish(server: &str, key: &str) -> Result<Self> {
         let url = parse_url(server)?;
-        let addrs: Vec<_> = (url.host.as_str(), url.port)
-            .to_socket_addrs()
-            .with_context(|| format!("no se pudo resolver {}", url.host))?
-            .collect();
+        let addrs: Vec<_> = (url.host.as_str(), url.port).to_socket_addrs().with_context(|| format!("no se pudo resolver {}", url.host))?.collect();
         let mut last_err = anyhow!("{} no tiene direcciones", url.host);
         let mut tcp = None;
         for addr in addrs {
@@ -289,16 +286,8 @@ impl RtmpClient {
         } else {
             Box::new(tcp)
         };
-        let mut client = RtmpClient {
-            io,
-            reader: ChunkReader::new(),
-            stream_id: 0,
-            next_tx: 1.0,
-            window_ack: 2_500_000,
-            last_ack: 0,
-            out: Vec::with_capacity(64 * 1024),
-            bytes_sent: 0,
-        };
+        let mut client =
+            RtmpClient { io, reader: ChunkReader::new(), stream_id: 0, next_tx: 1.0, window_ack: 2_500_000, last_ack: 0, out: Vec::with_capacity(64 * 1024), bytes_sent: 0 };
         client.handshake().context("handshake RTMP")?;
         client.start_publish(&url, key)?;
         Ok(client)
@@ -394,12 +383,7 @@ impl RtmpClient {
         let tx = self.command(
             0,
             "connect",
-            &[Amf::obj(&[
-                ("app", Amf::str(&url.app)),
-                ("type", Amf::str("nonprivate")),
-                ("flashVer", Amf::str("FMLE/3.0 (compatible; NoOBS)")),
-                ("tcUrl", Amf::str(&url.tc_url)),
-            ])],
+            &[Amf::obj(&[("app", Amf::str(&url.app)), ("type", Amf::str("nonprivate")), ("flashVer", Amf::str("FMLE/3.0 (compatible; NoOBS)")), ("tcUrl", Amf::str(&url.tc_url))])],
         )?;
         self.io.flush()?;
         self.wait_reply(Some(tx)).context("connect")?;
@@ -447,12 +431,13 @@ impl RtmpClient {
             match self.reader.read_message(&mut self.io) {
                 Ok(msg) => {
                     if let Some(v) = self.handle(msg)?
-                        && v.first().and_then(Amf::as_str) == Some("onStatus") {
-                            let level = v.get(3).and_then(|i| i.get("level")).and_then(Amf::as_str);
-                            if level == Some("error") {
-                                break Err(anyhow!("el servidor cortó la emisión: {}", describe(&v)));
-                            }
+                        && v.first().and_then(Amf::as_str) == Some("onStatus")
+                    {
+                        let level = v.get(3).and_then(|i| i.get("level")).and_then(Amf::as_str);
+                        if level == Some("error") {
+                            break Err(anyhow!("el servidor cortó la emisión: {}", describe(&v)));
                         }
+                    }
                 }
                 Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => break Ok(()),
                 Err(e) => break Err(e.into()),
@@ -466,11 +451,7 @@ impl RtmpClient {
 fn describe(values: &[Amf]) -> String {
     let info = values.iter().find(|v| v.get("code").is_some());
     match info {
-        Some(i) => format!(
-            "{} {}",
-            i.get("code").and_then(Amf::as_str).unwrap_or(""),
-            i.get("description").and_then(Amf::as_str).unwrap_or("")
-        ),
+        Some(i) => format!("{} {}", i.get("code").and_then(Amf::as_str).unwrap_or(""), i.get("description").and_then(Amf::as_str).unwrap_or("")),
         None => format!("{values:?}"),
     }
 }
@@ -560,7 +541,11 @@ pub(crate) mod tests {
                             match name.as_str() {
                                 "connect" => send(&mut s, 0, &[Amf::str("_result"), tx, Amf::Null, Amf::obj(&[("code", Amf::str("NetConnection.Connect.Success"))])]),
                                 "createStream" => send(&mut s, 0, &[Amf::str("_result"), tx, Amf::Null, Amf::Number(1.0)]),
-                                "publish" => send(&mut s, 1, &[Amf::str("onStatus"), Amf::Number(0.0), Amf::Null, Amf::obj(&[("level", Amf::str("status")), ("code", Amf::str("NetStream.Publish.Start"))])]),
+                                "publish" => send(
+                                    &mut s,
+                                    1,
+                                    &[Amf::str("onStatus"), Amf::Number(0.0), Amf::Null, Amf::obj(&[("level", Amf::str("status")), ("code", Amf::str("NetStream.Publish.Start"))])],
+                                ),
                                 _ => {}
                             }
                             events.push(ServerEvent::Command { _conn: conn, name, args: v });
@@ -592,20 +577,26 @@ pub(crate) mod tests {
     fn publica_contra_servidor_de_prueba() {
         let server = FakeServer::start(1, |_, _| false);
         let mut c = RtmpClient::publish(&server.url(), "clave").unwrap();
-        c.send(&MediaPacket {
-            kind: crate::flv::PacketKind::Audio,
-            timestamp_ms: 20,
-            keyframe: false,
-            is_header: false,
-            data: bytes::Bytes::from_static(b"aac"),
-        })
-        .unwrap();
+        c.send(&MediaPacket { kind: crate::flv::PacketKind::Audio, timestamp_ms: 20, keyframe: false, is_header: false, data: bytes::Bytes::from_static(b"aac") }).unwrap();
         c.flush().unwrap();
         drop(c);
         let events = server.finish();
-        let publish = events.iter().find_map(|e| match e { ServerEvent::Command { name, args, .. } if name == "publish" => Some(args.clone()), _ => None }).unwrap();
+        let publish = events
+            .iter()
+            .find_map(|e| match e {
+                ServerEvent::Command { name, args, .. } if name == "publish" => Some(args.clone()),
+                _ => None,
+            })
+            .unwrap();
         assert_eq!(publish[3].as_str(), Some("clave"));
-        let last = events.iter().rev().find_map(|e| match e { ServerEvent::Media { kind, timestamp, payload, .. } => Some((*kind, *timestamp, payload.clone())), _ => None }).unwrap();
+        let last = events
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                ServerEvent::Media { kind, timestamp, payload, .. } => Some((*kind, *timestamp, payload.clone())),
+                _ => None,
+            })
+            .unwrap();
         assert_eq!(last, (8, 20, b"aac".to_vec()));
     }
 }

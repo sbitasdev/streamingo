@@ -90,12 +90,7 @@ impl AacEncoder {
             unsafe {
                 let sample = MFCreateSample()?;
                 sample.AddBuffer(&MFCreateMemoryBuffer(self.out_size)?)?;
-                let mut out = [MFT_OUTPUT_DATA_BUFFER {
-                    dwStreamID: 0,
-                    pSample: ManuallyDrop::new(Some(sample.clone())),
-                    dwStatus: 0,
-                    pEvents: ManuallyDrop::new(None),
-                }];
+                let mut out = [MFT_OUTPUT_DATA_BUFFER { dwStreamID: 0, pSample: ManuallyDrop::new(Some(sample.clone())), dwStatus: 0, pEvents: ManuallyDrop::new(None) }];
                 let mut status = 0u32;
                 let res = self.transform.ProcessOutput(0, &mut out, &mut status);
                 drop(ManuallyDrop::take(&mut out[0].pSample));

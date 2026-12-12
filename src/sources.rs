@@ -289,7 +289,6 @@ fn camera_loop(gpu: &Gpu, name: &str, latest: &Mutex<Latest>, stop: &AtomicBool)
     }
 }
 
-
 /// Guarda píxeles BGRA en PNG con WIC (capturas del lienzo, comprobaciones).
 pub fn save_png(path: &str, w: u32, h: u32, bgra: &[u8]) -> Result<()> {
     unsafe {

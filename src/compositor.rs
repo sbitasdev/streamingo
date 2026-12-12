@@ -161,13 +161,11 @@ unsafe impl Send for Compositor {}
 fn compile(src: &str, entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {
     let mut code = None;
     let mut errors = None;
-    let res = unsafe {
-        D3DCompile(src.as_ptr() as *const _, src.len(), s!("noobs.hlsl"), None, None, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &mut code, Some(&mut errors))
-    };
+    let res =
+        unsafe { D3DCompile(src.as_ptr() as *const _, src.len(), s!("noobs.hlsl"), None, None, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &mut code, Some(&mut errors)) };
     if let Err(e) = res {
-        let msg = errors
-            .map(|b| unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize())).into_owned() })
-            .unwrap_or_default();
+        let msg =
+            errors.map(|b| unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize())).into_owned() }).unwrap_or_default();
         return Err(anyhow!("error compilando shader: {e} {msg}"));
     }
     code.ok_or_else(|| anyhow!("shader vacío"))
@@ -271,14 +269,7 @@ impl Compositor {
         unsafe {
             ctx.ClearRenderTargetView(rtv, &background);
             ctx.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
-            ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
-                TopLeftX: 0.0,
-                TopLeftY: 0.0,
-                Width: width as f32,
-                Height: height as f32,
-                MinDepth: 0.0,
-                MaxDepth: 1.0,
-            }]));
+            ctx.RSSetViewports(Some(&[D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: width as f32, Height: height as f32, MinDepth: 0.0, MaxDepth: 1.0 }]));
             ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
             ctx.IASetInputLayout(None);
             ctx.VSSetShader(&self.vs, None);
@@ -432,8 +423,11 @@ mod tests {
         // Mitad izquierda azul, mitad derecha blanca; recortamos la izquierda.
         let px: Vec<u8> = (0..8 * 8).flat_map(|i| if i % 8 < 4 { [255, 0, 0, 255] } else { [255, 255, 255, 255] }).collect();
         let tex = texture_from_pixels(&gpu, 8, 8, &px).unwrap();
-        comp.render(&[DrawItem { texture: tex, rect: Rect { x: 0.0, y: 0.0, w: 8.0, h: 8.0 }, crop: Crop { left: 4, ..Default::default() }, opacity: 1.0, filters: Filters::default() }], [0.0; 4])
-            .unwrap();
+        comp.render(
+            &[DrawItem { texture: tex, rect: Rect { x: 0.0, y: 0.0, w: 8.0, h: 8.0 }, crop: Crop { left: 4, ..Default::default() }, opacity: 1.0, filters: Filters::default() }],
+            [0.0; 4],
+        )
+        .unwrap();
         let out = comp.read_pixels().unwrap();
         assert_eq!(at(&out, 8, 0, 0), [255, 255, 255, 255]);
         assert_eq!(at(&out, 8, 7, 7), [255, 255, 255, 255]);

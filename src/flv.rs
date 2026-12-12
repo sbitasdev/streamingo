@@ -57,9 +57,10 @@ pub fn split_annex_b(data: &[u8]) -> Vec<&[u8]> {
         }
     }
     if let Some(s) = start
-        && s < data.len() {
-            nals.push(&data[s..]);
-        }
+        && s < data.len()
+    {
+        nals.push(&data[s..]);
+    }
     nals
 }
 
@@ -118,11 +119,7 @@ pub fn avc_frame(annex_b: &[u8], composition_offset_ms: i32) -> AvcFrame {
         }
     }
     body[0] = if keyframe { 0x17 } else { 0x27 };
-    AvcFrame {
-        header: sps.zip(pps).map(|(s, p)| avc_sequence_header(s, p)),
-        frame: has_picture.then(|| Bytes::from(body)),
-        keyframe,
-    }
+    AvcFrame { header: sps.zip(pps).map(|(s, p)| avc_sequence_header(s, p)), frame: has_picture.then(|| Bytes::from(body)), keyframe }
 }
 
 /// AudioSpecificConfig de AAC-LC.

@@ -5,6 +5,7 @@
 //! va al codificador; el audio va por su propio hilo con el mismo reloj.
 
 use crate::aac::AacEncoder;
+use crate::abr::BitrateController;
 use crate::audio::{self, AudioSource, CHANNELS, SAMPLE_RATE};
 use crate::capture::{self, Target};
 use crate::compositor::{Compositor, DrawItem};
@@ -16,7 +17,6 @@ use crate::gpu::Gpu;
 use crate::output::{Broadcaster, DestStatus, Destination};
 use crate::recorder::Recorder;
 use crate::secrets::Secrets;
-use crate::abr::BitrateController;
 use crate::sources::{self, VideoSource};
 use anyhow::{Context, Result, anyhow, bail};
 use crossbeam_channel::{Receiver, Sender, unbounded};
@@ -736,7 +736,14 @@ impl Inner {
             }
             let comp = self.compositor.lock();
             if tr.frozen.is_none() {
-                let mk = || self.gpu.texture(comp.width, comp.height, windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+                let mk = || {
+                    self.gpu.texture(
+                        comp.width,
+                        comp.height,
+                        windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+                        D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
+                    )
+                };
                 tr.frozen = Some(mk()?);
                 tr.next = Some(mk()?);
             }
@@ -786,15 +793,8 @@ impl Inner {
             .collect::<Result<Vec<_>>>()?;
         let _ = &mut converter;
         let outputs = Arc::new(Outputs::default());
-        let info = StreamInfo {
-            width: v.width,
-            height: v.height,
-            fps: v.fps as f64,
-            video_kbps: v.kbps,
-            audio_kbps: cfg.audio.kbps,
-            sample_rate: SAMPLE_RATE,
-            channels: CHANNELS as u8,
-        };
+        let info =
+            StreamInfo { width: v.width, height: v.height, fps: v.fps as f64, video_kbps: v.kbps, audio_kbps: cfg.audio.kbps, sample_rate: SAMPLE_RATE, channels: CHANNELS as u8 };
         *outputs.headers.lock() = vec![
             MediaPacket { kind: PacketKind::Script, timestamp_ms: 0, keyframe: false, is_header: true, data: flv::metadata(&info) },
             MediaPacket { kind: PacketKind::Audio, timestamp_ms: 0, keyframe: false, is_header: true, data: flv::aac_sequence_header(SAMPLE_RATE, CHANNELS as u8) },
@@ -836,18 +836,7 @@ impl Inner {
         drop(tx);
         let out2 = outputs.clone();
         let router = std::thread::Builder::new().name("reparto".into()).spawn(move || route(rx, &out2))?;
-        *guard = Some(Session {
-            encoder: Some(encoder),
-            stop_audio,
-            mixer,
-            router: Some(router),
-            started,
-            ring,
-            converter,
-            frame: 0,
-            last_slot: -1,
-            outputs: outputs.clone(),
-        });
+        *guard = Some(Session { encoder: Some(encoder), stop_audio, mixer, router: Some(router), started, ring, converter, frame: 0, last_slot: -1, outputs: outputs.clone() });
         Ok(outputs)
     }
 

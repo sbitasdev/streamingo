@@ -39,12 +39,7 @@ pub fn repo_dir() -> Option<PathBuf> {
 }
 
 fn run(program: &Path, args: &[&str], dir: &Path) -> Result<String> {
-    let out = Command::new(program)
-        .args(args)
-        .current_dir(dir)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .with_context(|| format!("no se pudo ejecutar {}", program.display()))?;
+    let out = Command::new(program).args(args).current_dir(dir).creation_flags(CREATE_NO_WINDOW).output().with_context(|| format!("no se pudo ejecutar {}", program.display()))?;
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);

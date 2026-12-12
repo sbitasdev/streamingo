@@ -227,12 +227,8 @@ impl<W: Write + Seek> Muxer<W> {
 
     fn header(&self) -> Vec<u8> {
         let ftyp = bx(b"ftyp", &[b"isom".as_slice(), &0x200u32.to_be_bytes(), b"isom", b"iso6", b"avc1", b"mp41"].concat());
-        let mvhd = full(
-            b"mvhd",
-            0,
-            0,
-            &cat(&[u32s(&[0, 0, VIDEO_TIMESCALE, 0, 0x0001_0000]), vec![0x01, 0x00, 0, 0], vec![0; 8], u32s(&MATRIX), vec![0; 24], u32s(&[AUDIO_TRACK + 1])]),
-        );
+        let mvhd =
+            full(b"mvhd", 0, 0, &cat(&[u32s(&[0, 0, VIDEO_TIMESCALE, 0, 0x0001_0000]), vec![0x01, 0x00, 0, 0], vec![0; 8], u32s(&MATRIX), vec![0; 24], u32s(&[AUDIO_TRACK + 1])]));
         let has_audio = self.asc.is_some();
         let mut moov = vec![mvhd, self.video_trak()];
         if has_audio {
@@ -249,12 +245,7 @@ impl<W: Write + Seek> Muxer<W> {
     }
 
     fn tkhd(id: u32, volume: u16, w: u32, h: u32) -> Vec<u8> {
-        full(
-            b"tkhd",
-            0,
-            3,
-            &cat(&[u32s(&[0, 0, id, 0, 0]), vec![0; 8], vec![0, 0, 0, 0], volume.to_be_bytes().to_vec(), vec![0, 0], u32s(&MATRIX), u32s(&[w << 16, h << 16])]),
-        )
+        full(b"tkhd", 0, 3, &cat(&[u32s(&[0, 0, id, 0, 0]), vec![0; 8], vec![0, 0, 0, 0], volume.to_be_bytes().to_vec(), vec![0, 0], u32s(&MATRIX), u32s(&[w << 16, h << 16])]))
     }
 
     fn mdia(timescale: u32, handler: &[u8; 4], name: &str, header: Vec<u8>, stsd_entry: Vec<u8>) -> Vec<u8> {
@@ -341,11 +332,7 @@ impl<W: Write + Seek> Muxer<W> {
             }
             let traf_v = bx(
                 b"traf",
-                &cat(&[
-                    full(b"tfhd", 0, 0x02_0000, &u32s(&[VIDEO_TRACK])),
-                    full(b"tfdt", 1, 0, &(video[0].dts_ms as u64).to_be_bytes()),
-                    full(b"trun", 1, 0x0F01, &trun_v),
-                ]),
+                &cat(&[full(b"tfhd", 0, 0x02_0000, &u32s(&[VIDEO_TRACK])), full(b"tfdt", 1, 0, &(video[0].dts_ms as u64).to_be_bytes()), full(b"trun", 1, 0x0F01, &trun_v)]),
             );
             let mut parts = vec![mfhd, traf_v];
             if !audio.is_empty() && self.asc.is_some() {
@@ -354,10 +341,7 @@ impl<W: Write + Seek> Muxer<W> {
                     trun_a.extend_from_slice(&u32s(&[1024, a.len() as u32]));
                 }
                 let base = self.audio_base.unwrap_or(0) + self.audio_written;
-                parts.push(bx(
-                    b"traf",
-                    &cat(&[full(b"tfhd", 0, 0x02_0000, &u32s(&[AUDIO_TRACK])), full(b"tfdt", 1, 0, &base.to_be_bytes()), full(b"trun", 0, 0x0301, &trun_a)]),
-                ));
+                parts.push(bx(b"traf", &cat(&[full(b"tfhd", 0, 0x02_0000, &u32s(&[AUDIO_TRACK])), full(b"tfdt", 1, 0, &base.to_be_bytes()), full(b"trun", 0, 0x0301, &trun_a)])));
             }
             bx(b"moof", &cat(&parts))
         };
@@ -424,7 +408,13 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("clip.mp4");
         let headers = [
-            MediaPacket { kind: PacketKind::Video, timestamp_ms: 0, keyframe: true, is_header: true, data: Bytes::from(vec![0x17, 0, 0, 0, 0, 1, 0x64, 0, 0x28, 0xFF, 0xE1, 0, 0, 1, 0, 0]) },
+            MediaPacket {
+                kind: PacketKind::Video,
+                timestamp_ms: 0,
+                keyframe: true,
+                is_header: true,
+                data: Bytes::from(vec![0x17, 0, 0, 0, 0, 1, 0x64, 0, 0x28, 0xFF, 0xE1, 0, 0, 1, 0, 0]),
+            },
             MediaPacket { kind: PacketKind::Audio, timestamp_ms: 0, keyframe: false, is_header: true, data: Bytes::from(vec![0xAF, 0, 0x11, 0x90]) },
         ];
         r.save(&path, &headers, 64, 32, 30, 48000, 2).unwrap();

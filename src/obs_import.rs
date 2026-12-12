@@ -62,11 +62,7 @@ impl<'a> Obs<'a> {
                 self.image_sizes.insert(file, size);
                 size
             }
-            "dshow_input" => st["resolution"]
-                .as_str()
-                .and_then(|r| r.split_once('x'))
-                .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
-                .unwrap_or((1920.0, 1080.0)),
+            "dshow_input" => st["resolution"].as_str().and_then(|r| r.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((1920.0, 1080.0)),
             "scene" => self.scene_size(name),
             _ => self.canvas,
         }
@@ -220,10 +216,7 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
     let j: Value = serde_json::from_str(&text)?;
     let profile_dir = dir.join("basic/profiles").join(profile);
     let ini = std::fs::read_to_string(profile_dir.join("basic.ini")).unwrap_or_default();
-    let canvas = (
-        ini_value(&ini, "BaseCX").and_then(|v| v.parse().ok()).unwrap_or(1920.0),
-        ini_value(&ini, "BaseCY").and_then(|v| v.parse().ok()).unwrap_or(1080.0),
-    );
+    let canvas = (ini_value(&ini, "BaseCX").and_then(|v| v.parse().ok()).unwrap_or(1920.0), ini_value(&ini, "BaseCY").and_then(|v| v.parse().ok()).unwrap_or(1080.0));
     let fps: u32 = ini_value(&ini, "FPSInt").or_else(|| ini_value(&ini, "FPSCommon")).and_then(|v| v.parse().ok()).unwrap_or(60);
     let encoder: Value = std::fs::read_to_string(profile_dir.join("streamEncoder.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
     let kbps = encoder["bitrate"].as_u64().unwrap_or(6000) as u32;
@@ -283,7 +276,14 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
             _ => continue,
         };
         let vol = src["volume"].as_f64().unwrap_or(1.0).max(1e-5);
-        cfg.audio.inputs.push(AudioInputConfig { name: name.to_owned(), kind, gain_db: (20.0 * vol.log10()) as f32, muted: src["muted"].as_bool().unwrap_or(false), delay_ms: (src["sync"].as_i64().unwrap_or(0).max(0) / 1_000_000) as u32, filters: Default::default() });
+        cfg.audio.inputs.push(AudioInputConfig {
+            name: name.to_owned(),
+            kind,
+            gain_db: (20.0 * vol.log10()) as f32,
+            muted: src["muted"].as_bool().unwrap_or(false),
+            delay_ms: (src["sync"].as_i64().unwrap_or(0).max(0) / 1_000_000) as u32,
+            filters: Default::default(),
+        });
     }
     if all.iter().any(|s| s["id"] == "browser_source" && s["settings"]["reroute_audio"].as_bool() == Some(true)) {
         cfg.audio.inputs.push(AudioInputConfig { name: "Fuentes web".into(), kind: AudioKind::Web, gain_db: 0.0, muted: false, delay_ms: 0, filters: Default::default() });
@@ -299,7 +299,13 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
         let st = &svc["settings"];
         let name = st["service"].as_str().unwrap_or("Principal").to_owned();
         let server = st["server"].as_str().unwrap_or("");
-        let server = if server.starts_with("rtmp") { server.to_owned() } else if name.to_lowercase().contains("twitch") { "rtmp://live.twitch.tv/app".into() } else { String::new() };
+        let server = if server.starts_with("rtmp") {
+            server.to_owned()
+        } else if name.to_lowercase().contains("twitch") {
+            "rtmp://live.twitch.tv/app".into()
+        } else {
+            String::new()
+        };
         if !server.is_empty() {
             if let Some(k) = st["key"].as_str().filter(|k| !k.is_empty()) {
                 keys.push((name.clone(), server.clone(), k.to_owned()));
@@ -362,7 +368,12 @@ pub fn run(args: &[String]) -> Result<()> {
     for s in &cfg.scenes {
         println!("  escena «{}»: {} elementos", s.name, s.items.len());
     }
-    println!("  {} fuentes, {} entradas de audio, destinos: {}", cfg.sources.len(), cfg.audio.inputs.len(), cfg.destinations.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", "));
+    println!(
+        "  {} fuentes, {} entradas de audio, destinos: {}",
+        cfg.sources.len(),
+        cfg.audio.inputs.len(),
+        cfg.destinations.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ")
+    );
     for w in &imported.warnings {
         println!("  aviso: {w}");
     }

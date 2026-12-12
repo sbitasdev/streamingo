@@ -61,7 +61,8 @@ pub fn run(args: &[String]) -> Result<()> {
         if let Some(ev) = crate::chat::parse_twitch("@color=#9ACD32;display-name=Rata;emotes=25:3-7 :rata!rata@rata.tmi.twitch.tv PRIVMSG #sbitas :gg Kappa wp") {
             o.publish(&ev);
         }
-        let kick = r##"{"event":"App\\Events\\ChatMessageEvent","data":{"content":"[emote:37226:KEKW] qué jugada","sender":{"username":"kicker","identity":{"color":"#00FFAA"}}}}"##;
+        let kick =
+            r##"{"event":"App\\Events\\ChatMessageEvent","data":{"content":"[emote:37226:KEKW] qué jugada","sender":{"username":"kicker","identity":{"color":"#00FFAA"}}}}"##;
         if let Some(ev) = crate::chat::parse_kick(kick) {
             o.publish(&ev);
         }

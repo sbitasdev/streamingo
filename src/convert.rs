@@ -64,9 +64,7 @@ impl Converter {
             let desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
                 FourCC: 0,
                 ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-                Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
-                    Texture2D: D3D11_TEX2D_VPIV { MipSlice: 0, ArraySlice: 0 },
-                },
+                Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 { Texture2D: D3D11_TEX2D_VPIV { MipSlice: 0, ArraySlice: 0 } },
             };
             let mut view = None;
             unsafe { self.video_device.CreateVideoProcessorInputView(src, &self.enumerator, &desc, Some(&mut view))? };
@@ -83,11 +81,7 @@ impl Converter {
             let dst_rect = RECT { left: dx, top: dy, right: dx + dw, bottom: dy + dh };
             self.video_context.VideoProcessorSetStreamSourceRect(&self.processor, 0, true, Some(&src_rect));
             self.video_context.VideoProcessorSetStreamDestRect(&self.processor, 0, true, Some(&dst_rect));
-            let stream = D3D11_VIDEO_PROCESSOR_STREAM {
-                Enable: true.into(),
-                pInputSurface: std::mem::ManuallyDrop::new(Some(view)),
-                ..Default::default()
-            };
+            let stream = D3D11_VIDEO_PROCESSOR_STREAM { Enable: true.into(), pInputSurface: std::mem::ManuallyDrop::new(Some(view)), ..Default::default() };
             let streams = [stream];
             let res = self.video_context.VideoProcessorBlt(&self.processor, dst, 0, &streams);
             let [mut stream] = streams;

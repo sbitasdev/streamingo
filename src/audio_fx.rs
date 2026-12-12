@@ -121,10 +121,12 @@ mod tests {
 
     fn tone(amp: f32, secs: f32) -> Vec<f32> {
         let n = (secs * SAMPLE_RATE as f32) as usize;
-        (0..n).flat_map(|i| {
-            let v = amp * (i as f32 * 440.0 * std::f32::consts::TAU / SAMPLE_RATE as f32).sin();
-            [v, v]
-        }).collect()
+        (0..n)
+            .flat_map(|i| {
+                let v = amp * (i as f32 * 440.0 * std::f32::consts::TAU / SAMPLE_RATE as f32).sin();
+                [v, v]
+            })
+            .collect()
     }
 
     fn peak(s: &[f32]) -> f32 {

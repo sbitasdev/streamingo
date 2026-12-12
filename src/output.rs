@@ -292,10 +292,7 @@ mod tests {
     #[test]
     fn reconecta_y_reenvia_cabeceras() {
         let server = FakeServer::start(2, |conn, msg_index| conn == 0 && msg_index == 2);
-        let b = Broadcaster::start_with(
-            vec![Destination { name: "prueba".into(), url: server.url(), key: "k".into() }],
-            |_| Duration::from_millis(50),
-        );
+        let b = Broadcaster::start_with(vec![Destination { name: "prueba".into(), url: server.url(), key: "k".into() }], |_| Duration::from_millis(50));
         let st = b.statuses()[0].clone();
         b.push(&pkt(PacketKind::Script, 0, false, true));
         b.push(&pkt(PacketKind::Video, 0, true, true));
@@ -310,11 +307,23 @@ mod tests {
         b.stop();
         let events = server.finish();
         // Segunda conexión: lo primero que llega son metadatos y cabecera, luego un keyframe.
-        let second: Vec<_> = events.iter().filter_map(|e| match e { ServerEvent::Media { conn: 1, kind, payload, .. } => Some((*kind, payload.clone())), _ => None }).collect();
+        let second: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                ServerEvent::Media { conn: 1, kind, payload, .. } => Some((*kind, payload.clone())),
+                _ => None,
+            })
+            .collect();
         assert!(second.len() >= 3, "{second:?}");
         assert_eq!(second[0].0, 18);
         assert_eq!(second[1].0, 9);
-        let first_frame_ts = events.iter().find_map(|e| match e { ServerEvent::Media { conn: 1, kind: 9, timestamp, .. } if *timestamp > 0 => Some(*timestamp), _ => None }).unwrap();
+        let first_frame_ts = events
+            .iter()
+            .find_map(|e| match e {
+                ServerEvent::Media { conn: 1, kind: 9, timestamp, .. } if *timestamp > 0 => Some(*timestamp),
+                _ => None,
+            })
+            .unwrap();
         assert_eq!(first_frame_ts % 500, 0, "debe retomar en un keyframe");
     }
 }

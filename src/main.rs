@@ -68,16 +68,24 @@ fn main() {
         Some("chat") => {
             let mut cfg = config::ChatSettings::default();
             for a in &args[1..] {
-                if let Some(c) = a.strip_prefix("twitch:") { cfg.twitch = Some(c.into()) }
-                if let Some(c) = a.strip_prefix("kick:") { cfg.kick = Some(c.into()) }
-                if let Some(c) = a.strip_prefix("kickid:") { cfg.kick_chatroom_id = c.parse().ok() }
+                if let Some(c) = a.strip_prefix("twitch:") {
+                    cfg.twitch = Some(c.into())
+                }
+                if let Some(c) = a.strip_prefix("kick:") {
+                    cfg.kick = Some(c.into())
+                }
+                if let Some(c) = a.strip_prefix("kickid:") {
+                    cfg.kick_chatroom_id = c.parse().ok()
+                }
             }
             let secs: u64 = std::env::var("NOOBS_CHAT_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(30);
             match chat::start(&cfg) {
                 Some(c) => {
                     let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
                     while let Some(left) = end.checked_duration_since(std::time::Instant::now()) {
-                        if let Ok(ev) = c.rx.recv_timeout(left) { println!("{ev:?}") }
+                        if let Ok(ev) = c.rx.recv_timeout(left) {
+                            println!("{ev:?}")
+                        }
                     }
                     Ok(())
                 }

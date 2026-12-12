@@ -38,17 +38,7 @@ pub struct Options {
 
 impl Options {
     pub fn parse(args: &[String]) -> Result<Self> {
-        let mut o = Options {
-            secs: 10,
-            width: 1920,
-            height: 1080,
-            fps: 30,
-            kbps: 6000,
-            audio_kbps: 160,
-            audio: Vec::new(),
-            flv: None,
-            rtmp: Vec::new(),
-        };
+        let mut o = Options { secs: 10, width: 1920, height: 1080, fps: 30, kbps: 6000, audio_kbps: 160, audio: Vec::new(), flv: None, rtmp: Vec::new() };
         let mut it = args.iter();
         while let Some(a) = it.next() {
             let mut val = || it.next().cloned().with_context(|| format!("falta el valor de {a}"));
@@ -156,13 +146,7 @@ pub fn run(o: Options) -> Result<()> {
     };
     let mut headers = vec![MediaPacket { kind: PacketKind::Script, timestamp_ms: 0, keyframe: false, is_header: true, data: flv::metadata(&info) }];
     if has_audio {
-        headers.push(MediaPacket {
-            kind: PacketKind::Audio,
-            timestamp_ms: 0,
-            keyframe: false,
-            is_header: true,
-            data: flv::aac_sequence_header(SAMPLE_RATE, CHANNELS as u8),
-        });
+        headers.push(MediaPacket { kind: PacketKind::Audio, timestamp_ms: 0, keyframe: false, is_header: true, data: flv::aac_sequence_header(SAMPLE_RATE, CHANNELS as u8) });
     }
 
     let flv_path = o.flv.clone();
@@ -291,10 +275,7 @@ pub fn run(o: Options) -> Result<()> {
     encoder.stop();
     let (vframes, aframes, bytes) = output.join().map_err(|_| anyhow::anyhow!("el hilo de salida falló"))??;
     let secs = start.elapsed().as_secs_f64();
-    println!(
-        "Hecho: {vframes} frames de vídeo y {aframes} de audio ({:.0} kbps de media), {dropped} descartados, {late} tarde.",
-        bytes as f64 * 8.0 / 1000.0 / secs,
-    );
+    println!("Hecho: {vframes} frames de vídeo y {aframes} de audio ({:.0} kbps de media), {dropped} descartados, {late} tarde.", bytes as f64 * 8.0 / 1000.0 / secs,);
     for st in &statuses {
         let state = match &*st.state.lock() {
             DestState::Live | DestState::Stopped => "bien".to_string(),

@@ -52,10 +52,7 @@ pub fn handshake(stream: &mut TcpStream) -> Result<Option<String>> {
         stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")?;
         bail!("falta Sec-WebSocket-Key");
     };
-    let mut resp = format!(
-        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n",
-        accept_key(&key)
-    );
+    let mut resp = format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n", accept_key(&key));
     if let Some(p) = &protocol {
         resp.push_str(&format!("Sec-WebSocket-Protocol: {p}\r\n"));
     }

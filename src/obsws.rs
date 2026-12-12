@@ -307,8 +307,14 @@ fn request(engine: &Engine, kind: &str, data: &Value) -> ReqResult {
         }
         "GetInputList" => {
             let filter = data["inputKind"].as_str();
-            let mut inputs: Vec<Value> = cfg.sources.iter().map(|s| json!({ "inputName": s.name, "inputUuid": s.name, "inputKind": input_kind(&s.kind), "unversionedInputKind": input_kind(&s.kind) })).collect();
-            inputs.extend(cfg.audio.inputs.iter().map(|a| json!({ "inputName": a.name, "inputUuid": a.name, "inputKind": audio_kind(&a.kind), "unversionedInputKind": audio_kind(&a.kind) })));
+            let mut inputs: Vec<Value> = cfg
+                .sources
+                .iter()
+                .map(|s| json!({ "inputName": s.name, "inputUuid": s.name, "inputKind": input_kind(&s.kind), "unversionedInputKind": input_kind(&s.kind) }))
+                .collect();
+            inputs.extend(
+                cfg.audio.inputs.iter().map(|a| json!({ "inputName": a.name, "inputUuid": a.name, "inputKind": audio_kind(&a.kind), "unversionedInputKind": audio_kind(&a.kind) })),
+            );
             if let Some(f) = filter {
                 inputs.retain(|i| i["inputKind"] == f);
             }
@@ -385,7 +391,11 @@ fn request(engine: &Engine, kind: &str, data: &Value) -> ReqResult {
         }
         "ToggleStream" => {
             let active = engine.is_streaming();
-            if active { engine.stop_stream() } else { engine.start_stream().map_err(fail)? }
+            if active {
+                engine.stop_stream()
+            } else {
+                engine.start_stream().map_err(fail)?
+            }
             Ok(json!({ "outputActive": !active }))
         }
         "GetReplayBufferStatus" => Ok(json!({ "outputActive": engine.is_replay_active() })),
@@ -399,7 +409,11 @@ fn request(engine: &Engine, kind: &str, data: &Value) -> ReqResult {
         }
         "ToggleReplayBuffer" => {
             let active = engine.is_replay_active();
-            if active { engine.stop_replay() } else { engine.start_replay().map_err(fail)? }
+            if active {
+                engine.stop_replay()
+            } else {
+                engine.start_replay().map_err(fail)?
+            }
             Ok(json!({ "outputActive": !active }))
         }
         "SaveReplayBuffer" => {

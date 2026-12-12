@@ -14,14 +14,16 @@ use crate::gpu::Gpu;
 use crate::sources::VideoSource;
 use anyhow::{Context, Result, anyhow};
 use parking_lot::Mutex;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 use webview2_com::Microsoft::Web::WebView2::Win32 as wv;
-use std::cell::Cell;
-use std::rc::Rc;
-use webview2_com::{CoreWebView2EnvironmentOptions, CreateCoreWebView2CompositionControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler};
+use webview2_com::{
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2CompositionControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler,
+};
 use windows::Foundation::Numerics::Vector2;
 use windows::Graphics::Capture::GraphicsCaptureItem;
 use windows::UI::Composition::{Compositor, Visual};

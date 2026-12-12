@@ -61,15 +61,7 @@ pub fn startup() -> Result<()> {
 
 fn variant_u32(v: u32) -> VARIANT {
     VARIANT {
-        Anonymous: VARIANT_0 {
-            Anonymous: ManuallyDrop::new(VARIANT_0_0 {
-                vt: VT_UI4,
-                wReserved1: 0,
-                wReserved2: 0,
-                wReserved3: 0,
-                Anonymous: VARIANT_0_0_0 { ulVal: v },
-            }),
-        },
+        Anonymous: VARIANT_0 { Anonymous: ManuallyDrop::new(VARIANT_0_0 { vt: VT_UI4, wReserved1: 0, wReserved2: 0, wReserved3: 0, Anonymous: VARIANT_0_0_0 { ulVal: v } }) },
     }
 }
 
@@ -84,14 +76,7 @@ fn find_encoders() -> Result<Vec<IMFActivate>> {
     let mut list: *mut Option<IMFActivate> = std::ptr::null_mut();
     let mut count = 0u32;
     unsafe {
-        MFTEnumEx(
-            MFT_CATEGORY_VIDEO_ENCODER,
-            MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
-            Some(&input),
-            Some(&output),
-            &mut list,
-            &mut count,
-        )?;
+        MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER, Some(&input), Some(&output), &mut list, &mut count)?;
         let mut out = Vec::new();
         for i in 0..count as usize {
             if let Some(a) = (*list.add(i)).take() {
@@ -223,7 +208,9 @@ fn configure(gpu: &Gpu, cfg: &VideoConfig, activate: &IMFActivate) -> Result<Mft
         transform.SetInputType(0, &input, 0).context("tipo de entrada NV12")?;
         // Por si el codificador rehace el control de bitrate al fijar los tipos.
         if let Some(codec) = &codec {
-            for (api, v) in [(&CODECAPI_AVEncCommonMeanBitRate, cfg.kbps * 1000), (&CODECAPI_AVEncCommonMaxBitRate, cfg.kbps * 1000), (&CODECAPI_AVEncCommonBufferSize, cfg.kbps * 1000)] {
+            for (api, v) in
+                [(&CODECAPI_AVEncCommonMeanBitRate, cfg.kbps * 1000), (&CODECAPI_AVEncCommonMaxBitRate, cfg.kbps * 1000), (&CODECAPI_AVEncCommonBufferSize, cfg.kbps * 1000)]
+            {
                 if let Err(e) = codec.SetValue(api, &variant_u32(v)) {
                     log::warn!("bitrate tras los tipos: {e}");
                 }
@@ -247,27 +234,25 @@ impl VideoEncoder {
         let gpu = gpu.clone();
         let kbps = Arc::new(AtomicU32::new(cfg.kbps));
         let wanted = kbps.clone();
-        let thread = std::thread::Builder::new()
-            .name("codificador".into())
-            .spawn(move || {
-                let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-                let mft = match create_mft(&gpu, &cfg) {
-                    Ok((mft, name)) => {
-                        let _ = ready_tx.send(Ok(name));
-                        mft
-                    }
-                    Err(e) => {
-                        let _ = ready_tx.send(Err(e));
-                        return;
-                    }
-                };
-                if let Err(e) = run(&mft, &cfg, &rx, &wanted, &mut on_frame) {
-                    log::error!("codificador: {e:#}");
+        let thread = std::thread::Builder::new().name("codificador".into()).spawn(move || {
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            let mft = match create_mft(&gpu, &cfg) {
+                Ok((mft, name)) => {
+                    let _ = ready_tx.send(Ok(name));
+                    mft
                 }
-                unsafe {
-                    let _ = mft.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+                Err(e) => {
+                    let _ = ready_tx.send(Err(e));
+                    return;
                 }
-            })?;
+            };
+            if let Err(e) = run(&mft, &cfg, &rx, &wanted, &mut on_frame) {
+                log::error!("codificador: {e:#}");
+            }
+            unsafe {
+                let _ = mft.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+            }
+        })?;
         let name = ready_rx.recv().map_err(|_| anyhow!("el hilo del codificador terminó"))??;
         log::info!("codificador: {name} ({}x{}@{} {} kbps)", log_cfg.width, log_cfg.height, log_cfg.fps, log_cfg.kbps);
         Ok(Self { tx, kbps, thread: Some(thread), name })
@@ -365,12 +350,7 @@ fn take_output(mft: &Mft) -> Result<Option<EncodedFrame>> {
             s.AddBuffer(&MFCreateMemoryBuffer(mft.output_size)?)?;
             Some(s)
         };
-        let mut out = [MFT_OUTPUT_DATA_BUFFER {
-            dwStreamID: 0,
-            pSample: ManuallyDrop::new(own_sample),
-            dwStatus: 0,
-            pEvents: ManuallyDrop::new(None),
-        }];
+        let mut out = [MFT_OUTPUT_DATA_BUFFER { dwStreamID: 0, pSample: ManuallyDrop::new(own_sample), dwStatus: 0, pEvents: ManuallyDrop::new(None) }];
         let mut status = 0u32;
         let res = mft.transform.ProcessOutput(0, &mut out, &mut status);
         let sample = ManuallyDrop::take(&mut out[0].pSample);

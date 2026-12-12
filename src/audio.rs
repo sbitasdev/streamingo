@@ -198,11 +198,7 @@ fn pick_process(procs: &[(u32, u32, String)], session_pids: &[u32], exe: &str) -
         return Some(pid);
     }
     let matching: Vec<_> = procs.iter().filter(|(_, _, n)| n.eq_ignore_ascii_case(exe)).collect();
-    matching
-        .iter()
-        .find(|(_, parent, _)| !matching.iter().any(|(pid, _, _)| pid == parent))
-        .or(matching.first())
-        .map(|(pid, _, _)| *pid)
+    matching.iter().find(|(_, parent, _)| !matching.iter().any(|(pid, _, _)| pid == parent)).or(matching.first()).map(|(pid, _, _)| *pid)
 }
 
 /// Procesos con una sesión de audio en el dispositivo de salida por defecto.
@@ -248,10 +244,7 @@ fn process_loopback_client(pid: u32) -> Result<IAudioClient> {
     let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
         ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
         Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
-            ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
-                TargetProcessId: pid,
-                ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
-            },
+            ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS { TargetProcessId: pid, ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE },
         },
     };
     // ManuallyDrop: el blob apunta a `params` (en la pila); PropVariantClear intentaría liberarlo.
@@ -262,20 +255,13 @@ fn process_loopback_client(pid: u32) -> Result<IAudioClient> {
                 wReserved1: 0,
                 wReserved2: 0,
                 wReserved3: 0,
-                Anonymous: PROPVARIANT_0_0_0 {
-                    blob: BLOB {
-                        cbSize: std::mem::size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
-                        pBlobData: &mut params as *mut _ as *mut u8,
-                    },
-                },
+                Anonymous: PROPVARIANT_0_0_0 { blob: BLOB { cbSize: std::mem::size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32, pBlobData: &mut params as *mut _ as *mut u8 } },
             }),
         },
     });
     let (tx, rx) = std::sync::mpsc::channel();
     let handler: IActivateAudioInterfaceCompletionHandler = Activated(Mutex::new(Some(tx))).into();
-    let op = unsafe {
-        ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&*prop as *const _), &handler)?
-    };
+    let op = unsafe { ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&*prop as *const _), &handler)? };
     rx.recv_timeout(Duration::from_secs(5)).map_err(|_| anyhow!("Windows no respondió al pedir el audio del proceso"))?;
     let mut hr = windows::core::HRESULT(0);
     let mut unk: Option<IUnknown> = None;

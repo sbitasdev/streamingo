@@ -113,7 +113,11 @@ fn serve(mut s: Throttled, path: &PathBuf) -> Result<u64> {
                 match v.first().and_then(Amf::as_str) {
                     Some("connect") => reply(&mut s, 0, &[Amf::str("_result"), tx, Amf::Null, Amf::obj(&[("code", Amf::str("NetConnection.Connect.Success"))])])?,
                     Some("createStream") => reply(&mut s, 0, &[Amf::str("_result"), tx, Amf::Null, Amf::Number(1.0)])?,
-                    Some("publish") => reply(&mut s, 1, &[Amf::str("onStatus"), Amf::Number(0.0), Amf::Null, Amf::obj(&[("level", Amf::str("status")), ("code", Amf::str("NetStream.Publish.Start"))])])?,
+                    Some("publish") => reply(
+                        &mut s,
+                        1,
+                        &[Amf::str("onStatus"), Amf::Number(0.0), Amf::Null, Amf::obj(&[("level", Amf::str("status")), ("code", Amf::str("NetStream.Publish.Start"))])],
+                    )?,
                     _ => {}
                 }
             }

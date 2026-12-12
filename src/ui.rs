@@ -19,7 +19,9 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetKeyState, HOT_KEY_MODIFIERS, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey, VK_MENU, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetKeyState, HOT_KEY_MODIFIERS, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey, VK_MENU, VK_SHIFT,
+};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, w};
@@ -110,16 +112,7 @@ impl Preview {
         };
         let swapchain = unsafe { factory.CreateSwapChainForHwnd(&gpu.device, hwnd, &desc, None, None)? };
         let red: Vec<u8> = (0..16).flat_map(|_| [40u8, 60, 255, 255]).collect();
-        Ok(Self {
-            hwnd,
-            swapchain,
-            rtv: None,
-            size: (0, 0),
-            comp: Compositor::new(gpu, 2, 2)?,
-            outline: texture_from_pixels(gpu, 4, 4, &red)?,
-            selected: None,
-            drag: None,
-        })
+        Ok(Self { hwnd, swapchain, rtv: None, size: (0, 0), comp: Compositor::new(gpu, 2, 2)?, outline: texture_from_pixels(gpu, 4, 4, &red)?, selected: None, drag: None })
     }
 
     fn client_size(&self) -> (u32, u32) {
@@ -198,13 +191,7 @@ impl Preview {
         {
             return Some((sel, DragMode::Resize));
         }
-        scene
-            .items
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, it)| it.visible && cx >= it.x && cx <= it.x + it.w && cy >= it.y && cy <= it.y + it.h)
-            .map(|(i, _)| (i, DragMode::Move))
+        scene.items.iter().enumerate().rev().find(|(_, it)| it.visible && cx >= it.x && cx <= it.x + it.w && cy >= it.y && cy <= it.y + it.h).map(|(i, _)| (i, DragMode::Move))
     }
 }
 
@@ -439,7 +426,8 @@ impl App {
                     let t = wide(&it.source);
                     let mut lvi = LVITEMW { mask: LVIF_TEXT, iItem: row as i32, pszText: windows::core::PWSTR(t.as_ptr() as *mut _), ..Default::default() };
                     SendMessageW(lv, LVM_INSERTITEMW, None, Some(LPARAM(&mut lvi as *mut _ as isize)));
-                    let state = LVITEMW { stateMask: LVIS_STATEIMAGEMASK, state: LIST_VIEW_ITEM_STATE_FLAGS(((if it.visible { 2 } else { 1 }) << 12) as u32), ..Default::default() };
+                    let state =
+                        LVITEMW { stateMask: LVIS_STATEIMAGEMASK, state: LIST_VIEW_ITEM_STATE_FLAGS(((if it.visible { 2 } else { 1 }) << 12) as u32), ..Default::default() };
                     SendMessageW(lv, LVM_SETITEMSTATE, Some(WPARAM(row)), Some(LPARAM(&state as *const _ as isize)));
                 }
             }
@@ -536,9 +524,10 @@ impl App {
                 let visible = (nm.uNewState & LVIS_STATEIMAGEMASK.0) >> 12 == 2;
                 let cfg = self.engine.config();
                 if let Some(it) = cfg.scene(&cfg.current_scene).and_then(|s| s.items.get(index))
-                    && let Err(e) = self.engine.set_item_visible(&cfg.current_scene, &it.source, visible) {
-                        message_box(self.hwnd, &format!("{e:#}"));
-                    }
+                    && let Err(e) = self.engine.set_item_visible(&cfg.current_scene, &it.source, visible)
+                {
+                    message_box(self.hwnd, &format!("{e:#}"));
+                }
             }
             if nm.uNewState & LVIS_SELECTED.0 != 0
                 && let Some(p) = &mut self.preview
@@ -725,7 +714,15 @@ impl App {
                 mk(w!("EDIT"), &d.url, WS_BORDER | WINDOW_STYLE(ES_AUTOHSCROLL as u32), ID_KEY_URL + i, pad + self.px(115), y, w - 2 * pad - self.px(130));
                 let hint = if secrets.has(&d.name) { "clave guardada ✓ — escribe otra para cambiarla" } else { "sin clave: pégala aquí" };
                 mk(w!("STATIC"), hint, WINDOW_STYLE(0), 0, pad, y + self.px(28), self.px(260));
-                mk(w!("EDIT"), "", WS_BORDER | WINDOW_STYLE((ES_PASSWORD | ES_AUTOHSCROLL) as u32), ID_KEY_EDIT + i, pad + self.px(270), y + self.px(28), w - 2 * pad - self.px(285));
+                mk(
+                    w!("EDIT"),
+                    "",
+                    WS_BORDER | WINDOW_STYLE((ES_PASSWORD | ES_AUTOHSCROLL) as u32),
+                    ID_KEY_EDIT + i,
+                    pad + self.px(270),
+                    y + self.px(28),
+                    w - 2 * pad - self.px(285),
+                );
             }
             let save = mk(w!("BUTTON"), "Guardar", WINDOW_STYLE(BS_DEFPUSHBUTTON as u32), ID_KEY_SAVE, w - pad - self.px(130), h - self.px(80), self.px(110));
             let _ = MoveWindow(save, w - pad - self.px(130), h - self.px(80), self.px(110), self.px(30), true);
@@ -1041,22 +1038,7 @@ pub fn run() -> Result<()> {
         let _ = SetWindowPos(hwnd, None, 0, 0, (1400.0 * scale) as i32, (900.0 * scale) as i32, SWP_NOMOVE | SWP_NOZORDER);
     }
     let font = unsafe {
-        CreateFontW(
-            -(15.0 * scale) as i32,
-            0,
-            0,
-            0,
-            FW_NORMAL.0 as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY,
-            0,
-            w!("Segoe UI"),
-        )
+        CreateFontW(-(15.0 * scale) as i32, 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI"))
     };
     let events = engine.subscribe();
     let app_box = Box::new(App {
@@ -1411,7 +1393,11 @@ impl App {
         let n = cfg.scene(&cfg.current_scene).map_or(0, |s| s.items.len());
         if index < n {
             let row = n - 1 - index;
-            let st = LVITEMW { stateMask: LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0), state: LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0), ..Default::default() };
+            let st = LVITEMW {
+                stateMask: LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0),
+                state: LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0),
+                ..Default::default()
+            };
             self.updating = true;
             unsafe { SendMessageW(item(self.hwnd, ID_SOURCES), LVM_SETITEMSTATE, Some(WPARAM(row)), Some(LPARAM(&st as *const _ as isize))) };
             self.updating = false;
@@ -1593,7 +1579,10 @@ impl App {
                     let kind = SourceKind::Web { url, width: w as u32, height: h as u32, css: None, shutdown: false };
                     add_new(self, SourceConfig { name: "Chat en pantalla".into(), kind }, rect)?;
                     if self.chat.is_none() {
-                        message_box(self.hwnd, "Añadido. Para que salgan mensajes, pon tus canales en la configuración: \"chat\": { \"twitch\": \"tu_canal\", \"kick\": \"tu_canal\" } y pulsa Recargar.");
+                        message_box(
+                            self.hwnd,
+                            "Añadido. Para que salgan mensajes, pon tus canales en la configuración: \"chat\": { \"twitch\": \"tu_canal\", \"kick\": \"tu_canal\" } y pulsa Recargar.",
+                        );
                     }
                 }
                 _ if (MENU_EXISTING..MENU_EXISTING + 100).contains(&cmd) => {
@@ -1630,7 +1619,9 @@ impl App {
                     let i = index.unwrap();
                     let it = current.clone().unwrap();
                     let [l, t, r, b] = it.crop;
-                    let Some(text) = self.ask("Recortar", "Píxeles de la fuente a recortar: izquierda, arriba, derecha, abajo", &format!("{l}, {t}, {r}, {b}")) else { return Ok(()) };
+                    let Some(text) = self.ask("Recortar", "Píxeles de la fuente a recortar: izquierda, arriba, derecha, abajo", &format!("{l}, {t}, {r}, {b}")) else {
+                        return Ok(());
+                    };
                     let crop = editor::parse_crop(&text).ok_or_else(|| anyhow::anyhow!("escribe cuatro números separados por comas, por ejemplo 0, 40, 0, 0"))?;
                     let size = self.engine.source_size(&it.source);
                     let rect = editor::recrop_rect((it.x, it.y, it.w, it.h), it.crop, crop, size);
@@ -1791,7 +1782,11 @@ impl App {
                     self.edit(|c| editor::rename_scene(c, &old, &new))?;
                 }
                 MENU_SCENE_FADE => {
-                    let Some(v) = self.ask("Fundido", "Duración del fundido al cambiar de escena, en milisegundos (0 = corte seco, máximo 5000):", &cfg.video.transition_ms.to_string()) else { return Ok(()) };
+                    let Some(v) =
+                        self.ask("Fundido", "Duración del fundido al cambiar de escena, en milisegundos (0 = corte seco, máximo 5000):", &cfg.video.transition_ms.to_string())
+                    else {
+                        return Ok(());
+                    };
                     let ms: u32 = v.trim_end_matches("ms").trim().parse().map_err(|_| anyhow::anyhow!("«{v}» no es un número de milisegundos"))?;
                     self.edit(|c| {
                         c.video.transition_ms = ms.min(5000);
@@ -1949,7 +1944,10 @@ impl App {
                     set_kind(self, AudioKind::Mic { device: Some(id.clone()) })?;
                 }
                 MENU_AUDIO_VOLUME => {
-                    let Some(v) = self.ask("Volumen", &format!("Volumen de «{name}» en dB (0 = sin cambio, −6 = la mitad, +6 = el doble):"), &format!("{:.1}", input.gain_db)) else { return Ok(()) };
+                    let Some(v) = self.ask("Volumen", &format!("Volumen de «{name}» en dB (0 = sin cambio, −6 = la mitad, +6 = el doble):"), &format!("{:.1}", input.gain_db))
+                    else {
+                        return Ok(());
+                    };
                     let db: f32 = v.replace(',', ".").replace('−', "-").trim_end_matches("dB").trim().parse().map_err(|_| anyhow::anyhow!("«{v}» no es un número"))?;
                     self.engine.set_audio_volume_db(&name, db)?;
                 }
@@ -1960,15 +1958,28 @@ impl App {
                         MENU_AUDIO_COMP => f.compressor = if f.compressor.is_some() { None } else { Some(Default::default()) },
                         MENU_AUDIO_GATE_TUNE => {
                             let g = f.gate.unwrap_or_default();
-                            let Some(v) = self.ask("Puerta de ruido", "Umbral en dB (−60 a 0; más alto = corta más) y espera en ms antes de cerrar:", &format!("{}, {}", g.threshold_db, g.hold_ms)) else { return Ok(()) };
+                            let Some(v) = self.ask(
+                                "Puerta de ruido",
+                                "Umbral en dB (−60 a 0; más alto = corta más) y espera en ms antes de cerrar:",
+                                &format!("{}, {}", g.threshold_db, g.hold_ms),
+                            ) else {
+                                return Ok(());
+                            };
                             let n = parse_numbers(&v, 2).ok_or_else(|| anyhow::anyhow!("escribe dos números, por ejemplo -45, 200"))?;
                             f.gate = Some(crate::audio_fx::Gate { threshold_db: n[0].clamp(-90.0, 0.0), hold_ms: n[1].clamp(0.0, 2000.0) });
                         }
                         _ => {
                             let c = f.compressor.unwrap_or_default();
-                            let Some(v) = self.ask("Compresor", "Umbral en dB, proporción (4 = 4:1) y ganancia de compensación en dB:", &format!("{}, {}, {}", c.threshold_db, c.ratio, c.makeup_db)) else { return Ok(()) };
+                            let Some(v) = self.ask(
+                                "Compresor",
+                                "Umbral en dB, proporción (4 = 4:1) y ganancia de compensación en dB:",
+                                &format!("{}, {}, {}", c.threshold_db, c.ratio, c.makeup_db),
+                            ) else {
+                                return Ok(());
+                            };
                             let n = parse_numbers(&v, 3).ok_or_else(|| anyhow::anyhow!("escribe tres números, por ejemplo -18, 4, 3"))?;
-                            f.compressor = Some(crate::audio_fx::Compressor { threshold_db: n[0].clamp(-60.0, 0.0), ratio: n[1].clamp(1.0, 20.0), makeup_db: n[2].clamp(-20.0, 20.0) });
+                            f.compressor =
+                                Some(crate::audio_fx::Compressor { threshold_db: n[0].clamp(-60.0, 0.0), ratio: n[1].clamp(1.0, 20.0), makeup_db: n[2].clamp(-20.0, 20.0) });
                         }
                     }
                     self.edit(|c| {
@@ -2089,7 +2100,6 @@ fn strip_css_header(text: &str) -> String {
 
 // ------------------------------------------------------------------ autoactualización
 
-
 impl App {
     /// Se llama en cada tick: comprueba de vez en cuando, muestra el botón y reinicia
     /// cuando la versión nueva está compilada (nunca en directo ni grabando).
@@ -2151,7 +2161,10 @@ impl App {
             message_box(self.hwnd, "Termina la emisión y la grabación antes de actualizar.");
             return;
         }
-        let q = wide(&format!("¿Actualizar NoOBS de {} a {tag}?\n\nSe descarga y se compila en segundo plano (unos minutos); mientras tanto puedes seguir usándolo. Al terminar, NoOBS se reinicia solo.", crate::update::CURRENT));
+        let q = wide(&format!(
+            "¿Actualizar NoOBS de {} a {tag}?\n\nSe descarga y se compila en segundo plano (unos minutos); mientras tanto puedes seguir usándolo. Al terminar, NoOBS se reinicia solo.",
+            crate::update::CURRENT
+        ));
         if unsafe { MessageBoxW(Some(self.hwnd), &q, w!("NoOBS"), MB_YESNO | MB_ICONQUESTION) } != IDYES {
             return;
         }

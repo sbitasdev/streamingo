@@ -45,9 +45,7 @@ impl Capture {
         let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
         let item: GraphicsCaptureItem = unsafe {
             match target {
-                Target::PrimaryMonitor => {
-                    interop.CreateForMonitor(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY))
-                }
+                Target::PrimaryMonitor => interop.CreateForMonitor(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)),
                 Target::Monitor(m) => interop.CreateForMonitor(m),
                 Target::Window(w) => interop.CreateForWindow(w),
                 Target::Item(item) => Ok(item),
@@ -55,12 +53,7 @@ impl Capture {
         }
         .context("no se pudo crear el elemento de captura")?;
         let size = item.Size()?;
-        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
-            &gpu.winrt_device,
-            DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            2,
-            size,
-        )?;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&gpu.winrt_device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)?;
         let session = pool.CreateCaptureSession(&item)?;
         // Sin el borde amarillo de captura y con cursor. Si el sistema no lo permite, se sigue igual.
         let _ = session.SetIsBorderRequired(false);
@@ -138,7 +131,9 @@ pub fn monitors() -> Vec<HMONITOR> {
 pub fn list_windows() -> Vec<(HWND, String, String)> {
     use windows::Win32::Foundation::{CloseHandle, LPARAM};
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
-    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GWL_EXSTYLE, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_TOOLWINDOW};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GWL_EXSTYLE, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_TOOLWINDOW,
+    };
     use windows::core::{BOOL, PWSTR};
     unsafe extern "system" fn cb(hwnd: HWND, data: LPARAM) -> BOOL {
         unsafe {

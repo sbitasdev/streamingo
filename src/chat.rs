@@ -26,8 +26,17 @@ pub enum Platform {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChatEvent {
     /// `text` lleva los emotes como su nombre (KEKW); `emotes` dice dónde están, para pintarlos.
-    Message { platform: Platform, user: String, color: Option<String>, text: String, emotes: Vec<Emote> },
-    Status { platform: Platform, text: String },
+    Message {
+        platform: Platform,
+        user: String,
+        color: Option<String>,
+        text: String,
+        emotes: Vec<Emote>,
+    },
+    Status {
+        platform: Platform,
+        text: String,
+    },
 }
 
 /// Un emote dentro del texto: caracteres `start..end` (no bytes) y su imagen.
@@ -234,7 +243,13 @@ pub fn parse_kick(raw: &str) -> Option<ChatEvent> {
     };
     let sender = &data["sender"];
     let (text, emotes) = strip_kick_emotes(data["content"].as_str().unwrap_or(""));
-    Some(ChatEvent::Message { platform: Platform::Kick, user: sender["username"].as_str()?.to_owned(), color: sender["identity"]["color"].as_str().map(str::to_owned), text, emotes })
+    Some(ChatEvent::Message {
+        platform: Platform::Kick,
+        user: sender["username"].as_str()?.to_owned(),
+        color: sender["identity"]["color"].as_str().map(str::to_owned),
+        text,
+        emotes,
+    })
 }
 
 /// Pide el id del chatroom a la API pública de Kick.
@@ -324,7 +339,10 @@ mod tests {
     #[test]
     fn mensaje_de_twitch() {
         let l = "@badge-info=;color=#FF4500;display-name=Sbitas;emotes=;id=1 :sbitas!sbitas@sbitas.tmi.twitch.tv PRIVMSG #sbitas :hola chat";
-        assert_eq!(parse_twitch(l), Some(ChatEvent::Message { platform: Platform::Twitch, user: "Sbitas".into(), color: Some("#FF4500".into()), text: "hola chat".into(), emotes: vec![] }));
+        assert_eq!(
+            parse_twitch(l),
+            Some(ChatEvent::Message { platform: Platform::Twitch, user: "Sbitas".into(), color: Some("#FF4500".into()), text: "hola chat".into(), emotes: vec![] })
+        );
         let e = "@color=;display-name=Ana;emotes=25:0-4,12-16/emotesv2_ab12:6-10 :ana!ana@ana.tmi.twitch.tv PRIVMSG #sbitas :Kappa Keepo Kappa";
         let Some(ChatEvent::Message { emotes, .. }) = parse_twitch(e) else { panic!() };
         let spans: Vec<_> = emotes.iter().map(|e| (e.start, e.end)).collect();
@@ -345,7 +363,16 @@ mod tests {
     #[test]
     fn mensaje_de_kick() {
         let raw = r##"{"event":"App\\Events\\ChatMessageEvent","data":"{\"content\":\"gg [emote:37226:KEKW] wp\",\"sender\":{\"username\":\"Yugueross__\",\"identity\":{\"color\":\"#FF283A\"}}}","channel":"chatrooms.1.v2"}"##;
-        assert_eq!(parse_kick(raw), Some(ChatEvent::Message { platform: Platform::Kick, user: "Yugueross__".into(), color: Some("#FF283A".into()), text: "gg KEKW wp".into(), emotes: vec![Emote { start: 3, end: 7, url: "https://files.kick.com/emotes/37226/fullsize".into() }] }));
+        assert_eq!(
+            parse_kick(raw),
+            Some(ChatEvent::Message {
+                platform: Platform::Kick,
+                user: "Yugueross__".into(),
+                color: Some("#FF283A".into()),
+                text: "gg KEKW wp".into(),
+                emotes: vec![Emote { start: 3, end: 7, url: "https://files.kick.com/emotes/37226/fullsize".into() }]
+            })
+        );
         assert_eq!(parse_kick(r#"{"event":"pusher:pong","data":{}}"#), None);
     }
 }

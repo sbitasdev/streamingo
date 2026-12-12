@@ -69,7 +69,9 @@ pub enum AudioKind {
         device: Option<String>,
     },
     Desktop,
-    App { exe: String },
+    App {
+        exe: String,
+    },
     /// El sonido de las fuentes web (alertas, música de los overlays).
     Web,
 }
@@ -100,12 +102,22 @@ fn is_zero(v: &u32) -> bool {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SourceKind {
     /// Monitor por índice (0 = principal).
-    Monitor { index: usize },
+    Monitor {
+        index: usize,
+    },
     /// Ventana cuyo ejecutable (o título) contiene el texto.
-    Window { matches: String },
-    Camera { device: Option<String> },
-    Image { path: String },
-    Color { bgra: [u8; 4] },
+    Window {
+        matches: String,
+    },
+    Camera {
+        device: Option<String>,
+    },
+    Image {
+        path: String,
+    },
+    Color {
+        bgra: [u8; 4],
+    },
     Web {
         url: String,
         width: u32,
@@ -195,7 +207,10 @@ impl Default for VideoSettings {
 
 impl Default for AudioSettings {
     fn default() -> Self {
-        Self { kbps: 160, inputs: vec![AudioInputConfig { name: "Micro".into(), kind: AudioKind::Mic { device: None }, gain_db: 0.0, muted: false, delay_ms: 0, filters: Default::default() }] }
+        Self {
+            kbps: 160,
+            inputs: vec![AudioInputConfig { name: "Micro".into(), kind: AudioKind::Mic { device: None }, gain_db: 0.0, muted: false, delay_ms: 0, filters: Default::default() }],
+        }
     }
 }
 
@@ -314,7 +329,10 @@ impl Config {
                 std::fs::write(&tmp, serde_json::to_string_pretty(&c)?)?;
                 std::fs::rename(&tmp, dir.join("config.json"))?;
                 let when = b.file_stem().and_then(|s| s.to_str()).unwrap_or("").trim_start_matches("config-").to_owned();
-                return Ok((c, Some(format!("La configuración no se podía leer ({err:#}).\n\nSe ha recuperado la copia del {when}. La dañada se guardó como {}.", damaged.display()))));
+                return Ok((
+                    c,
+                    Some(format!("La configuración no se podía leer ({err:#}).\n\nSe ha recuperado la copia del {when}. La dañada se guardó como {}.", damaged.display())),
+                ));
             }
         }
         Err(err)
@@ -395,7 +413,14 @@ mod tests {
     fn json_ida_y_vuelta() {
         let mut cfg = Config::default();
         cfg.sources.push(SourceConfig { name: "Cam".into(), kind: SourceKind::Camera { device: Some("NVIDIA".into()) } });
-        cfg.audio.inputs.push(AudioInputConfig { name: "Juego".into(), kind: AudioKind::App { exe: "League of Legends.exe".into() }, gain_db: -6.0, muted: false, delay_ms: 0, filters: Default::default() });
+        cfg.audio.inputs.push(AudioInputConfig {
+            name: "Juego".into(),
+            kind: AudioKind::App { exe: "League of Legends.exe".into() },
+            gain_db: -6.0,
+            muted: false,
+            delay_ms: 0,
+            filters: Default::default(),
+        });
         let text = serde_json::to_string_pretty(&cfg).unwrap();
         assert!(text.contains("\"kind\": \"camera\""));
         assert!(text.contains("\"exe\": \"League of Legends.exe\""));
@@ -405,8 +430,10 @@ mod tests {
 
     #[test]
     fn campos_que_faltan_toman_su_valor_por_defecto() {
-        let cfg: Config = serde_json::from_str(r#"{"sources":[{"name":"P","kind":"monitor","index":0}],
-            "scenes":[{"name":"A","items":[{"source":"P","x":0,"y":0,"w":10,"h":10}]}],"current_scene":"A"}"#)
+        let cfg: Config = serde_json::from_str(
+            r#"{"sources":[{"name":"P","kind":"monitor","index":0}],
+            "scenes":[{"name":"A","items":[{"source":"P","x":0,"y":0,"w":10,"h":10}]}],"current_scene":"A"}"#,
+        )
         .unwrap();
         assert_eq!(cfg.video.fps, 60);
         assert_eq!(cfg.scenes[0].items[0].opacity, 1.0);
