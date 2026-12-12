@@ -446,14 +446,13 @@ impl RtmpClient {
         let res = loop {
             match self.reader.read_message(&mut self.io) {
                 Ok(msg) => {
-                    if let Some(v) = self.handle(msg)? {
-                        if v.first().and_then(Amf::as_str) == Some("onStatus") {
+                    if let Some(v) = self.handle(msg)?
+                        && v.first().and_then(Amf::as_str) == Some("onStatus") {
                             let level = v.get(3).and_then(|i| i.get("level")).and_then(Amf::as_str);
                             if level == Some("error") {
                                 break Err(anyhow!("el servidor cortó la emisión: {}", describe(&v)));
                             }
                         }
-                    }
                 }
                 Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => break Ok(()),
                 Err(e) => break Err(e.into()),
@@ -513,7 +512,7 @@ pub(crate) mod tests {
 
     #[derive(Debug, Clone)]
     pub(crate) enum ServerEvent {
-        Command { conn: usize, name: String, args: Vec<Amf> },
+        Command { _conn: usize, name: String, args: Vec<Amf> },
         Media { conn: usize, kind: u8, timestamp: u32, payload: Vec<u8> },
     }
 
@@ -564,7 +563,7 @@ pub(crate) mod tests {
                                 "publish" => send(&mut s, 1, &[Amf::str("onStatus"), Amf::Number(0.0), Amf::Null, Amf::obj(&[("level", Amf::str("status")), ("code", Amf::str("NetStream.Publish.Start"))])]),
                                 _ => {}
                             }
-                            events.push(ServerEvent::Command { conn, name, args: v });
+                            events.push(ServerEvent::Command { _conn: conn, name, args: v });
                         } else if matches!(m.kind, 8 | 9 | 18) {
                             events.push(ServerEvent::Media { conn, kind: m.kind, timestamp: m.timestamp, payload: m.payload });
                             media += 1;

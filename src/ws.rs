@@ -66,7 +66,8 @@ pub fn handshake(stream: &mut TcpStream) -> Result<Option<String>> {
 
 pub enum Frame {
     Text(String),
-    Binary(Vec<u8>),
+    /// obs-websocket no usa tramas binarias; se aceptan y se ignoran.
+    Binary(#[allow(dead_code)] Vec<u8>),
     Close,
 }
 
@@ -108,7 +109,7 @@ pub fn read_message(stream: &mut TcpStream) -> Result<Frame> {
             0x8 => return Ok(Frame::Close),
             0x9 => write_frame(stream, 0xA, &payload)?, // ping → pong
             0xA => {}
-            0x0 | 0x1 | 0x2 => {
+            0x0..=0x2 => {
                 if opcode != 0 {
                     kind = opcode;
                 }
@@ -142,25 +143,6 @@ pub fn write_frame(stream: &mut impl Write, opcode: u8, payload: &[u8]) -> std::
 
 pub fn write_text(stream: &mut impl Write, text: &str) -> std::io::Result<()> {
     write_frame(stream, 0x1, text.as_bytes())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn clave_del_rfc() {
-        // Ejemplo de la RFC 6455, sección 1.3.
-        assert_eq!(accept_key("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
-    }
-
-    #[test]
-    fn tramas_largas() {
-        let mut out = Vec::new();
-        write_text(&mut out, &"x".repeat(70_000)).unwrap();
-        assert_eq!(out[1], 127);
-        assert_eq!(u64::from_be_bytes(out[2..10].try_into().unwrap()), 70_000);
-    }
 }
 
 /// Cliente: handshake de upgrade sobre una conexión ya abierta (TCP o TLS).
@@ -262,5 +244,24 @@ pub fn read_server_message<S: Read + Write>(stream: &mut S) -> Result<Frame> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clave_del_rfc() {
+        // Ejemplo de la RFC 6455, sección 1.3.
+        assert_eq!(accept_key("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+    }
+
+    #[test]
+    fn tramas_largas() {
+        let mut out = Vec::new();
+        write_text(&mut out, &"x".repeat(70_000)).unwrap();
+        assert_eq!(out[1], 127);
+        assert_eq!(u64::from_be_bytes(out[2..10].try_into().unwrap()), 70_000);
     }
 }

@@ -73,10 +73,6 @@ pub struct FxState {
 }
 
 impl FxState {
-    pub fn new() -> Self {
-        Self { gate_gain: 0.0, ..Default::default() }
-    }
-
     /// Aplica los filtros a muestras intercaladas, en el sitio.
     pub fn process(&mut self, f: &AudioFilters, samples: &mut [f32]) {
         if f.is_empty() {
@@ -138,7 +134,7 @@ mod tests {
     #[test]
     fn puerta_corta_el_ruido_y_deja_pasar_la_voz() {
         let f = AudioFilters { gate: Some(Gate::default()), compressor: None };
-        let mut st = FxState::new();
+        let mut st = FxState::default();
         // Ruido de fondo a −60 dBFS: se queda en silencio.
         let mut noise = tone(from_db(-60.0), 0.5);
         st.process(&f, &mut noise);
@@ -158,7 +154,7 @@ mod tests {
     #[test]
     fn compresor_baja_lo_fuerte() {
         let f = AudioFilters { gate: None, compressor: Some(Compressor { threshold_db: -20.0, ratio: 4.0, makeup_db: 0.0 }) };
-        let mut st = FxState::new();
+        let mut st = FxState::default();
         // Un grito a −4 dBFS (16 dB por encima del umbral) sale a −20 + 16/4 = −16 dBFS.
         let mut loud = tone(from_db(-4.0), 1.0);
         st.process(&f, &mut loud);
@@ -166,7 +162,7 @@ mod tests {
         assert!((out - (-16.0)).abs() < 1.0, "{out}");
         // Por debajo del umbral no toca nada.
         let mut quiet = tone(from_db(-30.0), 1.0);
-        let mut st = FxState::new();
+        let mut st = FxState::default();
         st.process(&f, &mut quiet);
         assert!((db(peak(&quiet[quiet.len() / 2..])) - (-30.0)).abs() < 0.3);
     }

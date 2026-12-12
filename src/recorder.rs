@@ -92,6 +92,7 @@ impl ReplayBuffer {
     }
 
     /// Escribe el clip (cabeceras + paquetes guardados) en un MP4.
+    #[allow(clippy::too_many_arguments)]
     pub fn save(&self, path: &Path, headers: &[MediaPacket], width: u32, height: u32, fps: u32, sample_rate: u32, channels: u16) -> Result<()> {
         if self.span_ms() == 0 {
             anyhow::bail!("la repetición aún está vacía");

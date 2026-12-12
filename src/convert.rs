@@ -13,7 +13,6 @@ pub struct Converter {
     video_context: ID3D11VideoContext1,
     enumerator: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
-    input_size: (u32, u32),
     output_size: (u32, u32),
     /// Vista de entrada cacheada para la última textura usada (la del lienzo no cambia).
     input_view: Option<(usize, ID3D11VideoProcessorInputView)>,
@@ -45,11 +44,7 @@ impl Converter {
             let full = RECT { left: 0, top: 0, right: output_size.0 as i32, bottom: output_size.1 as i32 };
             video_context.VideoProcessorSetOutputTargetRect(&processor, true, Some(&full));
         }
-        Ok(Self { video_device, video_context, enumerator, processor, input_size, output_size, input_view: None })
-    }
-
-    pub fn sizes(&self) -> ((u32, u32), (u32, u32)) {
-        (self.input_size, self.output_size)
+        Ok(Self { video_device, video_context, enumerator, processor, output_size, input_view: None })
     }
 
     pub fn output_view(&self, nv12: &ID3D11Texture2D) -> Result<ID3D11VideoProcessorOutputView> {

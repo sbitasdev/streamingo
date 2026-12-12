@@ -56,11 +56,10 @@ pub fn split_annex_b(data: &[u8]) -> Vec<&[u8]> {
             i += 1;
         }
     }
-    if let Some(s) = start {
-        if s < data.len() {
+    if let Some(s) = start
+        && s < data.len() {
             nals.push(&data[s..]);
         }
-    }
     nals
 }
 

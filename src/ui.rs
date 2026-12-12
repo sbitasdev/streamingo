@@ -235,7 +235,7 @@ struct App {
     /// Tras recortar con Alt, soltar Alt no debe abrir el menú de la ventana.
     swallow_alt: bool,
     /// CSS editado en el Bloc de notas: (fuente, CSS) cuando se cierra.
-    css_done: (crossbeam_channel::Sender<(String, String)>, Receiver<(String, String)>),
+    css_done: CssChannel,
     /// Página de chat en pantalla que reciben las fuentes web.
     overlay: Option<crate::overlay::Overlay>,
     /// Estado de la autoactualización (lo cambian hilos en segundo plano).
@@ -250,8 +250,12 @@ struct App {
     stop_armed: Option<Instant>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// (fuente, CSS) del Bloc de notas al hilo de la interfaz.
+type CssChannel = (crossbeam_channel::Sender<(String, String)>, Receiver<(String, String)>);
+
+#[derive(Clone, Debug, Default, PartialEq)]
 enum UpdateState {
+    #[default]
     Idle,
     Checking,
     Available(String),
@@ -307,7 +311,7 @@ impl App {
         child(h, w!("STATIC"), "Escenas (clic derecho para editar)", WINDOW_STYLE(0), 90);
         child(h, w!("LISTBOX"), "", WS_BORDER | WS_VSCROLL | WINDOW_STYLE(LBS_NOTIFY as u32), ID_SCENES);
         child(h, w!("STATIC"), "Fuentes (arrastra, Alt recorta; clic derecho edita)", WINDOW_STYLE(0), 91);
-        let lv = child(h, WC_LISTVIEWW, "", WS_BORDER | WINDOW_STYLE((LVS_REPORT | LVS_NOCOLUMNHEADER | LVS_SINGLESEL | LVS_SHOWSELALWAYS) as u32), ID_SOURCES);
+        let lv = child(h, WC_LISTVIEWW, "", WS_BORDER | WINDOW_STYLE(LVS_REPORT | LVS_NOCOLUMNHEADER | LVS_SINGLESEL | LVS_SHOWSELALWAYS), ID_SOURCES);
         unsafe {
             SendMessageW(lv, LVM_SETEXTENDEDLISTVIEWSTYLE, Some(WPARAM(0)), Some(LPARAM((LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT) as isize)));
             let mut col = LVCOLUMNW { mask: LVCF_WIDTH, cx: self.px(SIDE - 40), ..Default::default() };
@@ -531,11 +535,10 @@ impl App {
             if nm.uChanged.0 & LVIF_STATE.0 != 0 && (nm.uNewState ^ nm.uOldState) & LVIS_STATEIMAGEMASK.0 != 0 {
                 let visible = (nm.uNewState & LVIS_STATEIMAGEMASK.0) >> 12 == 2;
                 let cfg = self.engine.config();
-                if let Some(it) = cfg.scene(&cfg.current_scene).and_then(|s| s.items.get(index)) {
-                    if let Err(e) = self.engine.set_item_visible(&cfg.current_scene, &it.source, visible) {
+                if let Some(it) = cfg.scene(&cfg.current_scene).and_then(|s| s.items.get(index))
+                    && let Err(e) = self.engine.set_item_visible(&cfg.current_scene, &it.source, visible) {
                         message_box(self.hwnd, &format!("{e:#}"));
                     }
-                }
             }
             if nm.uNewState & LVIS_SELECTED.0 != 0
                 && let Some(p) = &mut self.preview
@@ -1218,7 +1221,9 @@ const ID_PROMPT_EDIT: i32 = 10;
 /// Pide una línea de texto. Bloquea la ventana principal hasta aceptar o cancelar.
 fn prompt(owner: HWND, font: HFONT, scale: f32, title: &str, label: &str, initial: &str) -> Option<String> {
     let px = |v: i32| (v as f32 * scale) as i32;
-    let mut state = PromptState { result: None, done: false };
+    // La ventana del diálogo escribe en este estado a través de su puntero, así que solo
+    // se toca por ese mismo puntero (leerlo como variable local sería indefinido).
+    let state = Box::into_raw(Box::new(PromptState { result: None, done: false }));
     unsafe {
         let mut r = RECT::default();
         let _ = GetWindowRect(owner, &mut r);
@@ -1237,8 +1242,11 @@ fn prompt(owner: HWND, font: HFONT, scale: f32, title: &str, label: &str, initia
             GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0)),
             None,
         );
-        let Ok(dlg) = dlg else { return None };
-        SetWindowLongPtrW(dlg, GWLP_USERDATA, &mut state as *mut PromptState as isize);
+        let Ok(dlg) = dlg else {
+            drop(Box::from_raw(state));
+            return None;
+        };
+        SetWindowLongPtrW(dlg, GWLP_USERDATA, state as isize);
         let pad = px(12);
         let place = |c: HWND, x: i32, y: i32, cw: i32, ch: i32| {
             let _ = MoveWindow(c, x, y, cw, ch, true);
@@ -1257,7 +1265,7 @@ fn prompt(owner: HWND, font: HFONT, scale: f32, title: &str, label: &str, initia
         SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
         let _ = EnableWindow(owner, false);
         let mut msg = MSG::default();
-        while !state.done {
+        while !std::ptr::read_volatile(&(*state).done) {
             if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
                 PostQuitMessage(msg.wParam.0 as i32);
                 break;
@@ -1273,8 +1281,8 @@ fn prompt(owner: HWND, font: HFONT, scale: f32, title: &str, label: &str, initia
             SetWindowLongPtrW(dlg, GWLP_USERDATA, 0);
             let _ = DestroyWindow(dlg);
         }
+        Box::from_raw(state).result
     }
-    state.result
 }
 
 unsafe extern "system" fn prompt_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -2081,11 +2089,6 @@ fn strip_css_header(text: &str) -> String {
 
 // ------------------------------------------------------------------ autoactualización
 
-impl Default for UpdateState {
-    fn default() -> Self {
-        Self::Idle
-    }
-}
 
 impl App {
     /// Se llama en cada tick: comprueba de vez en cuando, muestra el botón y reinicia

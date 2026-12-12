@@ -490,7 +490,7 @@ impl Mixer {
             } else {
                 let mut block: Vec<f32> = q.drain(..take).collect();
                 drop(q);
-                self.fx.entry(id).or_insert_with(crate::audio_fx::FxState::new).process(&filters, &mut block);
+                self.fx.entry(id).or_default().process(&filters, &mut block);
                 for (a, s) in acc.iter_mut().zip(block) {
                     *a += s * gain;
                 }

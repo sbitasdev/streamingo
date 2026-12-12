@@ -96,7 +96,6 @@ pub struct CameraSource {
     latest: Arc<Mutex<Latest>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
-    pub name: String,
 }
 
 unsafe impl Sync for CameraSource {}
@@ -176,7 +175,8 @@ pub fn camera_source(gpu: &Gpu, name: Option<&str>) -> Result<CameraSource> {
             }
         }
     })?;
-    Ok(CameraSource { latest, stop, thread: Some(thread), name: display })
+    log::info!("cámara: {display}");
+    Ok(CameraSource { latest, stop, thread: Some(thread) })
 }
 
 /// Elige el modo nativo: el de más resolución hasta 1080p y, a igualdad, más fps.
@@ -274,10 +274,9 @@ fn camera_loop(gpu: &Gpu, name: &str, latest: &Mutex<Latest>, stop: &AtomicBool)
                         *a = 255;
                     }
                     if px.len() >= (w * h * 4) as usize {
-                        if l.texture.is_none() {
-                            l.texture = Some(texture_from_pixels(gpu, w, h, &px)?);
-                        } else {
-                            gpu.context.UpdateSubresource(l.texture.as_ref().unwrap(), 0, None, px.as_ptr() as *const _, w * 4, 0);
+                        match &l.texture {
+                            Some(t) => gpu.context.UpdateSubresource(t, 0, None, px.as_ptr() as *const _, w * 4, 0),
+                            None => l.texture = Some(texture_from_pixels(gpu, w, h, &px)?),
                         }
                     }
                 }

@@ -105,11 +105,7 @@ fn serve(mut s: Throttled, path: &PathBuf) -> Result<u64> {
         s.write_all(&out)?;
         Ok(())
     };
-    loop {
-        let m = match r.read_message(&mut s) {
-            Ok(m) => m,
-            Err(_) => break,
-        };
+    while let Ok(m) = r.read_message(&mut s) {
         match m.kind {
             MSG_COMMAND_AMF0 => {
                 let v = amf::decode_all(&m.payload)?;

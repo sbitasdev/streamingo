@@ -326,10 +326,6 @@ impl Engine {
         self.inner.session.lock().as_ref().and_then(|s| s.outputs.broadcaster.read().as_ref().map(|b| b.statuses())).unwrap_or_default()
     }
 
-    pub fn stream_duration(&self) -> Option<Duration> {
-        self.inner.session.lock().as_ref().map(|s| s.started.elapsed())
-    }
-
     pub fn start_stream(&self) -> Result<()> {
         if self.is_streaming() {
             return Ok(());

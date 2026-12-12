@@ -22,7 +22,8 @@ impl ExtraEmotes {
     /// Cada lista que falle se omite: mejor algunos emotes que ninguno.
     pub fn load_twitch_channel(&self, room_id: &str) {
         let mut map = HashMap::new();
-        let lists: [(&str, String, fn(&Value) -> Vec<(String, String)>); 4] = [
+        type Parse = fn(&Value) -> Vec<(String, String)>;
+        let lists: [(&str, String, Parse); 4] = [
             ("7tv.io", "/v3/emote-sets/global".into(), seventv_set),
             ("7tv.io", format!("/v3/users/twitch/{room_id}"), |v| seventv_set(&v["emote_set"])),
             ("api.betterttv.net", "/3/cached/emotes/global".into(), |v| bttv_list(v)),

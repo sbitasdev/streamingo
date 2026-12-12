@@ -7,7 +7,6 @@ use crate::gpu::{Gpu, texture_size};
 use anyhow::{Context, Result};
 use parking_lot::Mutex;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
 use windows::Graphics::DirectX::DirectXPixelFormat;
@@ -37,7 +36,6 @@ unsafe impl Send for Latest {}
 
 pub struct Capture {
     pub latest: Arc<Mutex<Latest>>,
-    pub frames: Arc<AtomicU64>,
     session: GraphicsCaptureSession,
     pool: Direct3D11CaptureFramePool,
 }
@@ -69,8 +67,7 @@ impl Capture {
         let _ = session.SetIsCursorCaptureEnabled(true);
 
         let latest = Arc::new(Mutex::new(Latest { texture: None, frame_id: 0 }));
-        let frames = Arc::new(AtomicU64::new(0));
-        let (latest2, frames2, gpu2) = (latest.clone(), frames.clone(), gpu.clone());
+        let (latest2, gpu2) = (latest.clone(), gpu.clone());
         let last_size = Mutex::new((size.Width, size.Height));
         pool.FrameArrived(&TypedEventHandler::new(move |pool: windows::core::Ref<Direct3D11CaptureFramePool>, _| {
             let Some(pool) = pool.as_ref() else { return Ok(()) };
@@ -94,7 +91,6 @@ impl Capture {
             unsafe { gpu2.context.CopyResource(latest.texture.as_ref().unwrap(), &src) };
             latest.frame_id += 1;
             drop(latest);
-            frames2.fetch_add(1, Ordering::Relaxed);
             // Si la ventana o el monitor cambian de tamaño, el pool se recrea con el nuevo.
             let mut last = last_size.lock();
             if (size.Width, size.Height) != *last {
@@ -105,7 +101,7 @@ impl Capture {
         }))?;
         session.StartCapture()?;
         log::info!("captura iniciada ({}x{})", size.Width, size.Height);
-        Ok(Self { latest, frames, session, pool })
+        Ok(Self { latest, session, pool })
     }
 }
 
