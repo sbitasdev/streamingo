@@ -154,6 +154,50 @@ fn db_text(db: f32) -> String {
     if db <= FADER_MIN_DB { "−∞ dB".to_owned() } else { format!("{db:+.1} dB").replace('-', "−") }
 }
 
+/// Nombre de canal a partir de lo que escribe el usuario: «sbitas», «@Sbitas» o la dirección
+/// entera (twitch.tv/sbitas, https://kick.com/sbitas). Vacío = quitar el canal.
+fn channel_name(input: &str) -> std::result::Result<Option<String>, String> {
+    let t = input.trim().trim_end_matches('/');
+    let t = t.rsplit('/').next().unwrap_or(t).trim_start_matches('@').to_lowercase();
+    if t.is_empty() {
+        return Ok(None);
+    }
+    if t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        Ok(Some(t))
+    } else {
+        Err(format!("«{}» no parece un nombre de canal: usa solo letras, números, - y _.", input.trim()))
+    }
+}
+
+/// Uso de procesador de NoOBS (en % del equipo entero, como el Administrador de tareas),
+/// medido como mucho una vez por segundo para que el número no baile.
+#[derive(Default)]
+struct CpuMeter {
+    last: Option<(std::time::Instant, u64)>,
+    value: Option<f32>,
+}
+
+impl CpuMeter {
+    fn sample(&mut self) -> Option<f32> {
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+        let now = std::time::Instant::now();
+        if self.last.is_some_and(|(t, _)| now.duration_since(t).as_millis() < 1000) {
+            return self.value;
+        }
+        let (mut a, mut b, mut kernel, mut user) = Default::default();
+        unsafe { GetProcessTimes(GetCurrentProcess(), &mut a, &mut b, &mut kernel, &mut user) }.ok()?;
+        let ticks = |f: FILETIME| (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64;
+        let busy = ticks(kernel) + ticks(user);
+        if let Some((t, prev)) = self.last {
+            let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f32;
+            let wall = now.duration_since(t).as_secs_f32() * 10_000_000.0;
+            self.value = Some((busy.saturating_sub(prev) as f32 / wall / cores * 100.0).clamp(0.0, 100.0));
+        }
+        self.last = Some((now, busy));
+        self.value
+    }
+}
+
 fn contains(r: &RECT, x: i32, y: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
@@ -353,6 +397,7 @@ struct App {
     chat_pending: RefCell<String>,
     /// Entradas del mezclador que no caben en su panel.
     mixer_hidden: Cell<usize>,
+    cpu: RefCell<CpuMeter>,
 }
 
 /// (fuente, CSS) del Bloc de notas al hilo de la interfaz.
@@ -742,7 +787,7 @@ impl App {
             (Some(_), Some(_)) => "Twitch + Kick",
             (Some(_), None) => "Twitch",
             (None, Some(_)) => "Kick",
-            (None, None) => "sin canales configurados",
+            (None, None) => "clic derecho para poner tus canales",
         };
         let dests: Vec<&str> = cfg.destinations.iter().filter(|d| d.enabled).map(|d| d.name.as_str()).collect();
         let dest_hint = if dests.is_empty() { "ningún destino activo".to_owned() } else { format!("a {}", dests.join(" · ")) };
@@ -1000,6 +1045,9 @@ impl App {
         let e = &self.engine;
         let st = e.stats();
         let mut parts = vec![format!("Escena: {}", e.current_scene()), format!("{:.0} fps", st.fps)];
+        if let Some(cpu) = self.cpu.borrow_mut().sample() {
+            parts.push(format!("CPU {cpu:.1} %"));
+        }
         if let Some(since) = e.stream_since() {
             let s = since.elapsed().as_secs();
             parts.push(format!("EN DIRECTO {:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60));
@@ -1015,6 +1063,8 @@ impl App {
             }
             if st.video_kbps > 0 && st.video_kbps < st.video_target_kbps {
                 parts.push(format!("conexión lenta: vídeo a {} de {} kbps", st.video_kbps, st.video_target_kbps));
+            } else if st.video_kbps > 0 {
+                parts.push(format!("vídeo {} kbps", st.video_kbps));
             }
         }
         if e.is_replay_active() {
@@ -1312,6 +1362,8 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                     } else if from == item(hwnd, ID_STREAM) || from == item(hwnd, ID_RECORD) {
                         let action = if from == item(hwnd, ID_STREAM) { crate::hotkeys::HotkeyAction::ToggleStream } else { crate::hotkeys::HotkeyAction::ToggleRecord };
                         a.hotkey_menu(action, at);
+                    } else if from == item(hwnd, ID_CHAT) {
+                        a.chat_menu(at);
                     } else if let Some(i) = (0..a.audio_rows as i32).find(|i| from == item(hwnd, ID_AUDIO_LABEL + i)) {
                         a.audio_menu(i as usize, at);
                     }
@@ -1582,6 +1634,7 @@ pub fn run() -> Result<()> {
         chat_w: Cell::new(0),
         chat_pending: RefCell::new(String::new()),
         mixer_hidden: Cell::new(0),
+        cpu: RefCell::new(CpuMeter::default()),
         css_done: crossbeam_channel::unbounded(),
         overlay: match crate::overlay::Overlay::start(engine.config().chat.overlay_port) {
             Ok(o) => Some(o),
@@ -2367,6 +2420,9 @@ const MENU_AUDIO_ADD_MIC: u32 = 3103;
 const MENU_AUDIO_ADD_DESKTOP: u32 = 3104;
 const MENU_AUDIO_ADD_WEB: u32 = 3105;
 const MENU_AUDIO_ADD_APP: u32 = 3200;
+const MENU_CHAT_TWITCH: u32 = 3300;
+const MENU_CHAT_KICK: u32 = 3301;
+const MENU_CHAT_CLEAR: u32 = 3302;
 const MENU_AUDIO_DELAY: u32 = 3106;
 const MENU_AUDIO_HOTKEY: u32 = 3107;
 const MENU_AUDIO_GATE: u32 = 3108;
@@ -2750,6 +2806,67 @@ impl App {
     }
 
     /// Menú pequeño de los botones de emitir y grabar.
+    /// Clic derecho en el chat: canales de Twitch y Kick, y vaciar la lista.
+    fn chat_menu(&mut self, at: (i32, i32)) {
+        let cfg = self.engine.config().chat.clone();
+        let shown = |c: &Option<String>| c.as_deref().map_or("sin poner".to_owned(), str::to_owned);
+        let cmd = unsafe {
+            let menu = CreatePopupMenu().unwrap_or_default();
+            menu_add(menu, MENU_CHAT_TWITCH, &format!("Canal de Twitch… ({})", shown(&cfg.twitch)), true);
+            menu_add(menu, MENU_CHAT_KICK, &format!("Canal de Kick… ({})", shown(&cfg.kick)), true);
+            menu_sep(menu);
+            menu_add(menu, MENU_CHAT_CLEAR, "Vaciar el chat", true);
+            popup(self.hwnd, menu, at)
+        };
+        let platform = match cmd {
+            MENU_CHAT_TWITCH => "Twitch",
+            MENU_CHAT_KICK => "Kick",
+            MENU_CHAT_CLEAR => {
+                unsafe {
+                    SendMessageW(item(self.hwnd, ID_CHAT), LB_RESETCONTENT, None, None);
+                }
+                return;
+            }
+            _ => return,
+        };
+        let current = if cmd == MENU_CHAT_TWITCH { &cfg.twitch } else { &cfg.kick };
+        let Some(answer) = prompt(
+            self.hwnd,
+            self.font,
+            self.scale,
+            &format!("Chat de {platform}"),
+            &format!("Tu canal de {platform} (el nombre o la dirección; vacío para quitarlo):"),
+            current.as_deref().unwrap_or(""),
+        ) else {
+            return;
+        };
+        let channel = match channel_name(&answer) {
+            Ok(c) => c,
+            Err(e) => return message_box(self.hwnd, &e),
+        };
+        let result = self.engine.update_config(|c| {
+            if cmd == MENU_CHAT_TWITCH {
+                c.chat.twitch = channel.clone();
+            } else {
+                c.chat.kick = channel.clone();
+            }
+        });
+        if let Err(e) = result {
+            return message_box(self.hwnd, &format!("{e:#}"));
+        }
+        // Se reconecta con los canales nuevos (el anterior se para al soltarlo).
+        self.chat = None;
+        self.chat = crate::chat::start(&self.engine.config().chat);
+        let note = match &channel {
+            Some(c) => format!("Conectando al chat de {platform} ({c})…"),
+            None => format!("Chat de {platform} quitado."),
+        };
+        self.add_chat_line(&theme::chat_encode('S', None, "", &note));
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
     fn hotkey_menu(&mut self, action: crate::hotkeys::HotkeyAction, at: (i32, i32)) {
         use crate::hotkeys::HotkeyAction;
         let keys = self.hotkey_for(&action);
@@ -2892,5 +3009,15 @@ mod tests {
         }
         assert_eq!(db_text(-3.25), "−3.2 dB");
         assert_eq!(db_text(-100.0), "−∞ dB");
+    }
+
+    #[test]
+    fn nombres_de_canal() {
+        assert_eq!(channel_name(" Sbitas "), Ok(Some("sbitas".into())));
+        assert_eq!(channel_name("@Sbitas"), Ok(Some("sbitas".into())));
+        assert_eq!(channel_name("https://www.twitch.tv/sbitas/"), Ok(Some("sbitas".into())));
+        assert_eq!(channel_name("kick.com/sbitas"), Ok(Some("sbitas".into())));
+        assert_eq!(channel_name("  "), Ok(None));
+        assert!(channel_name("mi canal").is_err());
     }
 }
