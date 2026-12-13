@@ -70,6 +70,8 @@ pub const ICON_RELOAD: char = '\u{E72C}';
 pub const ICON_DOWNLOAD: char = '\u{E896}';
 pub const ICON_VOLUME: char = '\u{E767}';
 pub const ICON_MUTED: char = '\u{E74F}';
+pub const ICON_SETTINGS: char = '\u{E713}';
+pub const ICON_HEADPHONES: char = '\u{E7F6}';
 
 // ------------------------------------------------------------------ estado (hilo de la interfaz)
 
@@ -674,6 +676,28 @@ unsafe extern "system" fn fader_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             _ => DefWindowProcW(h, msg, wp, lp),
         }
     }
+}
+
+// ------------------------------------------------------------------ nombre de entrada de audio
+
+/// Nombre de una entrada del mezclador (STATIC con SS_OWNERDRAW): el nombre, la flechita del
+/// menú y, si se está escuchando por los cascos, su icono.
+pub fn draw_audio_label(dis: &DRAWITEMSTRUCT, monitor: bool) {
+    let name = window_text(dis.hwndItem);
+    let f = fonts();
+    buffered(dis.hDC, dis.rcItem, |dc, r| {
+        fill(dc, r, PANEL);
+        let extra = px(16) + if monitor { px(22) } else { 0 };
+        let name_w = text_width(dc, &name, f.text).min(r.right - r.left - extra);
+        let mut x = r.left;
+        text(dc, &name, RECT { right: x + name_w, ..r }, f.text, TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        x += name_w + px(6);
+        text(dc, "▾", RECT { left: x, right: x + px(12), ..r }, f.small, MUTED, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        if monitor {
+            x += px(14);
+            text(dc, &ICON_HEADPHONES.to_string(), RECT { left: x, right: x + px(20), ..r }, f.icon, ACCENT_HOT, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        }
+    });
 }
 
 // ------------------------------------------------------------------ barra de estado

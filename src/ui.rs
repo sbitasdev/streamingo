@@ -54,6 +54,20 @@ const ID_KEY_URL: i32 = 600;
 const ID_KEY_ON: i32 = 700;
 const ID_KEY_SAVE: i32 = 800;
 const ID_KEY_CANCEL: i32 = 801;
+// Ventana de Ajustes.
+const ID_SET_RES: i32 = 1100;
+const ID_SET_FPS: i32 = 1101;
+const ID_SET_VKBPS: i32 = 1102;
+const ID_SET_ADAPTIVE: i32 = 1103;
+const ID_SET_FADE: i32 = 1104;
+const ID_SET_AKBPS: i32 = 1105;
+const ID_SET_FOLDER: i32 = 1106;
+const ID_SET_BROWSE: i32 = 1107;
+const ID_SET_REPLAY: i32 = 1108;
+const ID_SET_REPLAY_AUTO: i32 = 1109;
+const ID_SET_JSON: i32 = 1110;
+const ID_SET_SAVE: i32 = 1111;
+const ID_SET_CANCEL: i32 = 1112;
 
 const TIMER_FRAME: usize = 1;
 /// Alto de la barra de estado (px lógicos).
@@ -68,11 +82,14 @@ struct UiLayout {
     bottom: i32,
     scenes: f32,
     sources: f32,
+    /// Posición y tamaño de la ventana (izquierda, arriba, derecha, abajo) y si estaba maximizada.
+    window: Option<[i32; 4]>,
+    maximized: bool,
 }
 
 impl Default for UiLayout {
     fn default() -> Self {
-        Self { side: 340, bottom: 210, scenes: 0.27, sources: 0.58 }
+        Self { side: 340, bottom: 210, scenes: 0.27, sources: 0.58, window: None, maximized: false }
     }
 }
 
@@ -377,6 +394,7 @@ struct App {
     audio_rows: usize,
     last_status: Instant,
     keys_hwnd: Option<HWND>,
+    settings_hwnd: Option<HWND>,
     chat: Option<crate::chat::Chat>,
     /// Tras recortar con Alt, soltar Alt no debe abrir el menú de la ventana.
     swallow_alt: bool,
@@ -490,7 +508,7 @@ impl App {
         theme::button(h, "Iniciar emisión", ID_STREAM, Style::Primary, Some(theme::ICON_STREAM));
         theme::button(h, "Grabar", ID_RECORD, Style::Record, Some(theme::ICON_RECORD));
         theme::button(h, "Claves y destinos", ID_KEYS, Style::Neutral, Some(theme::ICON_KEY));
-        theme::button(h, "Editar escenas (JSON)", ID_CONFIG, Style::Neutral, Some(theme::ICON_EDIT));
+        theme::button(h, "Ajustes", ID_CONFIG, Style::Neutral, Some(theme::ICON_SETTINGS));
         theme::button(h, "Recargar", ID_RELOAD, Style::Neutral, Some(theme::ICON_RELOAD));
         // SS_OWNERDRAW (0x0D): la barra de estado la pintamos nosotros.
         child(h, w!("STATIC"), "", WINDOW_STYLE(0x0D), ID_STATUS);
@@ -516,9 +534,8 @@ impl App {
         let cfg = self.engine.config();
         for (i, input) in cfg.audio.inputs.iter().enumerate() {
             let i = i as i32;
-            // SS_NOTIFY (0x100): para que el clic derecho llegue con el menú de la entrada.
-            // SS_LEFTNOWORDWRAP | SS_CENTERIMAGE | SS_ENDELLIPSIS.
-            child(self.hwnd, w!("STATIC"), &format!("{}  ▾", input.name), WINDOW_STYLE(0x0C | 0x100 | 0x200 | 0x4000), ID_AUDIO_LABEL + i);
+            // SS_OWNERDRAW (nombre, ▾ y cascos) | SS_NOTIFY (para que lleguen los clics).
+            child(self.hwnd, w!("STATIC"), &input.name, WINDOW_STYLE(0x0D | 0x100), ID_AUDIO_LABEL + i);
             child(self.hwnd, theme::METER_CLASS, "", WINDOW_STYLE(0), ID_AUDIO_METER + i);
             let fader = child(self.hwnd, theme::FADER_CLASS, "", WINDOW_STYLE(0), ID_AUDIO_FADER + i);
             theme::set_fader(fader, db_to_fader(input.gain_db), db_to_fader(0.0));
@@ -635,6 +652,7 @@ impl App {
             bottom: logical(h - self.px(STATUS_H) - geo.mixer.top + g / 2),
             scenes: (geo.scenes.bottom + g / 2 - geo.col.top) as f32 / ch,
             sources: (geo.sources.bottom + g / 2 - geo.col.top) as f32 / ch,
+            ..self.ui
         };
         self.ui.save();
         unsafe {
@@ -771,6 +789,10 @@ impl App {
     fn draw_item(&self, dis: &DRAWITEMSTRUCT) {
         match dis.CtlType {
             ODT_BUTTON => theme::draw_button(dis, if dis.CtlID as i32 == ID_UPDATE { theme::STATUS_BG } else { theme::PANEL }),
+            ODT_STATIC if (ID_AUDIO_LABEL..ID_AUDIO_LABEL + 100).contains(&(dis.CtlID as i32)) => {
+                let i = dis.CtlID as usize - ID_AUDIO_LABEL as usize;
+                theme::draw_audio_label(dis, self.engine.config().audio.inputs.get(i).is_some_and(|a| a.monitor && a.kind != crate::config::AudioKind::Desktop));
+            }
             ODT_STATIC => theme::draw_status(dis),
             ODT_LISTBOX if dis.itemID != u32::MAX => {
                 let text = list_text(dis.hwndItem, dis.itemID as usize);
@@ -900,11 +922,7 @@ impl App {
                 }
                 ID_KEYS => self.open_keys(),
                 ID_UPDATE => self.start_update(),
-                ID_CONFIG => {
-                    engine.save_config()?;
-                    let path = crate::config::config_dir().join("config.json");
-                    unsafe { ShellExecuteW(Some(self.hwnd), w!("open"), w!("notepad.exe"), &wide(&format!("\"{}\"", path.display())), PCWSTR::null(), SW_SHOWNORMAL) };
-                }
+                ID_CONFIG => self.open_settings(),
                 ID_RELOAD => {
                     let cfg = Config::load()?;
                     self.history.borrow_mut().record(editor::Layout::of(&engine.config()));
@@ -1200,6 +1218,158 @@ impl App {
         }
     }
 
+    fn open_settings(&mut self) {
+        if let Some(h) = self.settings_hwnd {
+            unsafe {
+                let _ = SetForegroundWindow(h);
+            }
+            return;
+        }
+        let form = crate::settings::Form::of(&self.engine.config());
+        let (pad, gap, field) = (self.px(16), self.px(8), self.px(26));
+        let (cw, label_w) = (self.px(600), self.px(230));
+        let fx = pad + label_w + gap;
+        let fw = cw - fx - pad;
+        // Filas: (título de sección | etiqueta + campo | interruptor).
+        enum Row<'a> {
+            Section(&'a str),
+            Field(&'a str, i32, &'a str, &'a str),
+            Toggle(&'a str, i32, bool),
+            Folder(&'a str),
+        }
+        let rows = [
+            Row::Section("VÍDEO"),
+            Row::Field("Resolución del lienzo", ID_SET_RES, &form.resolution, "1920x1080, 1280x720…"),
+            Row::Field("Fotogramas por segundo", ID_SET_FPS, &form.fps, "30 o 60"),
+            Row::Field("Bitrate de vídeo (kbps)", ID_SET_VKBPS, &form.video_kbps, "Twitch admite hasta 6000"),
+            Row::Toggle("Bajar el bitrate si la conexión no da abasto", ID_SET_ADAPTIVE, form.adaptive),
+            Row::Field("Fundido entre escenas (ms)", ID_SET_FADE, &form.transition_ms, "0 = corte seco"),
+            Row::Section("AUDIO"),
+            Row::Field("Bitrate de audio (kbps)", ID_SET_AKBPS, &form.audio_kbps, "160 está bien"),
+            Row::Section("GRABACIÓN"),
+            Row::Folder(&form.folder),
+            Row::Field("Repetición instantánea (s)", ID_SET_REPLAY, &form.replay_secs, "segundos que guarda"),
+            Row::Toggle("Activar la repetición al empezar a emitir", ID_SET_REPLAY_AUTO, form.replay_with_stream),
+        ];
+        let section_h = self.px(30);
+        let row_h = |r: &Row| match r {
+            Row::Section(_) => section_h,
+            _ => field + gap,
+        };
+        let me = self as *mut App as isize;
+        let note_h = self.px(36);
+        let ch = pad + rows.iter().map(row_h).sum::<i32>() + note_h + gap + self.px(32) + pad;
+        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+        let mut outer = RECT { left: 0, top: 0, right: cw, bottom: ch };
+        unsafe {
+            let _ = AdjustWindowRectEx(&mut outer, style, false, WS_EX_DLGMODALFRAME);
+            let hwnd = CreateWindowExW(
+                WS_EX_DLGMODALFRAME,
+                w!("NoOBSSettings"),
+                w!("Ajustes"),
+                style | WS_VISIBLE,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                outer.right - outer.left,
+                outer.bottom - outer.top,
+                Some(self.hwnd),
+                None,
+                GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0)),
+                None,
+            )
+            .unwrap_or_default();
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, me);
+            let place = |c: HWND, x: i32, y: i32, w: i32, h: i32| {
+                let _ = MoveWindow(c, x, y, w, h, true);
+                c
+            };
+            let edit = |id: i32, text: &str, cue: &str, x: i32, y: i32, w: i32| {
+                let e = place(child(hwnd, w!("EDIT"), text, WS_BORDER | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32), id), x, y, w, field);
+                theme::dark_edit(e);
+                let cue: Vec<u16> = cue.encode_utf16().chain([0]).collect();
+                SendMessageW(e, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
+            };
+            // SS_CENTERIMAGE: texto centrado en vertical con el campo de al lado.
+            let label = |text: &str, y: i32| place(child(hwnd, w!("STATIC"), text, WINDOW_STYLE(0x200), 0), pad, y, label_w, field);
+            let mut y = pad;
+            for row in &rows {
+                match row {
+                    Row::Section(t) => {
+                        place(child(hwnd, w!("STATIC"), t, WINDOW_STYLE(0x200), 0), pad, y + self.px(4), cw - 2 * pad, self.px(22));
+                    }
+                    Row::Field(l, id, v, cue) => {
+                        label(l, y);
+                        edit(*id, v, cue, fx, y, fw);
+                    }
+                    Row::Toggle(l, id, on) => {
+                        let t = place(theme::button(hwnd, l, *id, Style::Toggle, None), pad, y, cw - 2 * pad, field);
+                        theme::set_on(t, *on);
+                    }
+                    Row::Folder(v) => {
+                        label("Carpeta de las grabaciones", y);
+                        let bw = self.px(96);
+                        edit(ID_SET_FOLDER, v, "", fx, y, fw - bw - gap);
+                        place(theme::button(hwnd, "Elegir…", ID_SET_BROWSE, Style::Neutral, None), cw - pad - bw, y, bw, field);
+                    }
+                }
+                y += row_h(row);
+            }
+            place(
+                child(hwnd, w!("STATIC"), "Los cambios de vídeo y audio cuentan desde la próxima emisión o grabación. La resolución necesita reiniciar NoOBS.", WINDOW_STYLE(0), 0),
+                pad,
+                y,
+                cw - 2 * pad,
+                note_h,
+            );
+            let by = ch - pad - self.px(32);
+            place(theme::button(hwnd, "Abrir config.json", ID_SET_JSON, Style::Neutral, Some(theme::ICON_EDIT)), pad, by, self.px(170), self.px(32));
+            place(theme::button(hwnd, "Guardar", ID_SET_SAVE, Style::Primary, None), cw - pad - self.px(232), by, self.px(112), self.px(32));
+            place(theme::button(hwnd, "Cancelar", ID_SET_CANCEL, Style::Neutral, None), cw - pad - self.px(112), by, self.px(112), self.px(32));
+            theme::dark_window(hwnd);
+            let _ = EnumChildWindows(Some(hwnd), Some(set_font_proc), LPARAM(self.font.0 as isize));
+            self.settings_hwnd = Some(hwnd);
+        }
+    }
+
+    fn save_settings(&mut self, dlg: HWND) {
+        let text = |id: i32| get_text(item(dlg, id));
+        let form = crate::settings::Form {
+            resolution: text(ID_SET_RES),
+            fps: text(ID_SET_FPS),
+            video_kbps: text(ID_SET_VKBPS),
+            adaptive: theme::is_on(item(dlg, ID_SET_ADAPTIVE)),
+            transition_ms: text(ID_SET_FADE),
+            audio_kbps: text(ID_SET_AKBPS),
+            folder: text(ID_SET_FOLDER),
+            replay_secs: text(ID_SET_REPLAY),
+            replay_with_stream: theme::is_on(item(dlg, ID_SET_REPLAY_AUTO)),
+        };
+        let mut cfg = self.engine.config().clone();
+        let restart = match form.apply(&mut cfg) {
+            Ok(r) => r,
+            Err(e) => return message_box(dlg, &format!("{e:#}")),
+        };
+        if let Err(e) = self.engine.update_config(|c| *c = cfg) {
+            return message_box(dlg, &format!("{e:#}"));
+        }
+        unsafe {
+            let _ = DestroyWindow(dlg);
+        }
+        if restart {
+            if self.engine.is_streaming() || self.engine.is_recording() {
+                message_box(self.hwnd, "La resolución nueva se aplicará la próxima vez que abras NoOBS.");
+            } else if unsafe { MessageBoxW(Some(self.hwnd), w!("La resolución nueva necesita reiniciar NoOBS. ¿Reiniciar ahora?"), w!("NoOBS"), MB_YESNO | MB_ICONQUESTION) }
+                == IDYES
+                && let Ok(exe) = std::env::current_exe()
+            {
+                self.relaunch = Some(exe);
+                unsafe {
+                    let _ = DestroyWindow(self.hwnd);
+                }
+            }
+        }
+    }
+
     fn save_keys(&mut self, dlg: HWND) {
         let read = |id: i32| -> String {
             let h = item(dlg, id);
@@ -1389,12 +1559,24 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 LRESULT(0)
             }
             WM_CLOSE => {
-                if let Some(a) = app(hwnd)
-                    && a.engine.is_streaming()
-                {
-                    let ok = MessageBoxW(Some(hwnd), w!("Estás en directo. ¿Cerrar NoOBS y terminar la emisión?"), w!("NoOBS"), MB_YESNO | MB_ICONWARNING);
-                    if ok != IDYES {
+                if let Some(a) = app(hwnd) {
+                    let question = match (a.engine.is_streaming(), a.engine.is_recording()) {
+                        (true, true) => Some(w!("Estás en directo y grabando. ¿Cerrar NoOBS y terminar las dos?")),
+                        (true, false) => Some(w!("Estás en directo. ¿Cerrar NoOBS y terminar la emisión?")),
+                        (false, true) => Some(w!("Estás grabando. ¿Cerrar NoOBS y terminar la grabación?")),
+                        _ => None,
+                    };
+                    if let Some(q) = question
+                        && MessageBoxW(Some(hwnd), q, w!("NoOBS"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES
+                    {
                         return LRESULT(0);
+                    }
+                    let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+                    if GetWindowPlacement(hwnd, &mut wp).is_ok() {
+                        let n = wp.rcNormalPosition;
+                        a.ui.window = Some([n.left, n.top, n.right, n.bottom]);
+                        a.ui.maximized = wp.showCmd == SW_SHOWMAXIMIZED.0 as u32;
+                        a.ui.save();
                     }
                 }
                 let _ = DestroyWindow(hwnd);
@@ -1553,6 +1735,61 @@ unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
     }
 }
 
+/// Elegir carpeta con el diálogo de Windows. `None` si se cancela.
+fn pick_folder(owner: HWND, start: &str) -> Option<String> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+    use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH};
+    unsafe {
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let _ = dlg.SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+        if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(start), None) {
+            let _ = dlg.SetFolder(&item);
+        }
+        dlg.Show(Some(owner)).ok()?;
+        let path = dlg.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let out = path.to_string().ok();
+        CoTaskMemFree(Some(path.0 as *const _));
+        out
+    }
+}
+
+unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut App;
+        match msg {
+            WM_COMMAND if !p.is_null() => {
+                match loword(wparam.0) as i32 {
+                    ID_SET_SAVE => (*p).save_settings(hwnd),
+                    ID_SET_CANCEL => {
+                        let _ = DestroyWindow(hwnd);
+                    }
+                    ID_SET_BROWSE => {
+                        let folder = item(hwnd, ID_SET_FOLDER);
+                        if let Some(path) = pick_folder(hwnd, &get_text(folder)) {
+                            let _ = SetWindowTextW(folder, &HSTRING::from(path));
+                        }
+                    }
+                    ID_SET_JSON => {
+                        let _ = (*p).engine.save_config();
+                        let path = crate::config::config_dir().join("config.json");
+                        ShellExecuteW(Some(hwnd), w!("open"), w!("notepad.exe"), &wide(&format!("\"{}\"", path.display())), PCWSTR::null(), SW_SHOWNORMAL);
+                    }
+                    _ => {}
+                }
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                if !p.is_null() {
+                    (*p).settings_hwnd = None;
+                }
+                LRESULT(0)
+            }
+            WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_DRAWITEM => dialog_colors(msg, wparam, lparam),
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
 unsafe extern "system" fn keys_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
         let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut App;
@@ -1611,6 +1848,18 @@ fn register(name: PCWSTR, proc_: WNDPROC, brush: HBRUSH) -> Result<()> {
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             hbrBackground: brush,
             lpszClassName: name,
+            // El icono incrustado en el ejecutable (recurso 1), en la barra de tareas y el título.
+            hIcon: LoadIconW(GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0)), PCWSTR(1 as _)).unwrap_or_default(),
+            hIconSm: LoadImageW(
+                GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0)),
+                PCWSTR(1 as _),
+                IMAGE_ICON,
+                GetSystemMetrics(SM_CXSMICON),
+                GetSystemMetrics(SM_CYSMICON),
+                IMAGE_FLAGS(0),
+            )
+            .map(|h| HICON(h.0))
+            .unwrap_or_default(),
             ..Default::default()
         };
         if RegisterClassExW(&wc) == 0 {
@@ -1649,6 +1898,7 @@ pub fn run() -> Result<()> {
     register(w!("NoOBSMain"), Some(main_proc), theme::brush(theme::BG))?;
     register(w!("NoOBSPreview"), Some(preview_proc), HBRUSH::default())?;
     register(w!("NoOBSKeys"), Some(keys_proc), theme::brush(theme::PANEL))?;
+    register(w!("NoOBSSettings"), Some(settings_proc), theme::brush(theme::PANEL))?;
     register(w!("NoOBSPrompt"), Some(prompt_proc), theme::brush(theme::PANEL))?;
     theme::register_meter();
     theme::register_fader();
@@ -1687,6 +1937,7 @@ pub fn run() -> Result<()> {
         audio_rows: 0,
         last_status: Instant::now(),
         keys_hwnd: None,
+        settings_hwnd: None,
         chat: crate::chat::start(&engine.config().chat),
         update: Default::default(),
         // Primera comprobación a los pocos segundos de abrir.
@@ -1727,7 +1978,18 @@ pub fn run() -> Result<()> {
     a.layout();
     a.refresh_lists();
     unsafe {
-        let _ = ShowWindow(hwnd, SW_SHOW);
+        // Donde se dejó la última vez, si esa pantalla sigue conectada.
+        let mut show = SW_SHOW;
+        if let Some([l, t, r, b]) = a.ui.window {
+            let rect = RECT { left: l, top: t, right: r, bottom: b };
+            if r - l > 200 && b - t > 200 && !MonitorFromRect(&rect, MONITOR_DEFAULTTONULL).is_invalid() {
+                let _ = SetWindowPos(hwnd, None, l, t, r - l, b - t, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            if a.ui.maximized {
+                show = SW_SHOWMAXIMIZED;
+            }
+        }
+        let _ = ShowWindow(hwnd, show);
         SetTimer(Some(hwnd), TIMER_FRAME, 16, None);
     }
     if let Some(msg) = recovered {
@@ -1739,7 +2001,7 @@ pub fn run() -> Result<()> {
     let mut msg = MSG::default();
     unsafe {
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            if a.keys_hwnd.is_some_and(|k| IsDialogMessageW(k, &msg).as_bool()) {
+            if a.keys_hwnd.is_some_and(|k| IsDialogMessageW(k, &msg).as_bool()) || a.settings_hwnd.is_some_and(|k| IsDialogMessageW(k, &msg).as_bool()) {
                 continue;
             }
             // Ctrl+Z deshace y Ctrl+Y (o Ctrl+Mayús+Z) rehace, en toda la ventana principal.
@@ -2709,7 +2971,7 @@ impl App {
                         }
                     })?;
                     unsafe {
-                        let _ = InvalidateRect(Some(self.hwnd), None, false);
+                        let _ = InvalidateRect(Some(item(self.hwnd, ID_AUDIO_LABEL + row as i32)), None, false);
                     }
                 }
                 MENU_AUDIO_RENAME => {

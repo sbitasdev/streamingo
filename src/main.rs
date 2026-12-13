@@ -31,6 +31,7 @@ mod recorder;
 mod rtmp;
 mod secrets;
 mod selftest;
+mod settings;
 mod sink;
 mod sources;
 mod theme;
