@@ -63,6 +63,41 @@ pub struct SourceBuffer {
     pub delay_frames: AtomicU32,
     /// Puerta de ruido y compresor de esta entrada.
     pub filters: Mutex<crate::audio_fx::AudioFilters>,
+    /// Escuchar por los cascos: la captura deja una copia aparte para el monitor.
+    pub monitor: AtomicBool,
+    monitor_samples: Mutex<VecDeque<f32>>,
+}
+
+impl SourceBuffer {
+    pub fn new() -> Self {
+        Self {
+            samples: Mutex::new(VecDeque::with_capacity(MAX_BUFFERED_FRAMES * CHANNELS)),
+            peak: AtomicU32::new(0),
+            gain: Mutex::new(1.0),
+            muted: AtomicBool::new(false),
+            delay_frames: AtomicU32::new(0),
+            filters: Mutex::new(Default::default()),
+            monitor: AtomicBool::new(false),
+            monitor_samples: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    /// Copia para el monitor (solo si se está escuchando esta entrada).
+    fn feed_monitor(&self, s: impl Iterator<Item = f32>) {
+        if !self.monitor.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut q = self.monitor_samples.lock();
+        q.extend(s);
+        let excess = q.len().saturating_sub(MONITOR_MAX_FRAMES * CHANNELS);
+        q.drain(..excess);
+    }
+}
+
+impl Default for SourceBuffer {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// El retraso máximo admitido por entrada.
@@ -81,14 +116,7 @@ pub struct AudioSource {
 
 impl AudioSource {
     pub fn start(input: Input) -> Self {
-        let buffer = Arc::new(SourceBuffer {
-            samples: Mutex::new(VecDeque::with_capacity(MAX_BUFFERED_FRAMES * CHANNELS)),
-            peak: AtomicU32::new(0),
-            gain: Mutex::new(1.0),
-            muted: AtomicBool::new(false),
-            delay_frames: AtomicU32::new(0),
-            filters: Mutex::new(Default::default()),
-        });
+        let buffer = Arc::new(SourceBuffer::new());
         let stop = Arc::new(AtomicBool::new(false));
         let label = input.label();
         let (b, s, l) = (buffer.clone(), stop.clone(), label.clone());
@@ -375,12 +403,14 @@ fn capture_loop(input: &Input, buf: &SourceBuffer, stop: &AtomicBool) -> Result<
                     let mut peak = 0f32;
                     if silent {
                         q.extend(std::iter::repeat_n(0.0, count));
+                        buf.feed_monitor(std::iter::repeat_n(0.0, count));
                     } else {
                         let s = std::slice::from_raw_parts(data as *const f32, count);
                         for &v in s {
                             peak = peak.max(v.abs());
                         }
                         q.extend(s);
+                        buf.feed_monitor(s.iter().copied());
                     }
                     let keep = MAX_BUFFERED_FRAMES + buf.delay_frames.load(Ordering::Relaxed) as usize;
                     let excess = q.len().saturating_sub(keep * CHANNELS);
@@ -500,6 +530,104 @@ impl Mixer {
     }
 }
 
+// ------------------------------------------------------------------ monitor (cascos)
+
+/// Lo que la copia del monitor puede acumular: más sería oírse con retraso.
+const MONITOR_MAX_FRAMES: usize = SAMPLE_RATE as usize * 150 / 1000;
+/// Audio que se intenta tener en la tarjeta: poco retraso sin cortes.
+const MONITOR_TARGET_FRAMES: usize = SAMPLE_RATE as usize * 40 / 1000;
+
+/// Suma las entradas que se escuchan (con su volumen y silencio) en `frames` muestras estéreo.
+/// Lo que aún no ha llegado se rellena con silencio.
+fn monitor_mix(sources: &[Arc<SourceBuffer>], frames: usize) -> Vec<f32> {
+    let mut out = vec![0f32; frames * CHANNELS];
+    for src in sources.iter().filter(|s| s.monitor.load(Ordering::Relaxed)) {
+        let mut q = src.monitor_samples.lock();
+        let take = q.len().min(out.len());
+        let gain = if src.muted.load(Ordering::Relaxed) { 0.0 } else { *src.gain.lock() };
+        for (o, s) in out.iter_mut().zip(q.drain(..take)) {
+            *o += s * gain;
+        }
+    }
+    for v in &mut out {
+        *v = v.clamp(-1.0, 1.0);
+    }
+    out
+}
+
+/// Reproduce por la salida de audio predeterminada las entradas marcadas para escuchar.
+/// Funciona emitiendo o no. Si cambia el dispositivo (cascos desconectados), se reabre solo.
+pub struct Monitor {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Monitor {
+    pub fn start(sources: MixList) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let s = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name("monitor de audio".into())
+            .spawn(move || {
+                let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                while !s.load(Ordering::Relaxed) {
+                    if let Err(e) = monitor_loop(&sources, &s) {
+                        log::warn!("monitor de audio: {e:#}");
+                        std::thread::sleep(Duration::from_secs(1));
+                    }
+                }
+            })
+            .ok();
+        Self { stop, thread }
+    }
+}
+
+impl Drop for Monitor {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn monitor_loop(sources: &MixList, stop: &AtomicBool) -> Result<()> {
+    unsafe {
+        let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).context("no hay salida de audio")?;
+        let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+        let fmt = float_format();
+        let flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 100 * 10_000, 0, &fmt, None).context("IAudioClient::Initialize (salida)")?;
+        let size = client.GetBufferSize()? as usize;
+        let render: IAudioRenderClient = client.GetService()?;
+        // Las copias viejas se tiran: se empieza a escuchar desde ahora.
+        for s in sources.lock().iter() {
+            s.monitor_samples.lock().clear();
+        }
+        client.Start()?;
+        log::info!("monitor de audio: sonando por la salida predeterminada");
+        let res = (|| -> Result<()> {
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(10));
+                let padding = client.GetCurrentPadding()? as usize;
+                let frames = MONITOR_TARGET_FRAMES.min(size).saturating_sub(padding);
+                if frames == 0 {
+                    continue;
+                }
+                let list = sources.lock().clone();
+                let pcm = monitor_mix(&list, frames);
+                let data = render.GetBuffer(frames as u32)?;
+                std::ptr::copy_nonoverlapping(pcm.as_ptr(), data as *mut f32, pcm.len());
+                render.ReleaseBuffer(frames as u32, 0)?;
+            }
+            Ok(())
+        })();
+        let _ = client.Stop();
+        res
+    }
+}
+
 /// Lanza el hilo del mezclador: entrega un bloque cada `frames / 48 kHz` con su PTS.
 pub fn run_mixer(
     sources: MixList,
@@ -538,14 +666,30 @@ mod tests {
     }
 
     fn source(samples: &[f32]) -> Arc<SourceBuffer> {
-        Arc::new(SourceBuffer {
-            samples: Mutex::new(samples.iter().copied().collect()),
-            peak: AtomicU32::new(0),
-            gain: Mutex::new(1.0),
-            muted: AtomicBool::new(false),
-            delay_frames: AtomicU32::new(0),
-            filters: Mutex::new(Default::default()),
-        })
+        let b = SourceBuffer::new();
+        b.samples.lock().extend(samples.iter().copied());
+        Arc::new(b)
+    }
+
+    #[test]
+    fn monitor_solo_lo_marcado() {
+        let a = source(&[]);
+        let b = source(&[]);
+        *a.gain.lock() = 0.5;
+        a.monitor.store(true, Ordering::Relaxed);
+        a.feed_monitor([0.4; 8].into_iter());
+        // `b` no se escucha: su audio no llega al monitor.
+        b.feed_monitor([0.9; 8].into_iter());
+        let out = monitor_mix(&[a.clone(), b.clone()], 6);
+        assert_eq!(&out[..8], &[0.2; 8]);
+        // Lo que falta se rellena con silencio, sin esperar.
+        assert_eq!(&out[8..], &[0.0; 4]);
+        assert!(a.monitor_samples.lock().is_empty());
+        assert!(b.monitor_samples.lock().is_empty());
+        // Silenciada: no suena tampoco por los cascos.
+        a.muted.store(true, Ordering::Relaxed);
+        a.feed_monitor([0.4; 4].into_iter());
+        assert_eq!(monitor_mix(&[a], 2), vec![0.0; 4]);
     }
 
     #[test]

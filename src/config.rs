@@ -92,6 +92,13 @@ pub struct AudioInputConfig {
     /// Puerta de ruido y compresor.
     #[serde(default, skip_serializing_if = "crate::audio_fx::AudioFilters::is_empty")]
     pub filters: crate::audio_fx::AudioFilters,
+    /// Escuchar esta entrada por los cascos (la salida de audio predeterminada).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub monitor: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !v
 }
 
 fn is_zero(v: &u32) -> bool {
@@ -209,7 +216,15 @@ impl Default for AudioSettings {
     fn default() -> Self {
         Self {
             kbps: 160,
-            inputs: vec![AudioInputConfig { name: "Micro".into(), kind: AudioKind::Mic { device: None }, gain_db: 0.0, muted: false, delay_ms: 0, filters: Default::default() }],
+            inputs: vec![AudioInputConfig {
+                name: "Micro".into(),
+                kind: AudioKind::Mic { device: None },
+                gain_db: 0.0,
+                muted: false,
+                delay_ms: 0,
+                filters: Default::default(),
+                monitor: false,
+            }],
         }
     }
 }
@@ -420,6 +435,7 @@ mod tests {
             muted: false,
             delay_ms: 0,
             filters: Default::default(),
+            monitor: false,
         });
         let text = serde_json::to_string_pretty(&cfg).unwrap();
         assert!(text.contains("\"kind\": \"camera\""));

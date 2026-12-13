@@ -2429,6 +2429,7 @@ const MENU_AUDIO_GATE: u32 = 3108;
 const MENU_AUDIO_GATE_TUNE: u32 = 3109;
 const MENU_AUDIO_COMP: u32 = 3110;
 const MENU_AUDIO_COMP_TUNE: u32 = 3111;
+const MENU_AUDIO_MONITOR: u32 = 3112;
 
 impl App {
     /// Menú de una entrada del mezclador: dispositivo, volumen, nombre, añadir y quitar.
@@ -2472,6 +2473,11 @@ impl App {
             }
             menu_add(menu, MENU_AUDIO_VOLUME, &format!("Volumen… ({:+.1} dB)", input.gain_db), true);
             menu_add(menu, MENU_AUDIO_DELAY, &format!("Retardo… ({} ms)", input.delay_ms), true);
+            let desktop = input.kind == crate::config::AudioKind::Desktop;
+            menu_add(menu, MENU_AUDIO_MONITOR, if desktop { "Escuchar por los cascos (no con el escritorio: se oiría a sí mismo)" } else { "Escuchar por los cascos" }, !desktop);
+            if input.monitor && !desktop {
+                let _ = CheckMenuItem(menu, MENU_AUDIO_MONITOR, MF_CHECKED.0);
+            }
             let fx = CreatePopupMenu().unwrap_or_default();
             menu_add(fx, MENU_AUDIO_GATE, "Puerta de ruido (corta el fondo cuando no hablas)", true);
             if input.filters.gate.is_some() {
@@ -2520,7 +2526,7 @@ impl App {
             let add = |this: &Self, base: &str, kind: AudioKind| {
                 this.edit(|c| {
                     let n = editor::unique_name(c.audio.inputs.iter().map(|i| i.name.as_str()), base);
-                    c.audio.inputs.push(crate::config::AudioInputConfig { name: n, kind, gain_db: 0.0, muted: false, delay_ms: 0, filters: Default::default() });
+                    c.audio.inputs.push(crate::config::AudioInputConfig { name: n, kind, gain_db: 0.0, muted: false, delay_ms: 0, filters: Default::default(), monitor: false });
                     Ok(())
                 })
             };
@@ -2584,6 +2590,17 @@ impl App {
                         anyhow::bail!("como mucho {} ms", crate::audio::MAX_DELAY_MS);
                     }
                     self.engine.set_audio_delay_ms(&name, ms)?;
+                }
+                MENU_AUDIO_MONITOR => {
+                    let on = !input.monitor;
+                    self.engine.update_config(|c| {
+                        for i in c.audio.inputs.iter_mut().filter(|i| i.name == name) {
+                            i.monitor = on;
+                        }
+                    })?;
+                    unsafe {
+                        let _ = InvalidateRect(Some(self.hwnd), None, false);
+                    }
                 }
                 MENU_AUDIO_RENAME => {
                     let Some(new) = self.ask("Renombrar entrada", "Nombre nuevo:", &name) else { return Ok(()) };

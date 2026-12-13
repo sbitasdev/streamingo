@@ -91,6 +91,8 @@ struct Inner {
     audio: Mutex<Vec<(String, AudioSource)>>,
     /// Lo que lee el mezclador; se actualiza al cambiar las entradas, también en directo.
     mix_list: audio::MixList,
+    /// Escucha por los cascos: solo existe mientras alguna entrada está marcada.
+    monitor: Mutex<Option<audio::Monitor>>,
     compositor: Mutex<Compositor>,
     session: Mutex<Option<Session>>,
     subscribers: Mutex<Vec<Sender<Event>>>,
@@ -142,6 +144,7 @@ impl Engine {
             sources: RwLock::new(HashMap::new()),
             audio: Mutex::new(Vec::new()),
             mix_list: Arc::new(Mutex::new(Vec::new())),
+            monitor: Mutex::new(None),
             compositor: Mutex::new(compositor),
             session: Mutex::new(None),
             subscribers: Mutex::new(Vec::new()),
@@ -156,6 +159,7 @@ impl Engine {
             transition: Mutex::new(TransitionState::default()),
         });
         inner.open_audio();
+        inner.update_monitor();
         inner.open_missing_sources();
         let i2 = inner.clone();
         let thread = std::thread::Builder::new().name("vídeo".into()).spawn(move || i2.video_loop())?;
@@ -509,10 +513,7 @@ impl Inner {
         for input in &cfg.inputs {
             if let Some(pos) = old.iter().position(|(n, s)| *n == input.name && s.label == input_label(&input.kind)) {
                 let (n, src) = old.remove(pos);
-                *src.buffer.gain.lock() = db_to_gain(input.gain_db);
-                src.buffer.muted.store(input.muted, Ordering::Relaxed);
-                src.buffer.delay_frames.store(audio::delay_frames(input.delay_ms), Ordering::Relaxed);
-                *src.buffer.filters.lock() = input.filters;
+                apply_input(&src.buffer, input);
                 list.push((n, src));
                 continue;
             }
@@ -523,10 +524,7 @@ impl Inner {
                 AudioKind::Web => audio::Input::Process(std::process::id()),
             };
             let src = AudioSource::start(kind);
-            *src.buffer.gain.lock() = db_to_gain(input.gain_db);
-            src.buffer.muted.store(input.muted, Ordering::Relaxed);
-            src.buffer.delay_frames.store(audio::delay_frames(input.delay_ms), Ordering::Relaxed);
-            *src.buffer.filters.lock() = input.filters;
+            apply_input(&src.buffer, input);
             list.push((input.name.clone(), src));
         }
         *self.mix_list.lock() = list.iter().map(|(_, s)| s.buffer.clone()).collect();
@@ -544,13 +542,25 @@ impl Inner {
         };
         if same_inputs {
             for ((_, s), i) in self.audio.lock().iter().zip(&cfg.inputs) {
-                *s.buffer.gain.lock() = db_to_gain(i.gain_db);
-                s.buffer.muted.store(i.muted, Ordering::Relaxed);
-                s.buffer.delay_frames.store(audio::delay_frames(i.delay_ms), Ordering::Relaxed);
-                *s.buffer.filters.lock() = i.filters;
+                apply_input(&s.buffer, i);
             }
         } else {
             self.open_audio();
+        }
+        self.update_monitor();
+    }
+
+    /// Enciende la escucha por cascos si alguna entrada la pide, y la apaga si ninguna.
+    fn update_monitor(&self) {
+        let wanted = self.config.read().audio.inputs.iter().any(|i| i.monitor && i.kind != AudioKind::Desktop);
+        let mut m = self.monitor.lock();
+        if wanted && m.is_none() {
+            *m = Some(audio::Monitor::start(self.mix_list.clone()));
+        } else if !wanted {
+            // Se suelta fuera del cerrojo: espera a que termine su hilo.
+            let old = m.take();
+            drop(m);
+            drop(old);
         }
     }
 
@@ -867,6 +877,16 @@ impl Inner {
             let _ = r.join();
         }
     }
+}
+
+/// Volumen, silencio, retraso, filtros y escucha de una entrada, en su búfer.
+fn apply_input(buf: &audio::SourceBuffer, input: &crate::config::AudioInputConfig) {
+    *buf.gain.lock() = db_to_gain(input.gain_db);
+    buf.muted.store(input.muted, Ordering::Relaxed);
+    buf.delay_frames.store(audio::delay_frames(input.delay_ms), Ordering::Relaxed);
+    *buf.filters.lock() = input.filters;
+    // El escritorio no: se oiría a sí mismo (lo que suena por los cascos vuelve a entrar).
+    buf.monitor.store(input.monitor && input.kind != AudioKind::Desktop, Ordering::Relaxed);
 }
 
 fn input_label(kind: &AudioKind) -> String {
