@@ -46,6 +46,7 @@ const ID_KEY_EDIT: i32 = 500;
 const ID_KEY_URL: i32 = 600;
 const ID_KEY_ON: i32 = 700;
 const ID_KEY_SAVE: i32 = 800;
+const ID_KEY_CANCEL: i32 = 801;
 
 const TIMER_FRAME: usize = 1;
 /// Alto de la barra de estado (px lógicos).
@@ -114,6 +115,16 @@ struct Geo {
 
 fn inset(r: RECT, l: i32, t: i32, rr: i32, b: i32) -> RECT {
     RECT { left: r.left + l, top: r.top + t, right: r.right - rr, bottom: r.bottom - b }
+}
+
+/// Recorta `area` a la proporción del lienzo (más 1 px de borde por lado) y la centra, para que la
+/// vista previa no deje bandas vacías dentro de su marco.
+fn fit_aspect(area: RECT, canvas: (u32, u32)) -> RECT {
+    let (aw, ah) = ((area.right - area.left - 2).max(1) as f32, (area.bottom - area.top - 2).max(1) as f32);
+    let s = (aw / canvas.0.max(1) as f32).min(ah / canvas.1.max(1) as f32);
+    let (w, h) = ((canvas.0 as f32 * s).round() as i32 + 2, (canvas.1 as f32 * s).round() as i32 + 2);
+    let (x, y) = (area.left + (area.right - area.left - w) / 2, area.top + (area.bottom - area.top - h) / 2);
+    RECT { left: x, top: y, right: x + w, bottom: y + h }
 }
 
 fn contains(r: &RECT, x: i32, y: i32) -> bool {
@@ -469,7 +480,7 @@ impl App {
         let y2 = (col.top + (ch * self.ui.sources) as i32).clamp(y1 + g + min, (col.bottom - min).max(y1 + g + min));
         let bar = |x0: i32, y0: i32, x1: i32, y1: i32| RECT { left: x0, top: y0, right: x1, bottom: y1 };
         Geo {
-            preview: RECT { left: g, top: g, right: vx - g / 2, bottom: hy - g / 2 },
+            preview: fit_aspect(RECT { left: g, top: g, right: vx - g / 2, bottom: hy - g / 2 }, self.engine.canvas_size()),
             col,
             scenes: RECT { bottom: y1 - g / 2, ..col },
             sources: RECT { top: y1 + g / 2, bottom: y2 - g / 2, ..col },
@@ -677,7 +688,7 @@ impl App {
         let mixer_hint = if hidden > 0 { format!("{hidden} sin sitio: agranda el panel") } else { "clic en un nombre para ajustarlo".to_owned() };
         theme::buffered(hdc, RECT { left: 0, top: 0, right: w, bottom: h }, |dc, r| {
             theme::fill(dc, r, theme::BG);
-            theme::round(dc, geo.preview, self.px(6), theme::PREVIEW_BG, Some(theme::BORDER));
+            theme::round(dc, geo.preview, 2, theme::PREVIEW_BG, Some(theme::BORDER));
             theme::card(dc, geo.scenes, "ESCENAS", "clic derecho para editar");
             theme::card(dc, geo.sources, "FUENTES", "arrastra · Alt recorta · clic derecho");
             theme::card(dc, geo.chat, "CHAT", chat_hint);
@@ -984,17 +995,28 @@ impl App {
         }
         let cfg = self.engine.config();
         let rows = cfg.destinations.len() as i32;
-        let (w, h) = (self.px(640), self.px(110 + rows * 64));
+        // Todo se coloca en coordenadas del área cliente; la ventana se agranda después para
+        // incluir el borde y la barra de título (antes se cortaban el texto y el botón).
+        let (pad, gap, field) = (self.px(16), self.px(8), self.px(26));
+        let (cw, label_w) = (self.px(660), self.px(170));
+        let intro_h = self.px(40);
+        let row_h = 2 * field + gap + self.px(14);
+        let ch = pad + intro_h + gap + rows * row_h + self.px(32) + pad;
+        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+        let mut outer = RECT { left: 0, top: 0, right: cw, bottom: ch };
+        unsafe {
+            let _ = AdjustWindowRectEx(&mut outer, style, false, WS_EX_DLGMODALFRAME);
+        }
         unsafe {
             let hwnd = CreateWindowExW(
                 WS_EX_DLGMODALFRAME,
                 w!("NoOBSKeys"),
                 w!("Claves y destinos"),
-                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+                style | WS_VISIBLE,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
-                w,
-                h,
+                outer.right - outer.left,
+                outer.bottom - outer.top,
                 Some(self.hwnd),
                 None,
                 GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0)),
@@ -1003,34 +1025,43 @@ impl App {
             .unwrap_or_default();
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, self as *mut App as isize);
             let secrets = Secrets::load().unwrap_or_default();
-            let mk = |class: PCWSTR, text: &str, style: WINDOW_STYLE, id: i32, x: i32, y: i32, cw: i32| {
+            let mk = |class: PCWSTR, text: &str, style: WINDOW_STYLE, id: i32, x: i32, y: i32, w: i32, h: i32| {
                 let c = child(hwnd, class, text, style, id);
-                let _ = MoveWindow(c, x, y, cw, self.px(24), true);
+                let _ = MoveWindow(c, x, y, w, h, true);
                 c
             };
-            let pad = self.px(12);
-            mk(w!("STATIC"), "La clave se guarda cifrada con tu usuario de Windows. Deja el campo vacío para no cambiarla.", WINDOW_STYLE(0), 0, pad, pad, w - 2 * pad);
+            mk(
+                w!("STATIC"),
+                "Las claves se guardan cifradas con tu usuario de Windows y nunca se muestran. Deja un campo de clave vacío para no cambiarla.",
+                WINDOW_STYLE(0),
+                0,
+                pad,
+                pad,
+                cw - 2 * pad,
+                intro_h,
+            );
+            let fx = pad + label_w + gap;
+            let fw = cw - fx - pad;
             for (i, d) in cfg.destinations.iter().enumerate() {
                 let i = i as i32;
-                let y = pad + self.px(34) + i * self.px(64);
+                let y = pad + intro_h + gap + i * row_h;
                 let on = theme::button(hwnd, &d.name, ID_KEY_ON + i, Style::Toggle, None);
-                let _ = MoveWindow(on, pad, y, self.px(110), self.px(24), true);
+                let _ = MoveWindow(on, pad, y, label_w, field, true);
                 theme::set_on(on, d.enabled);
-                theme::dark_edit(mk(w!("EDIT"), &d.url, WS_BORDER | WINDOW_STYLE(ES_AUTOHSCROLL as u32), ID_KEY_URL + i, pad + self.px(115), y, w - 2 * pad - self.px(130)));
-                let hint = if secrets.has(&d.name) { "clave guardada ✓ — escribe otra para cambiarla" } else { "sin clave: pégala aquí" };
-                mk(w!("STATIC"), hint, WINDOW_STYLE(0), 0, pad, y + self.px(28), self.px(260));
-                theme::dark_edit(mk(
-                    w!("EDIT"),
-                    "",
-                    WS_BORDER | WINDOW_STYLE((ES_PASSWORD | ES_AUTOHSCROLL) as u32),
-                    ID_KEY_EDIT + i,
-                    pad + self.px(270),
-                    y + self.px(28),
-                    w - 2 * pad - self.px(285),
-                ));
+                theme::dark_edit(mk(w!("EDIT"), &d.url, WS_BORDER | WINDOW_STYLE(ES_AUTOHSCROLL as u32), ID_KEY_URL + i, fx, y, fw, field));
+                let ky = y + field + gap;
+                let hint = if secrets.has(&d.name) { "Clave guardada ✓" } else { "Sin clave" };
+                mk(w!("STATIC"), hint, WINDOW_STYLE(0x200) /* SS_CENTERIMAGE */, 0, pad + self.px(46), ky, label_w - self.px(46), field);
+                let key = mk(w!("EDIT"), "", WS_BORDER | WINDOW_STYLE((ES_PASSWORD | ES_AUTOHSCROLL) as u32), ID_KEY_EDIT + i, fx, ky, fw, field);
+                theme::dark_edit(key);
+                let cue: Vec<u16> = if secrets.has(&d.name) { "escribe otra clave para cambiarla" } else { "pega aquí la clave de emisión" }.encode_utf16().chain([0]).collect();
+                SendMessageW(key, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
             }
+            let by = ch - pad - self.px(32);
             let save = theme::button(hwnd, "Guardar", ID_KEY_SAVE, Style::Primary, None);
-            let _ = MoveWindow(save, w - pad - self.px(130), h - self.px(84), self.px(110), self.px(32), true);
+            let _ = MoveWindow(save, cw - pad - self.px(232), by, self.px(112), self.px(32), true);
+            let cancel = theme::button(hwnd, "Cancelar", ID_KEY_CANCEL, Style::Neutral, None);
+            let _ = MoveWindow(cancel, cw - pad - self.px(112), by, self.px(112), self.px(32), true);
             theme::dark_window(hwnd);
             let _ = EnumChildWindows(Some(hwnd), Some(set_font_proc), LPARAM(self.font.0 as isize));
             self.keys_hwnd = Some(hwnd);
@@ -1333,6 +1364,10 @@ unsafe extern "system" fn keys_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         match msg {
             WM_COMMAND if loword(wparam.0) as i32 == ID_KEY_SAVE && !p.is_null() => {
                 (*p).save_keys(hwnd);
+                LRESULT(0)
+            }
+            WM_COMMAND if loword(wparam.0) as i32 == ID_KEY_CANCEL => {
+                let _ = DestroyWindow(hwnd);
                 LRESULT(0)
             }
             WM_DESTROY => {
@@ -2748,5 +2783,23 @@ impl App {
             Ok(p) => self.flash(&format!("Repetición guardada en {p}")),
             Err(e) => self.flash(&format!("Repetición: {e:#}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_sin_bandas() {
+        // Área más alta que 16:9: el marco se ajusta al lienzo y queda centrado en vertical.
+        let r = fit_aspect(RECT { left: 8, top: 8, right: 1002, bottom: 700 }, (1920, 1080));
+        let (w, h) = (r.right - r.left - 2, r.bottom - r.top - 2);
+        assert_eq!(w, 992);
+        assert!((w as f32 / h as f32 - 16.0 / 9.0).abs() < 0.01);
+        assert!(r.top > 8 && r.bottom < 700);
+        // Área más ancha: se centra en horizontal.
+        let r = fit_aspect(RECT { left: 0, top: 0, right: 2000, bottom: 562 }, (1920, 1080));
+        assert_eq!((r.bottom - r.top, r.left), (562, (2000 - (r.right - r.left)) / 2));
     }
 }
