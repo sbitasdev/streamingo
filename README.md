@@ -13,21 +13,26 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
 - **Interfaz oscura y ajustable**: tema oscuro con barra de título a juego, botones con iconos, medidores de
   audio por segmentos (verde, amarillo, rojo) y chat con el color de cada usuario. Los paneles se ajustan
   arrastrando el hueco entre ellos (vista previa, columna derecha, mezclador, escenas, fuentes y chat), y el tamaño
-  se recuerda en `%APPDATA%\NoOBS\interfaz.json`.
+  se recuerda en `%APPDATA%\NoOBS\interfaz.json`, igual que la posición y el tamaño de la ventana.
+- **Ajustes sin JSON**: botón **Ajustes** para resolución, fps, bitrate de vídeo y audio, bitrate adaptativo,
+  fundido, carpeta de grabaciones y repetición instantánea. Todo se comprueba antes de guardar.
 - **Editor en la interfaz**: clic derecho en Escenas o Fuentes para añadir (pantalla, ventana, cámara, imagen, color,
   web o una fuente de otra escena), ordenar, renombrar, ajustar al lienzo, recortar, cambiar propiedades y quitar. En las
   fuentes web, **CSS personalizado…** lo abre en el Bloc de notas y se aplica cada vez que guardas. Las fuentes
   se arrastran y redimensionan en la vista previa (Mayús para deformar) y se recortan con **Alt + arrastrar**
-  desde el borde que quieras quitar.
+  desde el borde que quieras quitar. Un clic sin arrastrar no mueve nada, las flechas mueven 1 px (10 con Mayús) y
+  **Ctrl+Z / Ctrl+Y** deshacen y rehacen los cambios de escenas y fuentes.
 - **Filtros por fuente** (clic derecho → Filtros): brillo, contraste, saturación, gamma y **croma** para fondo verde
   (o del color que elijas), calculados en el mismo paso de la GPU.
-- **Audio por aplicación** (juego, cliente, Discord, música, overlays) más micro y escritorio, con volumen y silencio.
+- **Audio por aplicación** (juego, cliente, Discord, música, overlays) más micro y escritorio, con **deslizador de
+  volumen** como en OBS (rueda: 1 dB; doble clic: 0 dB) y silencio. Cualquier entrada (menos el escritorio) se puede
+  **escuchar por los cascos**; el mezclador la marca con un icono.
   El micro puede ser uno concreto (p. ej. NVIDIA Broadcast). Clic en el nombre de una entrada del mezclador para
   elegir micro, volumen en dB, renombrar, añadir o quitar entradas, ponerles **puerta de ruido** o **compresor** y **retardo** (hasta 2 s, para cuadrar el micro con la cámara), también en pleno directo (las que no
   cambian no se cortan).
 - **Bitrate adaptativo**: si tu subida no da abasto, baja la calidad en vez de cortarse y la recupera sola cuando la
   conexión se despeja. Probado contra un receptor limitado a 3000 kbps: de 6000 baja a unos 3000 sin perder frames.
-  Afecta también a la grabación mientras dure; se apaga con `"adaptive": false` en `video`.
+  Afecta también a la grabación mientras dure; se apaga en **Ajustes**.
 - **Grabación** a MP4 sin recodificar, que sigue siendo reproducible si se corta la luz.
 - **Repetición instantánea**: los últimos 30 s del directo en memoria (se activa sola al emitir) y un atajo para
   guardarlos como clip MP4. Clic derecho en **Grabar** para activarla, guardarla o ponerle atajo.
@@ -41,9 +46,10 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
   configuración en `%APPDATA%\NoOBS\copias` (si `config.json` se estropea, se recupera solo) y los fallos inesperados
   quedan en el registro con su traza.
 - **Compatible con obs-websocket v5**: el deck del móvil, `server.js` y `herramientas/obs.js` del kit funcionan sin cambios.
-- **Importa tu colección de OBS** con escenas, fuentes, audio y destinos.
-- **Chat de Twitch y Kick** en un panel, solo lectura y sin cuentas. Se configura en el JSON:
-  `"chat": { "twitch": "sbitas", "kick": "sbitas" }`.
+- **Importa tu colección de OBS** con escenas, fuentes, audio, supervisión de audio y destinos: la primera vez que
+  se abre NoOBS lo ofrece, y después está en el menú de Escenas (**Importar de OBS…**).
+- **Chat de Twitch y Kick** en un panel, solo lectura y sin cuentas. Clic derecho en el chat para poner tus canales.
+- **Barra de estado** con fps, CPU de NoOBS y, en directo, el estado de cada destino y el bitrate.
 - **Chat en pantalla propio** (Añadir → Chat en pantalla): los dos chats juntos en una fuente transparente, sin Social
   Stream Ninja, con los **emotes como imagen**: los de Twitch, los de Kick y los de 7TV y BetterTTV (globales y
   los de tu canal, que se descargan al conectar). Es una página local, `http://127.0.0.1:4466/chat?max=12&fade=60&size=22` (`fade` en segundos, 0 = no
@@ -67,18 +73,14 @@ quieta; con overlays animados el compositor redibuja más, aunque cada dibujo cu
 ## Pasar de OBS a NoOBS
 
 1. Compila: `cargo build --release` (el ejecutable queda en `target\release\noobs.exe`).
-2. Importa tu montaje de OBS. Sin `--claves` no se tocan las claves; con `--claves` se copian cifradas con tu usuario de Windows:
-
-   ```powershell
-   target\release\noobs.exe import-obs --claves
-   ```
-
-3. **Cierra OBS** (comparten el puerto de obs-websocket) y abre `noobs.exe`.
+2. **Cierra OBS** (comparten el puerto de obs-websocket) y abre `noobs.exe`.
+3. La primera vez pregunta si traer tu montaje de OBS y, aparte, si copiar las claves de emisión (cifradas con tu
+   usuario de Windows, nunca se muestran). También desde la consola: `noobs import-obs [--claves]`.
 4. Revisa las escenas en la vista previa. El importador trae el mismo micro que usaba OBS.
-5. Prueba en Twitch sin publicar: en **Claves y destinos…** añade `?bandwidthtest=true` al final de la clave de Twitch,
+5. Prueba en Twitch sin publicar: en **Claves y destinos** añade `?bandwidthtest=true` al final de la clave de Twitch,
    desactiva Kick y emite un minuto. Míralo en Twitch Inspector y quita el `?bandwidthtest=true` después.
 
-La configuración queda en `%APPDATA%\NoOBS\config.json` (botón **Editar escenas (JSON)**) y el registro en
+La configuración queda en `%APPDATA%\NoOBS\config.json` (**Ajustes → Abrir config.json**) y el registro en
 `%LOCALAPPDATA%\NoOBS\logs\noobs.log`.
 
 ## Actualizaciones
@@ -91,10 +93,10 @@ directo ni grabando. Si hay cambios locales sin guardar, o la rama se ha separad
 Para publicar una versión, con el árbol limpio:
 
 ```powershell
-.\scripts\publicar.ps1 0.3.0
+.\scripts\publicar.ps1 1.0.1
 ```
 
-El script sube el número en `Cargo.toml`, pasa los tests, compila, hace commit, etiqueta `v0.3.0` y lo sube. También
+El script sube el número en `Cargo.toml`, pasa los tests, compila, hace commit, etiqueta `v1.0.1` y lo sube. También
 se puede actualizar a mano con `noobs update` (o comprobar con `noobs update --check`).
 
 ## Comandos
@@ -108,7 +110,7 @@ noobs sink --port 1935 --dir carpeta [--kbps 3000]   # receptor RTMP local (con 
 noobs devices                                 # cámaras, monitores y micros
 noobs update [--check]                        # trae la última versión publicada y recompila
 noobs chat twitch:canal kick:canal            # muestra el chat en la consola
-cargo test                                    # 61 tests (RTMP, FLV, MP4, compositor en GPU, mezclador, config…)
+cargo test                                    # 70 tests (RTMP, FLV, MP4, compositor en GPU, mezclador, config…)
 ```
 
 ## Pendiente
@@ -116,5 +118,6 @@ cargo test                                    # 61 tests (RTMP, FLV, MP4, compos
 - Escribir en el chat desde NoOBS: necesita iniciar sesión (OAuth) en Twitch y en Kick con tu cuenta.
 - Lienzo vertical 9:16 para TikTok/Shorts: un segundo lienzo y codificador con sus propios destinos.
 - Más filtros de imagen (desenfoque, máscara de imagen).
+- Escuchar por los cascos el sonido del escritorio (se oiría a sí mismo; haría falta otra salida de audio).
 - Juegos en pantalla completa exclusiva: la captura de Windows no los ve (OBS se inyecta en el juego para eso); LoL en
   «sin bordes» sí.
