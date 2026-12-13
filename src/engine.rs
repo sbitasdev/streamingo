@@ -284,14 +284,22 @@ impl Engine {
     }
 
     pub fn set_audio_volume_db(&self, input: &str, db: f32) -> Result<()> {
+        self.set_audio_volume(input, db, true)
+    }
+
+    /// Igual, eligiendo si se guarda a disco (al arrastrar el deslizador solo se guarda al soltar).
+    pub fn set_audio_volume(&self, input: &str, db: f32, save: bool) -> Result<()> {
         if !self.inner.config.read().audio.inputs.iter().any(|i| i.name == input) {
             bail!("no existe la entrada de audio «{input}»");
         }
-        self.update_config(|c| {
-            for i in c.audio.inputs.iter_mut().filter(|i| i.name == input) {
-                i.gain_db = db.clamp(-100.0, 26.0);
-            }
-        })
+        self.update_config_with(
+            |c| {
+                for i in c.audio.inputs.iter_mut().filter(|i| i.name == input) {
+                    i.gain_db = db.clamp(-100.0, 26.0);
+                }
+            },
+            save,
+        )
     }
 
     pub fn set_audio_delay_ms(&self, input: &str, ms: u32) -> Result<()> {

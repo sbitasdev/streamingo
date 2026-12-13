@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWM
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED, SetWindowTheme, WM_MOUSELEAVE};
-use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PCSTR, PCWSTR, w};
@@ -527,6 +527,145 @@ unsafe extern "system" fn meter_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         let x = r.left + i * (seg + gap);
                         fill(hdc, RECT { left: x, top: r.top, right: x + seg, bottom: r.bottom }, if lit { zone } else { mix(zone, PANEL, 0.84) });
                     }
+                });
+                let _ = EndPaint(h, &ps);
+                LRESULT(0)
+            }
+            WM_ERASEBKGND => LRESULT(1),
+            _ => DefWindowProcW(h, msg, wp, lp),
+        }
+    }
+}
+
+// ------------------------------------------------------------------ deslizador de volumen
+
+pub const FADER_CLASS: PCWSTR = w!("NoOBSFader");
+
+/// Avisos al padre (WM_HSCROLL con lParam = el deslizador): moviéndose y al soltar.
+pub const FADER_TRACK: usize = 5;
+pub const FADER_END: usize = 8;
+/// Doble clic: el padre lo vuelve a su valor por defecto.
+pub const FADER_RESET: usize = 100;
+
+const FADER_DRAG: isize = 1 << 30;
+
+pub fn register_fader() {
+    unsafe {
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_DBLCLKS,
+            lpfnWndProc: Some(fader_proc),
+            hInstance: GetModuleHandleW(None).map(|h| h.into()).unwrap_or_default(),
+            hCursor: LoadCursorW(None, IDC_HAND).unwrap_or_default(),
+            lpszClassName: FADER_CLASS,
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+    }
+}
+
+/// Posición 0‥1000 y una marca (0‥1000, por ejemplo 0 dB) dibujada sobre la pista.
+pub fn set_fader(h: HWND, pos: u32, mark: u32) {
+    unsafe {
+        let old = GetWindowLongPtrW(h, GWLP_USERDATA);
+        let new = (old & FADER_DRAG) | pos.min(1000) as isize | (mark.min(1000) as isize) << 12;
+        if new != old {
+            SetWindowLongPtrW(h, GWLP_USERDATA, new);
+            let _ = InvalidateRect(Some(h), None, false);
+        }
+    }
+}
+
+pub fn fader_pos(h: HWND) -> u32 {
+    unsafe { (GetWindowLongPtrW(h, GWLP_USERDATA) & 0xFFF) as u32 }
+}
+
+pub fn fader_dragging(h: HWND) -> bool {
+    unsafe { GetWindowLongPtrW(h, GWLP_USERDATA) & FADER_DRAG != 0 }
+}
+
+fn fader_metrics(h: HWND) -> (RECT, i32, i32) {
+    let mut cr = RECT::default();
+    unsafe {
+        let _ = GetClientRect(h, &mut cr);
+    }
+    let knob = (cr.bottom - cr.top).min(px(14)).max(6);
+    (cr, cr.left + knob / 2, (cr.right - knob / 2).max(cr.left + knob / 2 + 1))
+}
+
+fn fader_from_x(h: HWND, x: i32) -> u32 {
+    let (_, x0, x1) = fader_metrics(h);
+    (((x - x0) as f32 / (x1 - x0) as f32).clamp(0.0, 1.0) * 1000.0).round() as u32
+}
+
+fn fader_notify(h: HWND, code: usize) {
+    unsafe {
+        if let Ok(parent) = GetParent(h) {
+            SendMessageW(parent, WM_HSCROLL, Some(WPARAM(code)), Some(LPARAM(h.0 as isize)));
+        }
+    }
+}
+
+unsafe extern "system" fn fader_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        let x = (lp.0 & 0xFFFF) as i16 as i32;
+        let state = GetWindowLongPtrW(h, GWLP_USERDATA);
+        let mark = ((state >> 12) & 0xFFF) as u32;
+        match msg {
+            WM_LBUTTONDOWN => {
+                SetCapture(h);
+                SetWindowLongPtrW(h, GWLP_USERDATA, state | FADER_DRAG);
+                set_fader(h, fader_from_x(h, x), mark);
+                fader_notify(h, FADER_TRACK);
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE if state & FADER_DRAG != 0 => {
+                set_fader(h, fader_from_x(h, x), mark);
+                fader_notify(h, FADER_TRACK);
+                LRESULT(0)
+            }
+            WM_LBUTTONUP | WM_CAPTURECHANGED if state & FADER_DRAG != 0 => {
+                SetWindowLongPtrW(h, GWLP_USERDATA, state & !FADER_DRAG);
+                if msg == WM_LBUTTONUP {
+                    let _ = ReleaseCapture();
+                }
+                fader_notify(h, FADER_END);
+                LRESULT(0)
+            }
+            WM_LBUTTONDBLCLK => {
+                fader_notify(h, FADER_RESET);
+                LRESULT(0)
+            }
+            WM_MOUSEWHEEL => {
+                // Una muesca de la rueda = 1/72 del recorrido (1 dB en el mezclador).
+                let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as i32;
+                let step = (1000.0 / 72.0 * delta as f32 / 120.0).round() as i32;
+                let pos = (fader_pos(h) as i32 + step).clamp(0, 1000) as u32;
+                set_fader(h, pos, mark);
+                fader_notify(h, FADER_END);
+                LRESULT(0)
+            }
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let hdc = BeginPaint(h, &mut ps);
+                let (cr, x0, x1) = fader_metrics(h);
+                let pos = (state & 0xFFF) as i32;
+                let drag = state & FADER_DRAG != 0;
+                buffered(hdc, cr, |dc, r| {
+                    fill(dc, r, PANEL);
+                    let cy = (r.top + r.bottom) / 2;
+                    let t = px(2).max(2);
+                    let track = RECT { left: x0, top: cy - t, right: x1, bottom: cy + t };
+                    round(dc, track, t, RAISED, None);
+                    let kx = x0 + (x1 - x0) * pos / 1000;
+                    round(dc, RECT { right: kx.max(x0 + 1), ..track }, t, if drag { ACCENT_HOT } else { ACCENT }, None);
+                    if mark > 0 {
+                        let mx = x0 + (x1 - x0) * mark as i32 / 1000;
+                        fill(dc, RECT { left: mx, top: cy - t - px(3), right: mx + 1, bottom: cy + t + px(3) }, MUTED);
+                    }
+                    let k = (r.bottom - r.top).min(px(14)).max(6);
+                    let knob = RECT { left: kx - k / 2, top: cy - k / 2, right: kx - k / 2 + k, bottom: cy - k / 2 + k };
+                    round(dc, knob, k / 2, WHITE, Some(if drag { ACCENT_HOT } else { ACCENT }));
                 });
                 let _ = EndPaint(h, &ps);
                 LRESULT(0)

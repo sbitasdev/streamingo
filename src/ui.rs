@@ -42,6 +42,12 @@ const CHAT_LINES: usize = 300;
 const ID_AUDIO_LABEL: i32 = 200;
 const ID_AUDIO_METER: i32 = 300;
 const ID_AUDIO_MUTE: i32 = 400;
+const ID_AUDIO_FADER: i32 = 900;
+const ID_AUDIO_DB: i32 = 1000;
+/// Recorrido del deslizador de volumen: −60 dB (a la izquierda del todo, silencio) a +12 dB.
+const FADER_MIN_DB: f32 = -60.0;
+const FADER_MAX_DB: f32 = 12.0;
+const AUDIO_PARTS: [i32; 5] = [ID_AUDIO_LABEL, ID_AUDIO_METER, ID_AUDIO_FADER, ID_AUDIO_DB, ID_AUDIO_MUTE];
 const ID_KEY_EDIT: i32 = 500;
 const ID_KEY_URL: i32 = 600;
 const ID_KEY_ON: i32 = 700;
@@ -125,6 +131,27 @@ fn fit_aspect(area: RECT, canvas: (u32, u32)) -> RECT {
     let (w, h) = ((canvas.0 as f32 * s).round() as i32 + 2, (canvas.1 as f32 * s).round() as i32 + 2);
     let (x, y) = (area.left + (area.right - area.left - w) / 2, area.top + (area.bottom - area.top - h) / 2);
     RECT { left: x, top: y, right: x + w, bottom: y + h }
+}
+
+/// dB ⇄ posición del deslizador (0‥1000). Abajo del todo es silencio total.
+fn db_to_fader(db: f32) -> u32 {
+    if db <= FADER_MIN_DB {
+        return 0;
+    }
+    ((db.min(FADER_MAX_DB) - FADER_MIN_DB) / (FADER_MAX_DB - FADER_MIN_DB) * 1000.0).round() as u32
+}
+
+fn fader_to_db(pos: u32) -> f32 {
+    if pos == 0 {
+        return -100.0;
+    }
+    // Pasos de 0,1 dB y un pequeño imán en 0 dB para poder dejarlo justo ahí.
+    let db = FADER_MIN_DB + pos.min(1000) as f32 / 1000.0 * (FADER_MAX_DB - FADER_MIN_DB);
+    if db.abs() < 0.6 { 0.0 } else { (db * 10.0).round() / 10.0 }
+}
+
+fn db_text(db: f32) -> String {
+    if db <= FADER_MIN_DB { "−∞ dB".to_owned() } else { format!("{db:+.1} dB").replace('-', "−") }
 }
 
 fn contains(r: &RECT, x: i32, y: i32) -> bool {
@@ -427,7 +454,7 @@ impl App {
 
     fn rebuild_audio(&mut self) {
         for i in 0..self.audio_rows as i32 {
-            for base in [ID_AUDIO_LABEL, ID_AUDIO_METER, ID_AUDIO_MUTE] {
+            for base in AUDIO_PARTS {
                 unsafe {
                     let _ = DestroyWindow(item(self.hwnd, base + i));
                 }
@@ -440,12 +467,31 @@ impl App {
             // SS_LEFTNOWORDWRAP | SS_CENTERIMAGE | SS_ENDELLIPSIS.
             child(self.hwnd, w!("STATIC"), &format!("{}  ▾", input.name), WINDOW_STYLE(0x0C | 0x100 | 0x200 | 0x4000), ID_AUDIO_LABEL + i);
             child(self.hwnd, theme::METER_CLASS, "", WINDOW_STYLE(0), ID_AUDIO_METER + i);
+            let fader = child(self.hwnd, theme::FADER_CLASS, "", WINDOW_STYLE(0), ID_AUDIO_FADER + i);
+            theme::set_fader(fader, db_to_fader(input.gain_db), db_to_fader(0.0));
+            // SS_RIGHT | SS_CENTERIMAGE.
+            child(self.hwnd, w!("STATIC"), &db_text(input.gain_db), WINDOW_STYLE(0x2 | 0x200), ID_AUDIO_DB + i);
             let mute = theme::button(self.hwnd, "", ID_AUDIO_MUTE + i, Style::Mute, None);
             theme::set_on(mute, input.muted);
         }
         self.audio_rows = cfg.audio.inputs.len();
         self.apply_font();
         self.layout();
+    }
+
+    /// Movimiento del deslizador de volumen de una entrada.
+    fn on_fader(&mut self, fader: HWND, code: usize) {
+        let i = unsafe { GetDlgCtrlID(fader) } - ID_AUDIO_FADER;
+        let Some(name) = usize::try_from(i).ok().and_then(|i| self.engine.config().audio.inputs.get(i).map(|a| a.name.clone())) else { return };
+        let db = if code == theme::FADER_RESET { 0.0 } else { fader_to_db(theme::fader_pos(fader)) };
+        let save = code != theme::FADER_TRACK;
+        if save {
+            theme::set_fader(fader, db_to_fader(db), db_to_fader(0.0));
+        }
+        set_text(item(self.hwnd, ID_AUDIO_DB + i), &db_text(db));
+        if let Err(e) = self.engine.set_audio_volume(&name, db, save) {
+            log::warn!("volumen de «{name}»: {e:#}");
+        }
     }
 
     fn apply_font(&self) {
@@ -562,25 +608,41 @@ impl App {
             SendMessageW(item(self.hwnd, ID_SOURCES), LVM_SETCOLUMNWIDTH, Some(WPARAM(0)), Some(LPARAM(-2)));
         }
         mv(ID_CHAT, body(geo.chat));
-        // Mezclador: nombre, medidor y botón de silencio por fila; las que no caben se ocultan.
+        // Mezclador, como en OBS: nombre, medidor con el deslizador de volumen debajo, dB y
+        // silencio. Si no caben todas las filas se reparten en columnas; si aun así no caben,
+        // las que sobran se ocultan.
         let m = inset(body(geo.mixer), self.px(6), 0, self.px(6), 0);
-        let (row, gap) = (self.px(32), self.px(6));
+        let (row, gap, col_gap) = (self.px(34), self.px(6), self.px(24));
+        let n = self.audio_rows as i32;
+        let fit_rows = ((m.bottom - m.top + self.px(4) + gap) / (row + gap)).max(1);
+        let max_cols = ((m.right - m.left + col_gap) / (self.px(430) + col_gap)).max(1);
+        let cols = ((n + fit_rows - 1) / fit_rows).clamp(1, max_cols);
+        let per_col = ((n + cols - 1) / cols).max(1);
+        let col_w = (m.right - m.left - (cols - 1) * col_gap) / cols;
         let mut hidden = 0;
-        for i in 0..self.audio_rows as i32 {
-            let y = m.top + i * (row + gap);
-            let fits = y + row <= m.bottom + self.px(4);
+        for i in 0..n {
+            let (c, r) = (i / per_col, i % per_col);
+            let fits = r < fit_rows;
             hidden += usize::from(!fits);
-            for base in [ID_AUDIO_LABEL, ID_AUDIO_METER, ID_AUDIO_MUTE] {
+            for base in AUDIO_PARTS {
                 unsafe {
                     let _ = ShowWindow(item(self.hwnd, base + i), if fits { SW_SHOWNA } else { SW_HIDE });
                 }
             }
-            let label_w = self.px(170).min((m.right - m.left) / 3);
-            let mute_w = self.px(128);
-            mv(ID_AUDIO_LABEL + i, RECT { left: m.left, top: y, right: m.left + label_w, bottom: y + row });
-            let mh = self.px(10);
-            mv(ID_AUDIO_METER + i, RECT { left: m.left + label_w + self.px(10), top: y + (row - mh) / 2, right: m.right - mute_w - self.px(14), bottom: y + (row + mh) / 2 });
-            mv(ID_AUDIO_MUTE + i, RECT { left: m.right - mute_w, top: y, right: m.right, bottom: y + row });
+            let (x0, y) = (m.left + c * (col_w + col_gap), m.top + r * (row + gap));
+            let x1 = x0 + col_w;
+            let label_w = self.px(150).min(col_w / 3);
+            let (mute_w, db_w) = (self.px(112), self.px(62));
+            mv(ID_AUDIO_LABEL + i, RECT { left: x0, top: y, right: x0 + label_w, bottom: y + row });
+            let (mx0, mx1) = (x0 + label_w + self.px(8), x1 - mute_w - db_w - self.px(14));
+            mv(ID_AUDIO_METER + i, RECT { left: mx0, top: y + self.px(5), right: mx1, bottom: y + self.px(13) });
+            mv(ID_AUDIO_FADER + i, RECT { left: mx0, top: y + self.px(16), right: mx1, bottom: y + self.px(32) });
+            mv(ID_AUDIO_DB + i, RECT { left: mx1 + self.px(4), top: y, right: mx1 + self.px(4) + db_w, bottom: y + row });
+            mv(ID_AUDIO_MUTE + i, RECT { left: x1 - mute_w, top: y + self.px(1), right: x1, bottom: y + row - self.px(1) });
+        }
+        // Al mover filas de sitio pueden quedar restos de texto: se repinta el panel entero.
+        unsafe {
+            let _ = RedrawWindow(Some(self.hwnd), Some(&geo.mixer), None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
         }
         self.mixer_hidden.set(hidden);
         // Botones de emisión: tres filas que se encogen si el panel es bajo.
@@ -867,6 +929,14 @@ impl App {
         }
         if refresh && self.preview.as_ref().is_none_or(|p| p.drag.is_none()) {
             self.refresh_lists();
+        }
+        // Volumen cambiado desde fuera (deck, menú): los deslizadores lo reflejan.
+        for (i, input) in self.engine.config().audio.inputs.iter().enumerate().take(self.audio_rows) {
+            let fader = item(self.hwnd, ID_AUDIO_FADER + i as i32);
+            if !theme::fader_dragging(fader) && db_to_fader(input.gain_db) != theme::fader_pos(fader) {
+                theme::set_fader(fader, db_to_fader(input.gain_db), db_to_fader(0.0));
+                set_text(item(self.hwnd, ID_AUDIO_DB + i as i32), &db_text(input.gain_db));
+            }
         }
         for (i, (_, level)) in self.engine.audio_levels().iter().enumerate() {
             // Escala en dB: −60 dBFS = vacío, 0 dBFS = lleno.
@@ -1211,6 +1281,12 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 }
                 LRESULT(0)
             }
+            WM_HSCROLL => {
+                if let Some(a) = app(hwnd) {
+                    a.on_fader(HWND(lparam.0 as *mut _), wparam.0);
+                }
+                LRESULT(0)
+            }
             WM_SYSCOMMAND if (wparam.0 & 0xFFF0) == SC_KEYMENU as usize && lparam.0 == 0 && app(hwnd).is_some_and(|a| std::mem::take(&mut a.swallow_alt)) => LRESULT(0),
             WM_HOTKEY => {
                 if let Some(a) = app(hwnd) {
@@ -1456,6 +1532,7 @@ pub fn run() -> Result<()> {
     register(w!("NoOBSKeys"), Some(keys_proc), theme::brush(theme::PANEL))?;
     register(w!("NoOBSPrompt"), Some(prompt_proc), theme::brush(theme::PANEL))?;
     theme::register_meter();
+    theme::register_fader();
     let hwnd = unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
@@ -2801,5 +2878,19 @@ mod tests {
         // Área más ancha: se centra en horizontal.
         let r = fit_aspect(RECT { left: 0, top: 0, right: 2000, bottom: 562 }, (1920, 1080));
         assert_eq!((r.bottom - r.top, r.left), (562, (2000 - (r.right - r.left)) / 2));
+    }
+
+    #[test]
+    fn deslizador_de_volumen() {
+        assert_eq!(fader_to_db(0), -100.0);
+        assert_eq!(db_to_fader(-100.0), 0);
+        assert_eq!(fader_to_db(1000), FADER_MAX_DB);
+        // El 0 dB tiene imán y el viaje de ida y vuelta conserva el valor.
+        assert_eq!(fader_to_db(db_to_fader(0.0) + 5), 0.0);
+        for db in [-42.5, -12.0, -3.2, 4.0] {
+            assert!((fader_to_db(db_to_fader(db)) - db).abs() < 0.1, "{db}");
+        }
+        assert_eq!(db_text(-3.25), "−3.2 dB");
+        assert_eq!(db_text(-100.0), "−∞ dB");
     }
 }
