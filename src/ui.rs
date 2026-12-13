@@ -22,7 +22,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetKeyState, HOT_KEY_MODIFIERS, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey, VK_MENU, VK_SHIFT,
+    EnableWindow, GetKeyState, HOT_KEY_MODIFIERS, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_LEFT, VK_MENU,
+    VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -230,6 +231,11 @@ enum DragMode {
 
 struct Drag {
     item: usize,
+    /// Dónde se pulsó (en píxeles de la vista previa) y si ya se ha movido de verdad: un
+    /// clic sin arrastrar no debe mover la fuente ni un píxel.
+    start_px: (i32, i32),
+    moved: bool,
+    before: editor::Layout,
     mode: DragMode,
     start_mouse: (f32, f32),
     start_rect: Rect,
@@ -374,6 +380,8 @@ struct App {
     chat: Option<crate::chat::Chat>,
     /// Tras recortar con Alt, soltar Alt no debe abrir el menú de la ventana.
     swallow_alt: bool,
+    /// Deshacer y rehacer del editor de escenas.
+    history: RefCell<editor::History>,
     /// CSS editado en el Bloc de notas: (fuente, CSS) cuando se cierra.
     css_done: CssChannel,
     /// Página de chat en pantalla que reciben las fuentes web.
@@ -899,6 +907,7 @@ impl App {
                 }
                 ID_RELOAD => {
                     let cfg = Config::load()?;
+                    self.history.borrow_mut().record(editor::Layout::of(&engine.config()));
                     self.chat = crate::chat::start(&cfg.chat);
                     engine.update_config(|c| *c = cfg)?;
                     self.refresh_lists();
@@ -940,9 +949,12 @@ impl App {
                 let visible = (nm.uNewState & LVIS_STATEIMAGEMASK.0) >> 12 == 2;
                 let cfg = self.engine.config();
                 if let Some(it) = cfg.scene(&cfg.current_scene).and_then(|s| s.items.get(index))
-                    && let Err(e) = self.engine.set_item_visible(&cfg.current_scene, &it.source, visible)
+                    && it.visible != visible
                 {
-                    message_box(self.hwnd, &format!("{e:#}"));
+                    self.history.borrow_mut().record(editor::Layout::of(&cfg));
+                    if let Err(e) = self.engine.set_item_visible(&cfg.current_scene, &it.source, visible) {
+                        message_box(self.hwnd, &format!("{e:#}"));
+                    }
                 }
             }
             if nm.uNewState & LVIS_SELECTED.0 != 0
@@ -1406,6 +1418,8 @@ unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
             WM_LBUTTONDOWN => {
                 let engine = a.engine.clone();
                 let Some(p) = &mut a.preview else { return LRESULT(0) };
+                // Con el foco, las flechas mueven la fuente elegida.
+                let _ = SetFocus(Some(hwnd));
                 let (cx, cy) = p.to_canvas(&engine, mx, my);
                 match p.hit(&engine, cx, cy) {
                     Some((i, mode)) => {
@@ -1415,7 +1429,17 @@ unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
                         let alt = GetKeyState(VK_MENU.0 as i32) < 0;
                         let mode = if alt && source_size.is_some() { DragMode::Crop(editor::crop_edges((it.x, it.y, it.w, it.h), (cx, cy))) } else { mode };
                         p.selected = Some(i);
-                        p.drag = Some(Drag { item: i, mode, start_mouse: (cx, cy), start_rect: it.rect(), start_crop: it.crop, source_size });
+                        p.drag = Some(Drag {
+                            item: i,
+                            start_px: (mx, my),
+                            moved: false,
+                            before: editor::Layout::of(&cfg),
+                            mode,
+                            start_mouse: (cx, cy),
+                            start_rect: it.rect(),
+                            start_crop: it.crop,
+                            source_size,
+                        });
                         SetCapture(hwnd);
                     }
                     None => p.selected = None,
@@ -1425,6 +1449,14 @@ unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
             WM_MOUSEMOVE => {
                 let engine = a.engine.clone();
                 let Some(p) = &mut a.preview else { return LRESULT(0) };
+                let Some(d) = &mut p.drag else { return LRESULT(0) };
+                if !d.moved {
+                    if (mx - d.start_px.0).abs() < 4 && (my - d.start_px.1).abs() < 4 {
+                        return LRESULT(0);
+                    }
+                    d.moved = true;
+                    a.history.borrow_mut().record(d.before.clone());
+                }
                 let Some(d) = &p.drag else { return LRESULT(0) };
                 let (cx, cy) = p.to_canvas(&engine, mx, my);
                 let (dx, dy) = (cx - d.start_mouse.0, cy - d.start_mouse.1);
@@ -1474,9 +1506,44 @@ unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
                 {
                     let _ = ReleaseCapture();
                     a.swallow_alt = matches!(d.mode, DragMode::Crop(_));
-                    if let Err(e) = a.engine.save_config() {
+                    if d.moved
+                        && let Err(e) = a.engine.save_config()
+                    {
                         log::warn!("guardar: {e:#}");
                     }
+                }
+                LRESULT(0)
+            }
+            WM_KEYDOWN if a.preview.as_ref().is_some_and(|p| p.selected.is_some() && p.drag.is_none()) => {
+                let step = if GetKeyState(VK_SHIFT.0 as i32) < 0 { 10.0 } else { 1.0 };
+                let (dx, dy) = match VIRTUAL_KEY(wparam.0 as u16) {
+                    VK_LEFT => (-step, 0.0),
+                    VK_RIGHT => (step, 0.0),
+                    VK_UP => (0.0, -step),
+                    VK_DOWN => (0.0, step),
+                    _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
+                };
+                let cfg = a.engine.config();
+                // Al mantener la tecla, todo el movimiento cuenta como un solo cambio.
+                if lparam.0 & (1 << 30) == 0 {
+                    a.history.borrow_mut().record(editor::Layout::of(&cfg));
+                }
+                let i = a.preview.as_ref().and_then(|p| p.selected).unwrap();
+                let _ = a.engine.update_config_with(
+                    |c| {
+                        let scene = c.current_scene.clone();
+                        if let Some(it) = c.scene_mut(&scene).and_then(|s| s.items.get_mut(i)) {
+                            it.x = (it.x + dx).round();
+                            it.y = (it.y + dy).round();
+                        }
+                    },
+                    false,
+                );
+                LRESULT(0)
+            }
+            WM_KEYUP if matches!(VIRTUAL_KEY(wparam.0 as u16), VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN) => {
+                if let Err(e) = a.engine.save_config() {
+                    log::warn!("guardar: {e:#}");
                 }
                 LRESULT(0)
             }
@@ -1629,6 +1696,7 @@ pub fn run() -> Result<()> {
         hotkey_errors: Vec::new(),
         stop_armed: None,
         swallow_alt: false,
+        history: RefCell::new(editor::History::default()),
         ui: UiLayout::load(),
         split_drag: None,
         chat_w: Cell::new(0),
@@ -1673,6 +1741,21 @@ pub fn run() -> Result<()> {
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             if a.keys_hwnd.is_some_and(|k| IsDialogMessageW(k, &msg).as_bool()) {
                 continue;
+            }
+            // Ctrl+Z deshace y Ctrl+Y (o Ctrl+Mayús+Z) rehace, en toda la ventana principal.
+            if msg.message == WM_KEYDOWN && GetKeyState(VK_CONTROL.0 as i32) < 0 && GetAncestor(msg.hwnd, GA_ROOT) == hwnd {
+                let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+                match msg.wParam.0 as u8 {
+                    b'Z' => {
+                        a.undo_redo(shift);
+                        continue;
+                    }
+                    b'Y' => {
+                        a.undo_redo(true);
+                        continue;
+                    }
+                    _ => {}
+                }
             }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
@@ -1949,6 +2032,33 @@ fn parse_size(s: &str) -> Option<(u32, u32)> {
 impl App {
     /// Aplica un cambio del editor sobre una copia: si falla, la configuración no se toca.
     fn edit<T>(&self, f: impl FnOnce(&mut Config) -> Result<T>) -> Result<T> {
+        let before = editor::Layout::of(&self.engine.config());
+        let out = self.edit_inner(f);
+        if out.is_ok() && editor::Layout::of(&self.engine.config()) != before {
+            self.history.borrow_mut().record(before);
+        }
+        out
+    }
+
+    /// Ctrl+Z / Ctrl+Y: vuelve las escenas y fuentes a como estaban (o rehace el cambio).
+    fn undo_redo(&mut self, redo: bool) {
+        let current = editor::Layout::of(&self.engine.config());
+        let target = {
+            let mut h = self.history.borrow_mut();
+            if redo { h.redo(current) } else { h.undo(current) }
+        };
+        let Some(layout) = target else { return };
+        if let Some(p) = &mut self.preview {
+            p.selected = None;
+            p.drag = None;
+        }
+        if let Err(e) = self.engine.update_config(|c| layout.apply(c)) {
+            message_box(self.hwnd, &format!("{e:#}"));
+        }
+        self.refresh_lists();
+    }
+
+    fn edit_inner<T>(&self, f: impl FnOnce(&mut Config) -> Result<T>) -> Result<T> {
         let mut out = None;
         self.engine.update_config(|c| {
             let mut copy = c.clone();

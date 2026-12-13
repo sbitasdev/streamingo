@@ -230,6 +230,65 @@ pub fn drag_crop(rect: (f32, f32, f32, f32), crop: [u32; 4], source: (u32, u32),
     ((nx, ny, nw, nh), c.map(|v| v.max(0) as u32))
 }
 
+/// Escenas y fuentes: lo que se deshace (no el volumen, las claves ni los atajos).
+#[derive(Clone, PartialEq, Debug)]
+pub struct Layout {
+    pub scenes: Vec<Scene>,
+    pub sources: Vec<SourceConfig>,
+}
+
+impl Layout {
+    pub fn of(c: &Config) -> Self {
+        Self { scenes: c.scenes.clone(), sources: c.sources.clone() }
+    }
+
+    /// Lo vuelve a poner en `c`. Si la escena actual ya no existe, pasa a la primera.
+    pub fn apply(self, c: &mut Config) {
+        c.scenes = self.scenes;
+        c.sources = self.sources;
+        if c.scene(&c.current_scene).is_none()
+            && let Some(first) = c.scenes.first()
+        {
+            c.current_scene = first.name.clone();
+        }
+    }
+}
+
+/// Historial para deshacer y rehacer cambios del editor.
+#[derive(Default)]
+pub struct History {
+    undo: Vec<Layout>,
+    redo: Vec<Layout>,
+}
+
+const HISTORY_MAX: usize = 100;
+
+impl History {
+    /// Apunta cómo estaba todo antes de un cambio. Un cambio nuevo borra lo que se podía rehacer.
+    pub fn record(&mut self, before: Layout) {
+        if self.undo.last() == Some(&before) {
+            return;
+        }
+        self.undo.push(before);
+        if self.undo.len() > HISTORY_MAX {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    pub fn undo(&mut self, current: Layout) -> Option<Layout> {
+        let prev = self.undo.pop()?;
+        self.redo.push(current);
+        Some(prev)
+    }
+
+    pub fn redo(&mut self, current: Layout) -> Option<Layout> {
+        let next = self.redo.pop()?;
+        self.undo.push(current);
+        Some(next)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -333,5 +392,40 @@ mod tests {
         assert!(c.sources.is_empty());
         assert!(delete_scene(&mut c, "Escena 2").is_err());
         c.validate().unwrap();
+    }
+
+    #[test]
+    fn deshacer_y_rehacer() {
+        let mut c = Config::default();
+        let mut h = History::default();
+        let start = Layout::of(&c);
+        h.record(start.clone());
+        add_scene(&mut c, "Nueva", None).unwrap();
+        let after = Layout::of(&c);
+        assert_ne!(start, after);
+        // Deshacer vuelve a como estaba; rehacer, al cambio.
+        let back = h.undo(after.clone()).unwrap();
+        assert_eq!(back, start);
+        back.apply(&mut c);
+        assert!(c.scene("Nueva").is_none());
+        let again = h.redo(Layout::of(&c)).unwrap();
+        assert_eq!(again, after);
+        assert!(h.redo(after.clone()).is_none());
+        // Un cambio nuevo tras deshacer borra lo que se podía rehacer.
+        h.undo(after.clone()).unwrap();
+        h.record(start.clone());
+        assert!(h.redo(start.clone()).is_none());
+    }
+
+    #[test]
+    fn deshacer_borrar_la_escena_actual() {
+        let mut c = Config::default();
+        add_scene(&mut c, "Otra", None).unwrap();
+        let before = Layout::of(&c);
+        c.current_scene = "Otra".into();
+        let mut later = before.clone();
+        later.scenes.retain(|s| s.name != "Otra");
+        later.apply(&mut c);
+        assert_eq!(c.current_scene, c.scenes[0].name);
     }
 }
