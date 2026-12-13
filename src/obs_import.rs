@@ -344,10 +344,29 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
     Ok(Imported { config: cfg, warnings: obs.warnings, keys })
 }
 
+/// Colección de escenas y perfil que OBS tiene abiertos (si OBS está instalado y se ha usado).
+pub fn current() -> Option<(String, String)> {
+    let global = std::fs::read_to_string(obs_dir().join("user.ini")).or_else(|_| std::fs::read_to_string(obs_dir().join("global.ini"))).ok()?;
+    let collection = ini_value(&global, "SceneCollectionFile").map(|f| f.trim_end_matches(".json").to_owned())?;
+    let profile = ini_value(&global, "Profile")?;
+    obs_dir().join("basic/scenes").join(format!("{collection}.json")).is_file().then_some((collection, profile))
+}
+
+/// Guarda las claves importadas en el almacén cifrado de NoOBS. Devuelve cuántas.
+pub fn save_keys(imported: &Imported) -> Result<usize> {
+    let mut secrets = Secrets::load().unwrap_or_default();
+    for (name, _, key) in &imported.keys {
+        secrets.set(name, key)?;
+    }
+    secrets.save()?;
+    Ok(imported.keys.len())
+}
+
 pub fn run(args: &[String]) -> Result<()> {
-    let global = std::fs::read_to_string(obs_dir().join("user.ini")).or_else(|_| std::fs::read_to_string(obs_dir().join("global.ini"))).unwrap_or_default();
-    let mut collection = ini_value(&global, "SceneCollectionFile").map(|f| f.trim_end_matches(".json").to_owned());
-    let mut profile = ini_value(&global, "Profile");
+    let (mut collection, mut profile) = match current() {
+        Some((c, p)) => (Some(c), Some(p)),
+        None => (None, None),
+    };
     let mut out: Option<PathBuf> = None;
     let mut with_keys = false;
     let mut it = args.iter();
@@ -389,12 +408,7 @@ pub fn run(args: &[String]) -> Result<()> {
         println!("  aviso: {w}");
     }
     if with_keys {
-        let mut secrets = Secrets::load().unwrap_or_default();
-        for (name, _, key) in &imported.keys {
-            secrets.set(name, key)?;
-        }
-        secrets.save()?;
-        println!("  {} claves copiadas al almacén cifrado de NoOBS", imported.keys.len());
+        println!("  {} claves copiadas al almacén cifrado de NoOBS", save_keys(&imported)?);
     } else if !imported.keys.is_empty() {
         println!("  hay {} claves en OBS; repite con --claves para copiarlas (cifradas)", imported.keys.len());
     }

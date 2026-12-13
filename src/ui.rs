@@ -1218,6 +1218,67 @@ impl App {
         }
     }
 
+    /// Trae el montaje de OBS (escenas, fuentes, audio, destinos y vídeo), preguntando antes.
+    /// `first_run`: es la primera vez que se abre NoOBS (aún no hay nada que perder).
+    fn import_obs(&mut self, first_run: bool) {
+        let Some((collection, profile)) = crate::obs_import::current() else { return };
+        let owner = self.hwnd;
+        let ask = |text: &str| unsafe { MessageBoxW(Some(owner), &HSTRING::from(text), w!("NoOBS"), MB_YESNO | MB_ICONQUESTION) } == IDYES;
+        let intro = if first_run {
+            format!("Tienes OBS con la colección de escenas «{collection}». ¿Traer a NoOBS tus escenas, fuentes, audio y destinos?")
+        } else {
+            format!(
+                "¿Sustituir tus escenas, fuentes, audio y destinos por los de OBS (colección «{collection}»)? Antes se guarda una copia de lo actual en config.json.antes-de-importar."
+            )
+        };
+        if self.engine.is_streaming() || self.engine.is_recording() {
+            return message_box(self.hwnd, "Termina antes la emisión y la grabación.");
+        }
+        if !ask(&intro) {
+            return;
+        }
+        let imported = match crate::obs_import::import(&collection, &profile) {
+            Ok(i) => i,
+            Err(e) => return message_box(self.hwnd, &format!("No se pudo importar de OBS: {e:#}")),
+        };
+        let path = crate::config::config_dir().join("config.json");
+        if path.exists() {
+            let _ = std::fs::copy(&path, path.with_extension("json.antes-de-importar"));
+        }
+        let old = self.engine.config().clone();
+        let mut cfg = imported.config.clone();
+        // Lo que no viene de OBS se conserva: canales del chat, atajos y grabación.
+        cfg.chat = old.chat.clone();
+        cfg.hotkeys = old.hotkeys.clone();
+        cfg.recording = old.recording.clone();
+        self.history.borrow_mut().record(editor::Layout::of(&old));
+        if let Err(e) = self.engine.update_config(|c| *c = cfg.clone()) {
+            return message_box(self.hwnd, &format!("{e:#}"));
+        }
+        self.refresh_lists();
+        self.rebuild_audio();
+        let mut done = format!("Importado: {} escenas, {} fuentes y {} entradas de audio.", cfg.scenes.len(), cfg.sources.len(), cfg.audio.inputs.len());
+        for w in &imported.warnings {
+            done.push_str(&format!("\n• {w}"));
+        }
+        message_box(self.hwnd, &done);
+        if !imported.keys.is_empty()
+            && ask(&format!("OBS tiene {} clave(s) de emisión. ¿Copiarlas a NoOBS? Se guardan cifradas con tu usuario de Windows y nunca se muestran.", imported.keys.len()))
+            && let Err(e) = crate::obs_import::save_keys(&imported)
+        {
+            message_box(self.hwnd, &format!("No se pudieron guardar las claves: {e:#}"));
+        }
+        if (cfg.video.width, cfg.video.height) != (old.video.width, old.video.height)
+            && ask("El lienzo de OBS tiene otra resolución. ¿Reiniciar NoOBS para usarla?")
+            && let Ok(exe) = std::env::current_exe()
+        {
+            self.relaunch = Some(exe);
+            unsafe {
+                let _ = DestroyWindow(self.hwnd);
+            }
+        }
+    }
+
     fn open_settings(&mut self) {
         if let Some(h) = self.settings_hwnd {
             unsafe {
@@ -1890,6 +1951,7 @@ pub fn run() -> Result<()> {
     if let Err(e) = Config::backup_daily() {
         log::warn!("copia de la configuración: {e:#}");
     }
+    let first_run = !crate::config::config_dir().join("config.json").exists();
     let (config, recovered) = Config::load_or_recover()?;
     let engine = Engine::start(config)?;
     let ws_cfg = crate::obsws::obs_config();
@@ -1995,6 +2057,9 @@ pub fn run() -> Result<()> {
     if let Some(msg) = recovered {
         message_box(hwnd, &msg);
     }
+    if first_run {
+        a.import_obs(true);
+    }
     if let Some(e) = ws_error {
         message_box(hwnd, &format!("El control remoto (obs-websocket) no arrancó: {e:#}\n\nEl deck del móvil no podrá controlar NoOBS hasta que cierres OBS y reinicies NoOBS."));
     }
@@ -2067,6 +2132,7 @@ const MENU_SCENE_DOWN: u32 = 2004;
 const MENU_SCENE_DELETE: u32 = 2005;
 const MENU_SCENE_HOTKEY: u32 = 2006;
 const MENU_SCENE_FADE: u32 = 2007;
+const MENU_SCENE_IMPORT: u32 = 2008;
 const MENU_HOTKEY: u32 = 2100;
 const MENU_REPLAY_TOGGLE: u32 = 2101;
 const MENU_REPLAY_SAVE: u32 = 2102;
@@ -2717,6 +2783,8 @@ impl App {
             menu_add(menu, MENU_SCENE_DELETE, "Borrar", has && cfg.scenes.len() > 1);
             menu_sep(menu);
             menu_add(menu, MENU_SCENE_FADE, &format!("Duración del fundido… ({} ms)", cfg.video.transition_ms), true);
+            menu_sep(menu);
+            menu_add(menu, MENU_SCENE_IMPORT, "Importar de OBS…", crate::obs_import::current().is_some());
             popup(self.hwnd, menu, at)
         };
         let before = cfg.current_scene.clone();
@@ -2737,6 +2805,7 @@ impl App {
                     let Some(new) = self.ask("Renombrar escena", "Nombre nuevo:", &old) else { return Ok(()) };
                     self.edit(|c| editor::rename_scene(c, &old, &new))?;
                 }
+                MENU_SCENE_IMPORT => self.import_obs(false),
                 MENU_SCENE_FADE => {
                     let Some(v) =
                         self.ask("Fundido", "Duración del fundido al cambiar de escena, en milisegundos (0 = corte seco, máximo 5000):", &cfg.video.transition_ms.to_string())
