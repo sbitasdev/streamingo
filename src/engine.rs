@@ -651,7 +651,9 @@ impl Inner {
         // Lo que se ve ahora mismo: las fuentes web con «shutdown» solo viven mientras tanto.
         let on_screen: Vec<&str> = cfg.scene(&cfg.current_scene).map(|s| s.items.iter().filter(|i| i.visible).map(|i| i.source.as_str()).collect()).unwrap_or_default();
         // Las multimedia también: solo suenan mientras se ven y empiezan de cero al aparecer.
-        let lazy = |s: &crate::config::SourceConfig| matches!(s.kind, SourceKind::Web { shutdown: true, .. } | SourceKind::Media { .. }) && !on_screen.contains(&s.name.as_str());
+        let lazy = |s: &crate::config::SourceConfig| {
+            matches!(s.kind, SourceKind::Web { shutdown: true, .. } | SourceKind::Media { .. } | SourceKind::Slideshow { .. }) && !on_screen.contains(&s.name.as_str())
+        };
         self.sources.write().retain(|name, _| !cfg.sources.iter().any(|s| &s.name == name && lazy(s)));
         {
             let kinds = self.opened_kinds.lock();
@@ -675,6 +677,10 @@ impl Inner {
                     SourceKind::Image { path } => Arc::from(sources::image_source(&self.gpu, path)?),
                     SourceKind::Color { bgra } => Arc::from(sources::color_source(&self.gpu, *bgra)?),
                     SourceKind::Web { url, width, height, css, .. } => Arc::new(crate::web::WebSource::open(&self.gpu, url, *width, *height, css.as_deref())?),
+                    SourceKind::Slideshow { files, interval_ms, looping, random, width, height } => Arc::new(sources::slideshow_source(
+                        &self.gpu,
+                        sources::SlideshowParams { files, interval_ms: *interval_ms, looping: *looping, random: *random, width: *width, height: *height },
+                    )?),
                     SourceKind::Media { path, looping } => Arc::new(sources::media_source(&self.gpu, path, *looping, self.media_buffer(&s.name))?),
                     SourceKind::Text { text, file, style, width, height } => Arc::new(sources::text_source(&self.gpu, text, file.as_deref(), style, *width, *height)?),
                 })

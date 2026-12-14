@@ -2186,6 +2186,12 @@ const MENU_PROJECTOR_CLOSE: u32 = 4101;
 const MENU_MEDIA: u32 = 1305;
 const MENU_MEDIA_LOOP: u32 = 1540;
 const MENU_MEDIA_RESTART: u32 = 1541;
+const MENU_SLIDES: u32 = 1306;
+const MENU_SLIDES_FOLDER: u32 = 1542;
+const MENU_SLIDES_TIME: u32 = 1543;
+const MENU_SLIDES_LOOP: u32 = 1544;
+const MENU_SLIDES_RANDOM: u32 = 1545;
+const MENU_SLIDES_BOX: u32 = 1546;
 const MEDIA_FILTER: &str = "Vídeo y audio\0*.mp4;*.mkv;*.mov;*.webm;*.avi;*.wmv;*.m4v;*.mp3;*.wav;*.m4a;*.aac;*.flac;*.ogg;*.wma\0Todos\0*.*\0\0";
 const MENU_TEXT_FONT: u32 = 1512;
 const MENU_TEXT_COLOR: u32 = 1513;
@@ -2375,6 +2381,12 @@ unsafe extern "system" fn prompt_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
     }
+}
+
+/// Carpeta de una presentación: se elige una imagen y se usan todas las de su carpeta.
+fn pick_slides_folder(owner: HWND) -> Option<String> {
+    let image = pick_image(owner)?;
+    std::path::Path::new(&image).parent().map(|p| p.to_string_lossy().into_owned())
 }
 
 fn pick_image(owner: HWND) -> Option<String> {
@@ -2703,6 +2715,7 @@ impl App {
             menu_add(add, MENU_COLOR, "Color…", true);
             menu_add(add, MENU_TEXT, "Texto…", true);
             menu_add(add, MENU_MEDIA, "Vídeo o audio (archivo)…", true);
+            menu_add(add, MENU_SLIDES, "Presentación de imágenes…", true);
             menu_add(add, MENU_WEB, "Página web (overlay)…", true);
             menu_add(add, MENU_CHAT_OVERLAY, "Chat en pantalla (Twitch + Kick)", self.overlay.is_some());
             if !existing.is_empty() {
@@ -2722,6 +2735,22 @@ impl App {
             );
             let is_text = matches!(kind, Some(SourceKind::Text { .. }));
             menu_add(menu, MENU_PROPS, if is_text { "Cambiar el texto…" } else { "Propiedades…" }, props);
+            if let Some(SourceKind::Slideshow { files, interval_ms, looping, random, .. }) = &kind {
+                let sm = CreatePopupMenu().unwrap_or_default();
+                let n = crate::slides::expand(files).len();
+                menu_add(sm, MENU_SLIDES_FOLDER, &format!("Carpeta de imágenes… ({n} imágenes)"), true);
+                menu_add(sm, MENU_SLIDES_TIME, &format!("Segundos por imagen… ({})", *interval_ms as f32 / 1000.0), true);
+                menu_add(sm, MENU_SLIDES_LOOP, "Repetir en bucle", true);
+                if *looping {
+                    let _ = CheckMenuItem(sm, MENU_SLIDES_LOOP, MF_CHECKED.0);
+                }
+                menu_add(sm, MENU_SLIDES_RANDOM, "Orden aleatorio", true);
+                if *random {
+                    let _ = CheckMenuItem(sm, MENU_SLIDES_RANDOM, MF_CHECKED.0);
+                }
+                menu_add(sm, MENU_SLIDES_BOX, "Tamaño de la caja…", true);
+                menu_sub(menu, sm, "Presentación");
+            }
             if let Some(SourceKind::Media { looping, .. }) = &kind {
                 menu_add(menu, MENU_MEDIA_RESTART, "Reiniciar", true);
                 menu_add(menu, MENU_MEDIA_LOOP, "Repetir en bucle", true);
@@ -2880,6 +2909,50 @@ impl App {
                     add_new(self, SourceConfig { name: stem, kind: SourceKind::Media { path, looping: true } }, rect)?;
                 }
                 MENU_MEDIA_RESTART => self.engine.restart_source(&current.clone().unwrap().source),
+                MENU_SLIDES => {
+                    let Some(folder) = pick_slides_folder(self.hwnd) else { return Ok(()) };
+                    let files = vec![folder];
+                    let list = crate::slides::expand(&files);
+                    let first = list.first().ok_or_else(|| anyhow::anyhow!("en esa carpeta no hay imágenes"))?;
+                    let (w, h, _) = crate::sources::load_image(first)?;
+                    // La caja: la primera imagen, encogida si no cabe en el lienzo.
+                    let (bw, bh) = if w <= canvas.0 && h <= canvas.1 {
+                        (w, h)
+                    } else {
+                        let r = editor::fit(canvas, (w, h));
+                        (r.2 as u32, r.3 as u32)
+                    };
+                    let rect = (((canvas.0 - bw) / 2) as f32, ((canvas.1 - bh) / 2) as f32, bw as f32, bh as f32);
+                    let kind = SourceKind::Slideshow { files, interval_ms: 8000, looping: true, random: false, width: bw, height: bh };
+                    add_new(self, SourceConfig { name: "Presentación".into(), kind }, rect)?;
+                }
+                MENU_SLIDES_FOLDER | MENU_SLIDES_TIME | MENU_SLIDES_LOOP | MENU_SLIDES_RANDOM | MENU_SLIDES_BOX => {
+                    let name = current.clone().unwrap().source;
+                    let Some(SourceKind::Slideshow { mut files, mut interval_ms, mut looping, mut random, width, height }) = kind.clone() else { return Ok(()) };
+                    let mut size = (width, height);
+                    match cmd {
+                        MENU_SLIDES_FOLDER => {
+                            let Some(folder) = pick_slides_folder(self.hwnd) else { return Ok(()) };
+                            files = vec![folder];
+                        }
+                        MENU_SLIDES_TIME => {
+                            let Some(v) = self.ask("Presentación", "Segundos que se ve cada imagen:", &format!("{}", interval_ms as f32 / 1000.0)) else { return Ok(()) };
+                            let secs: f32 = v.replace(',', ".").trim_end_matches('s').trim().parse().map_err(|_| anyhow::anyhow!("«{v}» no es un número de segundos"))?;
+                            interval_ms = (secs * 1000.0).clamp(100.0, 3_600_000.0) as u32;
+                        }
+                        MENU_SLIDES_LOOP => looping = !looping,
+                        MENU_SLIDES_RANDOM => random = !random,
+                        _ => {
+                            let Some(s) = self.ask("Presentación", "Tamaño de la caja (ancho×alto); cada imagen se encaja dentro sin deformarse:", &format!("{width}x{height}"))
+                            else {
+                                return Ok(());
+                            };
+                            size = parse_size(&s).ok_or_else(|| anyhow::anyhow!("tamaño no válido: «{s}» (ejemplo: 1920x1080)"))?;
+                        }
+                    }
+                    let new = SourceKind::Slideshow { files, interval_ms, looping, random, width: size.0, height: size.1 };
+                    self.edit(|c| editor::replace_source_kind(c, &name, new, (width, height), size))?;
+                }
                 MENU_MEDIA_LOOP => {
                     let name = current.clone().unwrap().source;
                     self.edit(|c| {

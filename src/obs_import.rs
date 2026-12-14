@@ -84,6 +84,10 @@ impl<'a> Obs<'a> {
             "dshow_input" => st["resolution"].as_str().and_then(|r| r.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((1920.0, 1080.0)),
             "scene" => self.scene_size(name),
             "ffmpeg_source" => obs_media_path(st).and_then(|p| crate::sources::media_size(&p)).map_or(self.canvas, |(w, h)| (w as f32, h as f32)),
+            "slideshow" | "slideshow_v2" => {
+                let (files, _, _, _, custom) = obs_slideshow(st);
+                slideshow_size(&files, custom).map_or(self.canvas, |(w, h)| (w as f32, h as f32))
+            }
             id if is_text(id) => {
                 let (text, file, style, extents) = obs_text(id, st);
                 extents
@@ -255,6 +259,15 @@ impl<'a> Obs<'a> {
                 let c = st["color"].as_u64().unwrap_or(0xFFFFFFFF) as u32; // ABGR
                 SourceKind::Color { bgra: [(c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8] }
             }
+            "slideshow" | "slideshow_v2" => {
+                let (files, interval_ms, looping, random, custom) = obs_slideshow(st);
+                if files.is_empty() {
+                    self.warnings.push(format!("«{name}»: presentación sin imágenes; se omite"));
+                    return None;
+                }
+                let (width, height) = slideshow_size(&files, custom).unwrap_or((self.canvas.0 as u32, self.canvas.1 as u32));
+                SourceKind::Slideshow { files, interval_ms, looping, random, width, height }
+            }
             "ffmpeg_source" => match obs_media_path(st) {
                 Some(path) => SourceKind::Media { path, looping: st["looping"].as_bool().unwrap_or(false) },
                 None => {
@@ -329,6 +342,20 @@ fn obs_text(id: &str, st: &Value) -> (String, Option<String>, crate::text::TextS
         .flatten()
         .filter(|(w, h)| *w > 0 && *h > 0);
     (st["text"].as_str().unwrap_or("").to_owned(), file, style, extents)
+}
+
+/// Presentación de imágenes de OBS: archivos y carpetas, tiempo, bucle, azar y tamaño
+/// propio (si no es «Automático»).
+fn obs_slideshow(st: &Value) -> (Vec<String>, u32, bool, bool, Option<(u32, u32)>) {
+    let files =
+        st["files"].as_array().into_iter().flatten().filter(|f| f["hidden"].as_bool() != Some(true)).filter_map(|f| f["value"].as_str()).map(|f| f.replace('/', "\\")).collect();
+    let size = st["use_custom_size"].as_str().and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.trim().parse().ok()?, h.trim().parse().ok()?)));
+    (files, st["slide_time"].as_u64().unwrap_or(8000) as u32, st["loop"].as_bool().unwrap_or(true), st["randomize"].as_bool().unwrap_or(false), size)
+}
+
+/// Tamaño de la caja de una presentación: el propio, o el de su primera imagen.
+fn slideshow_size(files: &[String], custom: Option<(u32, u32)>) -> Option<(u32, u32)> {
+    custom.or_else(|| crate::slides::expand(files).first().and_then(|f| crate::sources::load_image(f).ok()).map(|(w, h, _)| (w, h)))
 }
 
 /// Archivo (o dirección de red) de una fuente multimedia de OBS.
@@ -1047,5 +1074,15 @@ mod tests {
         assert_eq!(c.destinations.len(), 1);
         assert_eq!(imp.keys.len(), 1);
         assert!(imp.warnings.is_empty(), "{:?}", imp.warnings);
+    }
+
+    #[test]
+    fn presentacion_de_obs() {
+        let st = serde_json::json!({"files":[{"value":"C:/fotos","hidden":false},{"value":"C:/x.png","hidden":true}],
+            "slide_time":5000,"loop":false,"randomize":true,"use_custom_size":"1280x720"});
+        let (files, ms, looping, random, size) = obs_slideshow(&st);
+        assert_eq!((files, ms, looping, random, size), (vec!["C:\\fotos".to_owned()], 5000, false, true, Some((1280, 720))));
+        let (_, ms, looping, _, size) = obs_slideshow(&serde_json::json!({"use_custom_size":"Automático"}));
+        assert_eq!((ms, looping, size), (8000, true, None));
     }
 }

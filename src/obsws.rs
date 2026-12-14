@@ -262,6 +262,7 @@ fn input_kind(kind: &SourceKind) -> &'static str {
         SourceKind::Web { .. } => "browser_source",
         SourceKind::Text { .. } => "text_gdiplus_v3",
         SourceKind::Media { .. } => "ffmpeg_source",
+        SourceKind::Slideshow { .. } => "slideshow_v2",
     }
 }
 

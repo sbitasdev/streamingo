@@ -12,6 +12,8 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
   transparente y su CSS personalizado.
 - **Texto** con la letra, tamaño, color, contorno y alineación que quieras, escrito o **leído de un archivo** (se
   actualiza solo cuando el archivo cambia: «ahora suena», contadores). Va en una caja fija: si crece no se estira.
+- **Presentación de imágenes**: todas las de una carpeta, cada los segundos que quieras, en bucle o al azar, encajadas
+  sin deformarse.
 - **Vídeo o audio de un archivo** (mp4, mkv, mov, webm, mp3…), en bucle o una vez, decodificado en la GPU. Su sonido
   sale en el mezclador como una entrada más (volumen, filtros, cascos). Solo suena mientras se ve y empieza desde el
   principio cada vez que aparece la escena; **Reiniciar** lo vuelve a lanzar (también desde obs-websocket).

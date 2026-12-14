@@ -34,6 +34,7 @@ mod secrets;
 mod selftest;
 mod settings;
 mod sink;
+mod slides;
 mod sources;
 mod text;
 mod theme;

@@ -83,6 +83,107 @@ pub fn color_source(gpu: &Gpu, bgra: [u8; 4]) -> Result<Box<dyn VideoSource>> {
     Ok(Box::new(ImageSource { texture: texture_from_pixels(gpu, 4, 4, &px)? }))
 }
 
+// ---------------------------------------------------------------- presentación de imágenes
+
+/// Imagen encajada (sin deformar, centrada) en una caja de `bw`×`bh`, con transparente
+/// alrededor, en BGRA premultiplicado. WIC la escala con buena calidad (Fant).
+pub fn load_image_boxed(path: &str, bw: u32, bh: u32) -> Result<Vec<u8>> {
+    let (bw, bh) = (bw.max(1), bh.max(1));
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let decoder = factory
+            .CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)
+            .with_context(|| format!("no se pudo abrir la imagen {path}"))?;
+        let frame = decoder.GetFrame(0)?;
+        let (mut iw, mut ih) = (0u32, 0u32);
+        frame.GetSize(&mut iw, &mut ih)?;
+        let (x, y, w, h) = crate::slides::fit((bw, bh), (iw, ih));
+        let scaler = factory.CreateBitmapScaler()?;
+        scaler.Initialize(&frame, w, h, WICBitmapInterpolationModeFant)?;
+        let converted = WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA, &scaler)?;
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        converted.CopyPixels(std::ptr::null(), w * 4, &mut px)?;
+        let mut out = vec![0u8; (bw * bh * 4) as usize];
+        for row in 0..h {
+            let dst = (((y + row) * bw + x) * 4) as usize;
+            let src = (row * w * 4) as usize;
+            out[dst..dst + (w * 4) as usize].copy_from_slice(&px[src..src + (w * 4) as usize]);
+        }
+        Ok(out)
+    }
+}
+
+/// Las imágenes de una lista (o carpeta) una tras otra cada `interval_ms`, encajadas en una
+/// caja fija. Si se acaban (sin bucle), se queda la última.
+pub struct SlideshowSource {
+    latest: Arc<Mutex<Latest>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+unsafe impl Sync for SlideshowSource {}
+
+impl VideoSource for SlideshowSource {
+    fn frame(&self) -> Option<(ID3D11Texture2D, u64)> {
+        let l = self.latest.lock();
+        l.texture.clone().map(|t| (t, l.frame_id))
+    }
+}
+
+impl Drop for SlideshowSource {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+pub struct SlideshowParams<'a> {
+    pub files: &'a [String],
+    pub interval_ms: u32,
+    pub looping: bool,
+    pub random: bool,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub fn slideshow_source(gpu: &Gpu, p: SlideshowParams) -> Result<SlideshowSource> {
+    let list = crate::slides::expand(p.files);
+    if list.is_empty() {
+        bail!("no hay imágenes en la presentación");
+    }
+    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
+    let mut order = crate::slides::Order::new(list.len(), p.looping, p.random, seed);
+    let (w, h) = (p.width.max(1), p.height.max(1));
+    let first = texture_from_pixels(gpu, w, h, &load_image_boxed(&list[order.current()], w, h)?)?;
+    let latest = Arc::new(Mutex::new(Latest { texture: Some(first), frame_id: 1 }));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (l, s, g) = (latest.clone(), stop.clone(), gpu.clone());
+    let interval = Duration::from_millis(p.interval_ms.clamp(100, 3_600_000) as u64);
+    let thread = std::thread::Builder::new()
+        .name("presentación".into())
+        .spawn(move || {
+            loop {
+                if !wait_until(std::time::Instant::now() + interval, &s) {
+                    return;
+                }
+                let Some(next) = order.advance() else { return };
+                match load_image_boxed(&list[next], w, h).and_then(|px| texture_from_pixels(&g, w, h, &px)) {
+                    Ok(t) => {
+                        let mut l = l.lock();
+                        l.texture = Some(t);
+                        l.frame_id += 1;
+                    }
+                    Err(e) => log::warn!("presentación: {e:#}"),
+                }
+            }
+        })
+        .context("no se pudo crear el hilo de la presentación")?;
+    Ok(SlideshowSource { latest, stop, thread: Some(thread) })
+}
+
 // ---------------------------------------------------------------- texto
 
 /// Dibuja `text` con GDI en blanco sobre negro dentro de una caja de `w`×`h` (con el
@@ -734,5 +835,19 @@ mod tests {
         let (w2, h2) = measure_text("Hola", &outlined).unwrap();
         assert_eq!((w2 - w, h2 - h), (6, 6));
         assert!(covered(&render_text("Hola", &outlined, w2, h2).unwrap()) > plain * 3 / 2);
+    }
+
+    /// Una imagen apaisada en una caja cuadrada: ocupa el ancho y queda centrada en alto.
+    #[test]
+    fn imagen_encajada_en_la_caja() {
+        let path = std::env::temp_dir().join(format!("noobs-caja-{}.png", std::process::id()));
+        let red: Vec<u8> = (0..4 * 2).flat_map(|_| [0u8, 0, 255, 255]).collect();
+        save_png(&path.to_string_lossy(), 4, 2, &red).unwrap();
+        let px = load_image_boxed(&path.to_string_lossy(), 8, 8).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let at = |x: usize, y: usize| &px[(y * 8 + x) * 4..(y * 8 + x) * 4 + 4];
+        assert_eq!(at(0, 0), &[0, 0, 0, 0], "arriba queda transparente");
+        assert_eq!(at(4, 4), &[0, 0, 255, 255]);
+        assert_eq!(at(7, 7), &[0, 0, 0, 0], "abajo también");
     }
 }

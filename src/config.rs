@@ -154,6 +154,20 @@ pub enum SourceKind {
         #[serde(default = "yes")]
         looping: bool,
     },
+    /// Presentación de imágenes: archivos o carpetas (todas sus imágenes), una cada
+    /// `interval_ms`, encajadas en una caja de `width`×`height`. Como las multimedia,
+    /// solo avanza mientras se ve y empieza de nuevo al aparecer.
+    Slideshow {
+        files: Vec<String>,
+        #[serde(default = "slide_ms")]
+        interval_ms: u32,
+        #[serde(default = "yes")]
+        looping: bool,
+        #[serde(default)]
+        random: bool,
+        width: u32,
+        height: u32,
+    },
     /// Texto escrito o leído de un archivo (se vuelve a leer cuando cambia), dentro de
     /// una caja fija de `width`×`height`: si el texto crece no se estira, se parte en líneas.
     Text {
@@ -212,6 +226,10 @@ fn is_zero_f32(v: &f32) -> bool {
 
 fn one() -> f32 {
     1.0
+}
+
+fn slide_ms() -> u32 {
+    8000
 }
 
 fn yes() -> bool {
