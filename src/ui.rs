@@ -484,6 +484,17 @@ struct App {
     /// Entradas del mezclador que no caben en su panel.
     mixer_hidden: Cell<usize>,
     cpu: RefCell<CpuMeter>,
+    /// Grabar o parar en marcha en otro hilo: encender el codificador o cerrar el MP4
+    /// tarda, y la ventana no debe quedarse congelada mientras tanto.
+    record_job: Option<RecordJob>,
+}
+
+struct RecordJob {
+    starting: bool,
+    /// Pulsado con un atajo: el resultado va a la barra de estado, no a un cuadro de diálogo.
+    from_hotkey: bool,
+    /// Ruta del archivo (al parar), o None.
+    thread: std::thread::JoinHandle<Result<Option<String>>>,
 }
 
 /// (fuente, CSS) del Bloc de notas al hilo de la interfaz.
@@ -970,16 +981,7 @@ impl App {
                         engine.start_stream()?;
                     }
                 }
-                ID_RECORD => {
-                    if engine.is_recording() {
-                        if let Some(p) = engine.stop_recording() {
-                            set_text(item(self.hwnd, ID_STATUS), &format!("Grabación guardada en {p}"));
-                            self.last_status = Instant::now() + std::time::Duration::from_secs(4);
-                        }
-                    } else {
-                        engine.start_recording()?;
-                    }
-                }
+                ID_RECORD => self.toggle_record(false)?,
                 ID_KEYS => self.open_keys(),
                 ID_UPDATE => self.start_update(),
                 ID_CONFIG => self.open_settings(),
@@ -1058,6 +1060,7 @@ impl App {
         }
         // Eventos de fuera (deck, obs-websocket): mantener las listas al día.
         let mut refresh = false;
+        let mut buttons = false;
         while let Ok(ev) = self.events.try_recv() {
             match ev {
                 Event::SceneChanged(_) | Event::PreviewSceneChanged(_) | Event::StudioMode(_) | Event::SourceVisibility { .. } => refresh = true,
@@ -1066,8 +1069,18 @@ impl App {
                         theme::set_on(item(self.hwnd, ID_AUDIO_MUTE + i as i32), muted);
                     }
                 }
+                // También desde obs-websocket: los botones cambian al momento, no en el
+                // siguiente refresco de la barra de estado.
+                Event::StreamStarted | Event::StreamStopped | Event::RecordStarted(_) | Event::RecordStopped(_) => buttons = true,
                 _ => {}
             }
+        }
+        if self.record_job.as_ref().is_some_and(|j| j.thread.is_finished()) {
+            self.finish_record_job();
+            buttons = true;
+        }
+        if buttons && self.record_job.is_none() {
+            self.update_buttons();
         }
         if refresh && self.preview.as_ref().is_none_or(|p| p.drag.is_none()) {
             self.refresh_lists();
@@ -1102,7 +1115,9 @@ impl App {
         }
         self.poll_update();
         self.sync_hotkeys();
-        if self.last_status.elapsed().as_millis() >= 500 {
+        // Mientras se prepara la grabación el motor está ocupado arrancando el codificador:
+        // la barra de estado espera para no bloquear la ventana.
+        if self.last_status.elapsed().as_millis() >= 500 && self.record_job.is_none() {
             self.last_status = Instant::now();
             self.update_status();
         }
@@ -1197,15 +1212,60 @@ impl App {
             _ => {}
         }
         set_text(item(self.hwnd, ID_STATUS), &parts.join(theme::STATUS_SEP));
+        self.update_buttons();
+    }
+
+    /// Texto, color e icono de Emitir y Grabar según el estado del motor.
+    fn update_buttons(&self) {
+        let e = &self.engine;
         let (stream, record) = (item(self.hwnd, ID_STREAM), item(self.hwnd, ID_RECORD));
         let live = e.is_streaming();
         set_text(stream, if live { "Terminar emisión" } else { "Iniciar emisión" });
         theme::set_style(stream, if live { Style::Danger } else { Style::Primary });
         theme::set_icon(stream, Some(if live { theme::ICON_STOP } else { theme::ICON_STREAM }));
+        if let Some(job) = &self.record_job {
+            set_text(record, if job.starting { "Preparando grabación…" } else { "Guardando grabación…" });
+            unsafe {
+                let _ = EnableWindow(record, false);
+            }
+            return;
+        }
+        unsafe {
+            let _ = EnableWindow(record, true);
+        }
         let rec = e.is_recording();
         set_text(record, if rec { "Parar grabación" } else { "Grabar" });
         theme::set_style(record, if rec { Style::Danger } else { Style::Record });
         theme::set_icon(record, Some(if rec { theme::ICON_STOP } else { theme::ICON_RECORD }));
+    }
+
+    /// Grabar o parar en un hilo aparte; el botón queda desactivado hasta que termina.
+    fn toggle_record(&mut self, from_hotkey: bool) -> Result<()> {
+        if self.record_job.is_some() {
+            return Ok(()); // ya hay uno en marcha: no se pulsa dos veces
+        }
+        let engine = self.engine.clone();
+        let starting = !engine.is_recording();
+        let thread = std::thread::Builder::new().name("grabar".into()).spawn(move || if starting { engine.start_recording().map(Some) } else { Ok(engine.stop_recording()) })?;
+        self.record_job = Some(RecordJob { starting, from_hotkey, thread });
+        let record = item(self.hwnd, ID_RECORD);
+        set_text(record, if starting { "Preparando grabación…" } else { "Guardando grabación…" });
+        unsafe {
+            let _ = EnableWindow(record, false);
+        }
+        Ok(())
+    }
+
+    /// Recoge el resultado del hilo de grabar o parar.
+    fn finish_record_job(&mut self) {
+        let Some(job) = self.record_job.take() else { return };
+        let result = job.thread.join().unwrap_or_else(|_| Err(anyhow::anyhow!("el hilo de grabación falló")));
+        match result {
+            Ok(Some(p)) if !job.starting => self.flash(&format!("Grabación guardada en {p}")),
+            Ok(_) => {}
+            Err(e) if job.from_hotkey => self.flash(&format!("Grabar: {e:#}")),
+            Err(e) => message_box(self.hwnd, &format!("{e:#}")),
+        }
     }
 
     fn open_keys(&mut self) {
@@ -1702,6 +1762,10 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             }
             WM_CLOSE => {
                 if let Some(a) = app(hwnd) {
+                    // Que termine de grabar o de parar antes de preguntar nada.
+                    if let Some(job) = a.record_job.take() {
+                        let _ = job.thread.join();
+                    }
                     let question = match (a.engine.is_streaming(), a.engine.is_recording()) {
                         (true, true) => Some(w!("Estás en directo y grabando. ¿Cerrar NoOBS y terminar las dos?")),
                         (true, false) => Some(w!("Estás en directo. ¿Cerrar NoOBS y terminar la emisión?")),
@@ -2123,6 +2187,7 @@ pub fn run() -> Result<()> {
         chat_pending: RefCell::new(String::new()),
         mixer_hidden: Cell::new(0),
         cpu: RefCell::new(CpuMeter::default()),
+        record_job: None,
         css_done: crossbeam_channel::unbounded(),
         overlay: match crate::overlay::Overlay::start(engine.config().chat.overlay_port) {
             Ok(o) => Some(o),
@@ -4069,15 +4134,7 @@ impl App {
                         self.flash(&format!("Pulsa {} otra vez para terminar el directo", h.keys));
                     }
                 }
-                HotkeyAction::ToggleRecord => {
-                    if engine.is_recording() {
-                        if let Some(p) = engine.stop_recording() {
-                            self.flash(&format!("Grabación guardada en {p}"));
-                        }
-                    } else {
-                        engine.start_recording()?;
-                    }
-                }
+                HotkeyAction::ToggleRecord => self.toggle_record(true)?,
                 HotkeyAction::Transition => {
                     engine.studio_transition()?;
                     self.refresh_lists();
