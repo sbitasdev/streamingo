@@ -340,7 +340,8 @@ impl Preview {
         }
         let canvas_size = engine.canvas_size();
         let r = self.canvas_rect(canvas_size);
-        let mut items = vec![DrawItem { texture: engine.canvas(), rect: r, crop: Crop::default(), opacity: 1.0, filters: Default::default(), xform: Default::default() }];
+        let mut items =
+            vec![DrawItem { texture: engine.canvas(), rect: r, crop: Crop::default(), opacity: 1.0, filters: Default::default(), xform: Default::default(), mask: None }];
         // Contorno del elemento seleccionado y su tirador de tamaño (abajo a la derecha).
         if let Some(sel) = self.selected {
             let cfg = engine.config();
@@ -357,7 +358,7 @@ impl Preview {
                 ] {
                     // El contorno gira con el elemento, alrededor de su centro.
                     let xform = crate::compositor::Xform { rotation: it.rotation, pivot: Some((x + w / 2.0, y + h / 2.0)), ..Default::default() };
-                    items.push(DrawItem { texture: self.outline.clone(), rect, crop: Crop::default(), opacity: 1.0, filters: Default::default(), xform });
+                    items.push(DrawItem { texture: self.outline.clone(), rect, crop: Crop::default(), opacity: 1.0, filters: Default::default(), xform, mask: None });
                 }
             }
         }
@@ -2196,6 +2197,10 @@ const MENU_FILTER_CHROMA: u32 = 1521;
 const MENU_FILTER_CHROMA_COLOR: u32 = 1522;
 const MENU_FILTER_CHROMA_TUNE: u32 = 1523;
 const MENU_FILTER_RESET: u32 = 1524;
+const MENU_FILTER_MASK: u32 = 1525;
+const MENU_FILTER_MASK_LUMA: u32 = 1526;
+const MENU_FILTER_MASK_OFF: u32 = 1527;
+const MENU_FILTER_SCROLL: u32 = 1528;
 const MENU_ROT_RIGHT: u32 = 1530;
 const MENU_ROT_LEFT: u32 = 1531;
 const MENU_ROT_180: u32 = 1532;
@@ -2779,7 +2784,7 @@ impl App {
             menu_sep(tm);
             menu_add(tm, MENU_TURN_RESET, "Quitar giro y volteo", turned);
             menu_sub(menu, tm, "Girar y voltear");
-            let filters = current.as_ref().map(|it| it.filters).unwrap_or_default();
+            let filters = current.as_ref().map(|it| it.filters.clone()).unwrap_or_default();
             let fm = CreatePopupMenu().unwrap_or_default();
             menu_add(fm, MENU_FILTER_COLOR, "Brillo, contraste, saturación y gamma…", has);
             menu_add(fm, MENU_FILTER_CHROMA, "Croma (quitar el fondo de color)", has);
@@ -2788,6 +2793,16 @@ impl App {
             }
             menu_add(fm, MENU_FILTER_CHROMA_COLOR, "Color del croma…", filters.chroma.is_some());
             menu_add(fm, MENU_FILTER_CHROMA_TUNE, "Ajustar croma…", filters.chroma.is_some());
+            menu_sep(fm);
+            menu_add(fm, MENU_FILTER_MASK, if filters.mask.is_some() { "Cambiar la máscara de imagen…" } else { "Máscara de imagen (cámara redonda, marcos)…" }, has);
+            menu_add(fm, MENU_FILTER_MASK_LUMA, "Máscara: usar el brillo en vez de la transparencia", filters.mask.is_some());
+            if filters.mask.as_ref().is_some_and(|m| m.luma) {
+                let _ = CheckMenuItem(fm, MENU_FILTER_MASK_LUMA, MF_CHECKED.0);
+            }
+            menu_add(fm, MENU_FILTER_MASK_OFF, "Quitar la máscara", filters.mask.is_some());
+            menu_sep(fm);
+            let scroll = filters.scroll.map(|s| format!(" ({}, {} px/s)", s.x, s.y)).unwrap_or_default();
+            menu_add(fm, MENU_FILTER_SCROLL, &format!("Desplazamiento (rótulo que corre)…{scroll}"), has);
             menu_sep(fm);
             menu_add(fm, MENU_FILTER_RESET, "Quitar filtros", !filters.is_neutral());
             menu_sub(menu, fm, if filters.is_neutral() { "Filtros" } else { "Filtros (activos)" });
@@ -2947,7 +2962,15 @@ impl App {
                     self.edit(|c| editor::rename_source(c, &old, &new))?;
                     self.select_item(index);
                 }
-                MENU_FILTER_COLOR | MENU_FILTER_CHROMA | MENU_FILTER_CHROMA_COLOR | MENU_FILTER_CHROMA_TUNE | MENU_FILTER_RESET => {
+                MENU_FILTER_COLOR
+                | MENU_FILTER_CHROMA
+                | MENU_FILTER_CHROMA_COLOR
+                | MENU_FILTER_CHROMA_TUNE
+                | MENU_FILTER_RESET
+                | MENU_FILTER_MASK
+                | MENU_FILTER_MASK_LUMA
+                | MENU_FILTER_MASK_OFF
+                | MENU_FILTER_SCROLL => {
                     let i = index.unwrap();
                     let mut f = current.clone().unwrap().filters;
                     match cmd {
@@ -2971,6 +2994,25 @@ impl App {
                             let Some(v) = self.ask("Croma", label, &format!("{}, {}", k.similarity, k.smoothness)) else { return Ok(()) };
                             let n = parse_numbers(&v, 2).ok_or_else(|| anyhow::anyhow!("escribe dos números, por ejemplo 0.4, 0.08"))?;
                             f.chroma = Some(crate::compositor::ChromaKey { similarity: n[0], smoothness: n[1], ..k });
+                        }
+                        MENU_FILTER_MASK => {
+                            let Some(path) = pick_image(self.hwnd) else { return Ok(()) };
+                            crate::sources::load_image(&path)?;
+                            let luma = f.mask.as_ref().is_some_and(|m| m.luma);
+                            f.mask = Some(crate::compositor::Mask { path, luma });
+                        }
+                        MENU_FILTER_MASK_LUMA => {
+                            if let Some(m) = &mut f.mask {
+                                m.luma = !m.luma;
+                            }
+                        }
+                        MENU_FILTER_MASK_OFF => f.mask = None,
+                        MENU_FILTER_SCROLL => {
+                            let s = f.scroll.unwrap_or_default();
+                            let label = "Velocidad en píxeles por segundo, horizontal y vertical (positivo = hacia la izquierda / arriba; 0, 0 = quieto):";
+                            let Some(v) = self.ask("Desplazamiento", label, &format!("{}, {}", s.x, s.y)) else { return Ok(()) };
+                            let n = parse_numbers(&v, 2).ok_or_else(|| anyhow::anyhow!("escribe dos números, por ejemplo 100, 0"))?;
+                            f.scroll = (n[0] != 0.0 || n[1] != 0.0).then_some(crate::compositor::Scroll { x: n[0].clamp(-5000.0, 5000.0), y: n[1].clamp(-5000.0, 5000.0) });
                         }
                         _ => f = Default::default(),
                     }

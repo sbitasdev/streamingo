@@ -358,7 +358,7 @@ fn obs_filters(src: &Value) -> Vec<(&str, &Value, &str)> {
 /// Filtros de audio y de vídeo que NoOBS entiende: una fuente multimedia tiene de los dos
 /// y cada lado no avisa de los del otro.
 const AUDIO_FILTERS: [&str; 6] = ["noise_suppress_filter", "noise_suppress_filter_v2", "noise_gate_filter", "compressor_filter", "gain_filter", "limiter_filter"];
-const VIDEO_FILTERS: [&str; 4] = ["chroma_key_filter", "chroma_key_filter_v2", "color_filter", "color_filter_v2"];
+const VIDEO_FILTERS: [&str; 7] = ["chroma_key_filter", "chroma_key_filter_v2", "color_filter", "color_filter_v2", "mask_filter", "mask_filter_v2", "scroll_filter"];
 
 fn warn_once(warnings: &mut Vec<String>, w: String) {
     if !warnings.contains(&w) {
@@ -400,6 +400,20 @@ fn video_filters(src: &Value, warnings: &mut Vec<String>) -> (crate::compositor:
                 if num("hue_shift", 0.0) != 0.0 {
                     warn_once(warnings, format!("«{name}»: el giro de tono de «{fname}» aún no está en NoOBS"));
                 }
+            }
+            "mask_filter" | "mask_filter_v2" => {
+                let kind = st["type"].as_str().unwrap_or("mask_color_filter.effect");
+                match st["image_path"].as_str().filter(|p| !p.is_empty()) {
+                    // Las de mezcla (blend_*) no recortan: NoOBS no las tiene.
+                    Some(path) if kind.starts_with("mask_") => {
+                        f.mask = Some(crate::compositor::Mask { path: path.replace('/', "\\"), luma: kind.starts_with("mask_color") });
+                    }
+                    _ => warn_once(warnings, format!("«{name}»: la máscara «{fname}» ({kind}) aún no está en NoOBS; se omite")),
+                }
+            }
+            "scroll_filter" => {
+                let (x, y) = (num("speed_x", 0.0), num("speed_y", 0.0));
+                f.scroll = (x != 0.0 || y != 0.0).then_some(crate::compositor::Scroll { x, y });
             }
             _ if AUDIO_FILTERS.contains(&id) => {}
             _ => warn_once(warnings, format!("«{name}»: el filtro «{fname}» ({id}) aún no está en NoOBS; se omite")),
@@ -934,13 +948,17 @@ mod tests {
         let cam = serde_json::json!({"name":"Cam","filters":[
             {"id":"chroma_key_filter_v2","name":"Croma","enabled":true,"settings":{"similarity":420}},
             {"id":"color_filter_v2","name":"Color","settings":{"contrast":0.5,"gamma":-1.0,"opacity":0.8}},
-            {"id":"mask_filter_v2","name":"Máscara","settings":{}},
+            {"id":"mask_filter_v2","name":"Máscara","settings":{"type":"mask_alpha_filter.effect","image_path":"C:/m/redonda.png"}},
+            {"id":"scroll_filter","name":"Rótulo","settings":{"speed_x":120.0}},
+            {"id":"sharpness_filter_v2","name":"Nitidez 2","settings":{}},
             {"id":"sharpness_filter_v2","name":"Nitidez","enabled":false,"settings":{}}]});
         let (f, opacity) = video_filters(&cam, &mut w);
         let k = f.chroma.unwrap();
         assert_eq!((k.color, k.similarity, k.smoothness), ([0, 255, 0], 0.42, 0.08));
         assert_eq!((f.contrast, f.gamma, opacity), (1.5, 0.5, 0.8));
-        assert_eq!(w.len(), 1, "{w:?}"); // la máscara; la nitidez estaba apagada
+        assert_eq!(f.mask.as_ref().map(|m| (m.path.as_str(), m.luma)), Some(("C:\\m\\redonda.png", false)));
+        assert_eq!(f.scroll.map(|s| (s.x, s.y)), Some((120.0, 0.0)));
+        assert_eq!(w.len(), 1, "{w:?}"); // la nitidez encendida; la apagada no cuenta
         let mic = serde_json::json!({"name":"Mic","filters":[
             {"id":"noise_suppress_filter_v2","name":"Ruido","settings":{"method":"rnnoise"}},
             {"id":"noise_gate_filter","name":"Puerta","settings":{"open_threshold":-30.0}},

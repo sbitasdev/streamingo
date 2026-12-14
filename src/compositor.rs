@@ -17,7 +17,7 @@ const SHADER: &str = r#"
 cbuffer Item : register(b0) {
     float4 dst;      // x0, y0, x1, y1 en NDC
     float4 uv;       // u0, v0, u1, v1
-    float4 params;   // opacidad, -, -, -
+    float4 params;   // opacidad, máscara (0 no, 1 transparencia, 2 brillo), desplazamiento u y v
     float4 bounds;   // uv mínimo y máximo: el recorte, medio texel hacia dentro
     float4 color;    // brillo, contraste, saturación, gamma
     float4 key;      // croma: color RGB y activado (0/1)
@@ -31,6 +31,7 @@ float2 cbcr(float3 c) {
     return float2(dot(c, float3(-0.1146, -0.3854, 0.5)), dot(c, float3(0.5, -0.4542, -0.0458)));
 }
 Texture2D tex : register(t0);
+Texture2D maskTex : register(t1);
 SamplerState smp : register(s0);
 struct VsOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 VsOut vs(uint id : SV_VertexID) {
@@ -48,8 +49,10 @@ VsOut vs(uint id : SV_VertexID) {
     return o;
 }
 float4 ps(VsOut i) : SV_Target {
+    // Desplazamiento: la imagen corre y da la vuelta (sobre la fuente entera, antes del recorte).
+    float2 suv = (params.z != 0.0 || params.w != 0.0) ? frac(i.uv + params.zw) : i.uv;
     // Sin esto, el filtro bilineal mezcla el borde con lo que quedó fuera del recorte.
-    float4 c = tex.Sample(smp, clamp(i.uv, bounds.xy, bounds.zw));
+    float4 c = tex.Sample(smp, clamp(suv, bounds.xy, bounds.zw));
     float a = c.a;
     float3 rgb = a > 0.0 ? c.rgb / a : float3(0, 0, 0);   // los filtros trabajan sin premultiplicar
     if (key.w > 0.5) {
@@ -63,6 +66,11 @@ float4 ps(VsOut i) : SV_Target {
     rgb = (rgb - 0.5) * color.y + 0.5 + color.x;
     float l2 = dot(rgb, LUMA);
     rgb = saturate(lerp(float3(l2, l2, l2), rgb, color.z));
+    if (params.y > 0.5) {
+        // Máscara de imagen estirada sobre la fuente: su transparencia (o su brillo) recorta.
+        float4 m = maskTex.Sample(smp, i.uv);
+        a *= params.y > 1.5 ? dot(m.a > 0.0 ? m.rgb / m.a : float3(0, 0, 0), LUMA) * m.a : m.a;
+    }
     return float4(rgb * a, a) * params.x;
 }
 "#;
@@ -102,8 +110,27 @@ impl Default for ChromaKey {
     }
 }
 
-/// Corrección de color y croma de un elemento. Por defecto no cambia nada.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// Máscara de imagen (cámara redonda, marcos): la imagen se estira sobre la fuente y lo
+/// transparente (o lo oscuro, con `luma`) de la máscara deja de verse.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Mask {
+    pub path: String,
+    /// Usar el brillo de la imagen en vez de su transparencia (máscaras en blanco y negro).
+    #[serde(default)]
+    pub luma: bool,
+}
+
+/// Desplazamiento continuo (rótulos que corren), en píxeles de la fuente por segundo.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Scroll {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Corrección de color, croma, máscara y desplazamiento de un elemento. Por defecto no
+/// cambia nada.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Filters {
     /// −1 a 1 (0 = igual).
@@ -116,11 +143,15 @@ pub struct Filters {
     pub gamma: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chroma: Option<ChromaKey>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mask: Option<Mask>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scroll: Option<Scroll>,
 }
 
 impl Default for Filters {
     fn default() -> Self {
-        Self { brightness: 0.0, contrast: 1.0, saturation: 1.0, gamma: 1.0, chroma: None }
+        Self { brightness: 0.0, contrast: 1.0, saturation: 1.0, gamma: 1.0, chroma: None, mask: None, scroll: None }
     }
 }
 
@@ -139,6 +170,8 @@ pub struct Xform {
     pub flip_v: bool,
     /// Punto alrededor del que se gira; sin él, el centro del rectángulo.
     pub pivot: Option<(f32, f32)>,
+    /// Segundos desde que arrancó el motor, para el desplazamiento.
+    pub time: f32,
 }
 
 /// Lo que el compositor necesita de cada elemento visible, ya resuelto.
@@ -149,6 +182,8 @@ pub struct DrawItem {
     pub opacity: f32,
     pub filters: Filters,
     pub xform: Xform,
+    /// Textura de la máscara de imagen, si `filters.mask` está puesta y se pudo cargar.
+    pub mask: Option<ID3D11Texture2D>,
 }
 
 #[repr(C)]
@@ -317,13 +352,17 @@ impl Compositor {
             }
             let k = Self::constants(item, tw, th, width, height);
             let srv = self.srv(&item.texture)?;
+            let mask = match (&item.mask, &item.filters.mask) {
+                (Some(m), Some(_)) => Some(self.srv(m)?),
+                _ => None,
+            };
             unsafe {
                 ctx.UpdateSubresource(&self.cbuffer, 0, None, &k as *const _ as *const _, 0, 0);
-                ctx.PSSetShaderResources(0, Some(&[Some(srv)]));
+                ctx.PSSetShaderResources(0, Some(&[Some(srv), mask]));
                 ctx.Draw(4, 0);
             }
         }
-        unsafe { ctx.PSSetShaderResources(0, Some(&[None])) };
+        unsafe { ctx.PSSetShaderResources(0, Some(&[None, None])) };
         Ok(())
     }
 
@@ -346,13 +385,24 @@ impl Compositor {
             uv: [su0, sv0, su1, sv1],
             xform: [cw, ch, cos, if x.rotation % 360.0 == 0.0 { 0.0 } else { sin }],
             pivot: [pivot.0, pivot.1, 0.0, 0.0],
-            params: [item.opacity.clamp(0.0, 1.0), 0.0, 0.0, 0.0],
+            params: {
+                let mask = match (&item.mask, &item.filters.mask) {
+                    (Some(_), Some(m)) => 1.0 + m.luma as u8 as f32,
+                    _ => 0.0,
+                };
+                // Cuánto ha corrido ya, en fracciones de la textura (da la vuelta).
+                let (su, sv) = item.filters.scroll.map_or((0.0, 0.0), |s| {
+                    let t = x.time as f64;
+                    ((t * s.x as f64 / tw as f64).rem_euclid(1.0) as f32, (t * s.y as f64 / th as f64).rem_euclid(1.0) as f32)
+                });
+                [item.opacity.clamp(0.0, 1.0), mask, su, sv]
+            },
             bounds: [u0 + hx, v0 + hy, (u1 - hx).max(u0 + hx), (v1 - hy).max(v0 + hy)],
             color: {
-                let f = item.filters;
+                let f = &item.filters;
                 [f.brightness.clamp(-1.0, 1.0), f.contrast.clamp(0.0, 4.0), f.saturation.clamp(0.0, 4.0), f.gamma.clamp(0.1, 4.0)]
             },
-            key: match item.filters.chroma {
+            key: match &item.filters.chroma {
                 Some(k) => [k.color[0] as f32 / 255.0, k.color[1] as f32 / 255.0, k.color[2] as f32 / 255.0, 1.0],
                 None => [0.0; 4],
             },
@@ -442,6 +492,7 @@ mod tests {
                     opacity: 1.0,
                     filters: Filters::default(),
                     xform: Xform::default(),
+                    mask: None,
                 },
                 DrawItem {
                     texture: green,
@@ -450,6 +501,7 @@ mod tests {
                     opacity: 0.5,
                     filters: Filters::default(),
                     xform: Xform::default(),
+                    mask: None,
                 },
             ],
             [0.0, 0.0, 0.0, 1.0],
@@ -472,8 +524,15 @@ mod tests {
         // Mitad izquierda azul, mitad derecha blanca.
         let px: Vec<u8> = (0..8 * 8).flat_map(|i| if i % 8 < 4 { [255, 0, 0, 255] } else { [255, 255, 255, 255] }).collect();
         let tex = texture_from_pixels(&gpu, 8, 8, &px).unwrap();
-        let item =
-            |xform| DrawItem { texture: tex.clone(), rect: Rect { x: 0.0, y: 0.0, w: 8.0, h: 8.0 }, crop: Crop::default(), opacity: 1.0, filters: Filters::default(), xform };
+        let item = |xform| DrawItem {
+            texture: tex.clone(),
+            rect: Rect { x: 0.0, y: 0.0, w: 8.0, h: 8.0 },
+            crop: Crop::default(),
+            opacity: 1.0,
+            filters: Filters::default(),
+            xform,
+            mask: None,
+        };
         comp.render(&[item(Xform { flip_h: true, ..Default::default() })], [0.0; 4]).unwrap();
         let out = comp.read_pixels().unwrap();
         assert_eq!(at(&out, 8, 0, 4), [255, 255, 255, 255]);
@@ -483,6 +542,41 @@ mod tests {
         let out = comp.read_pixels().unwrap();
         assert_eq!(at(&out, 8, 4, 0), [255, 0, 0, 255]);
         assert_eq!(at(&out, 8, 4, 7), [255, 255, 255, 255]);
+    }
+
+    /// Máscara: lo transparente de la máscara recorta; desplazamiento: la imagen corre.
+    #[test]
+    fn mascara_y_desplazamiento() {
+        let Ok(gpu) = Gpu::new() else { return };
+        let mut comp = Compositor::new(&gpu, 8, 8).unwrap();
+        let white = solid(&gpu, 8, 8, [255, 255, 255, 255]);
+        // Máscara: mitad izquierda opaca, derecha transparente.
+        let px: Vec<u8> = (0..8 * 8).flat_map(|i| if i % 8 < 4 { [255, 255, 255, 255] } else { [0, 0, 0, 0] }).collect();
+        let mask = texture_from_pixels(&gpu, 8, 8, &px).unwrap();
+        let filters = Filters { mask: Some(Mask { path: String::new(), luma: false }), ..Default::default() };
+        let item =
+            DrawItem { texture: white, rect: Rect { x: 0.0, y: 0.0, w: 8.0, h: 8.0 }, crop: Crop::default(), opacity: 1.0, filters, xform: Xform::default(), mask: Some(mask) };
+        comp.render(&[item], [0.0; 4]).unwrap();
+        let out = comp.read_pixels().unwrap();
+        assert_eq!(at(&out, 8, 1, 4), [255, 255, 255, 255]);
+        assert_eq!(at(&out, 8, 6, 4), [0, 0, 0, 0]);
+        // Desplazamiento de media textura: mitad azul / blanca se intercambian.
+        let px: Vec<u8> = (0..8 * 8).flat_map(|i| if i % 8 < 4 { [255, 0, 0, 255] } else { [255, 255, 255, 255] }).collect();
+        let tex = texture_from_pixels(&gpu, 8, 8, &px).unwrap();
+        let filters = Filters { scroll: Some(Scroll { x: 4.0, y: 0.0 }), ..Default::default() };
+        let item = DrawItem {
+            texture: tex,
+            rect: Rect { x: 0.0, y: 0.0, w: 8.0, h: 8.0 },
+            crop: Crop::default(),
+            opacity: 1.0,
+            filters,
+            xform: Xform { time: 1.0, ..Default::default() },
+            mask: None,
+        };
+        comp.render(&[item], [0.0; 4]).unwrap();
+        let out = comp.read_pixels().unwrap();
+        assert_eq!(at(&out, 8, 1, 4), [255, 255, 255, 255]);
+        assert_eq!(at(&out, 8, 6, 4), [255, 0, 0, 255]);
     }
 
     #[test]
@@ -500,6 +594,7 @@ mod tests {
                 opacity: 1.0,
                 filters: Filters::default(),
                 xform: Xform::default(),
+                mask: None,
             }],
             [0.0; 4],
         )
@@ -516,8 +611,15 @@ mod tests {
         // Izquierda verde de croma, derecha roja.
         let px: Vec<u8> = (0..8 * 4).flat_map(|i| if i % 8 < 4 { [40, 220, 30, 255] } else { [0, 0, 200, 255] }).collect();
         let tex = texture_from_pixels(&gpu, 8, 4, &px).unwrap();
-        let item =
-            |filters| DrawItem { texture: tex.clone(), rect: Rect { x: 0.0, y: 0.0, w: 8.0, h: 4.0 }, crop: Crop::default(), opacity: 1.0, filters, xform: Xform::default() };
+        let item = |filters| DrawItem {
+            texture: tex.clone(),
+            rect: Rect { x: 0.0, y: 0.0, w: 8.0, h: 4.0 },
+            crop: Crop::default(),
+            opacity: 1.0,
+            filters,
+            xform: Xform::default(),
+            mask: None,
+        };
         // Filtros neutros: idéntico.
         comp.render(&[item(Filters::default())], [0.0; 4]).unwrap();
         let out = comp.read_pixels().unwrap();

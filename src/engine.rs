@@ -109,6 +109,10 @@ struct Inner {
     /// Búfer de audio de cada fuente multimedia (por nombre): lo llena la fuente y lo lee el
     /// mezclador como una entrada más. Existe aunque la fuente esté cerrada.
     media_audio: Mutex<HashMap<String, Arc<audio::SourceBuffer>>>,
+    /// Imágenes de las máscaras, por ruta (None si no se pudo cargar: no se reintenta).
+    masks: Mutex<HashMap<String, Option<ID3D11Texture2D>>>,
+    /// Reloj de los filtros que se mueven (desplazamiento).
+    epoch: Instant,
     /// La repetición la encendió el directo (y la apagará al terminar).
     replay_auto: AtomicBool,
     transition: Mutex<TransitionState>,
@@ -159,6 +163,8 @@ impl Engine {
             source_errors: Mutex::new(HashMap::new()),
             opened_kinds: Mutex::new(HashMap::new()),
             media_audio: Mutex::new(HashMap::new()),
+            masks: Mutex::new(HashMap::new()),
+            epoch: Instant::now(),
             replay_auto: AtomicBool::new(false),
             transition: Mutex::new(TransitionState::default()),
         });
@@ -579,6 +585,20 @@ impl Inner {
         }
     }
 
+    fn mask_texture(&self, path: &str) -> Option<ID3D11Texture2D> {
+        let mut masks = self.masks.lock();
+        masks
+            .entry(path.to_owned())
+            .or_insert_with(|| match sources::load_image(path).and_then(|(w, h, px)| crate::compositor::texture_from_pixels(&self.gpu, w, h, &px)) {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    log::warn!("máscara {path}: {e:#}");
+                    None
+                }
+            })
+            .clone()
+    }
+
     fn media_buffer(&self, source: &str) -> Arc<audio::SourceBuffer> {
         self.media_audio.lock().entry(source.to_owned()).or_default().clone()
     }
@@ -721,12 +741,19 @@ impl Inner {
         let mut items = Vec::new();
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.revision.load(Ordering::Relaxed).hash(&mut hasher);
+        let time = self.epoch.elapsed().as_secs_f32();
         if let Some(scene) = scene {
             for it in scene.items.iter().filter(|i| i.visible) {
                 let Some(src) = sources.get(&it.source) else { continue };
                 let Some((texture, frame_id)) = src.frame() else { continue };
                 (it.source.as_str(), frame_id).hash(&mut hasher);
-                items.push(DrawItem { texture, rect: it.rect(), crop: it.crop(), opacity: it.opacity, filters: it.filters, xform: it.xform() });
+                let mask = it.filters.mask.as_ref().and_then(|m| self.mask_texture(&m.path));
+                let mut xform = it.xform();
+                xform.time = time;
+                if it.filters.scroll.is_some() {
+                    time.to_bits().hash(&mut hasher); // corre: se redibuja cada frame
+                }
+                items.push(DrawItem { texture, rect: it.rect(), crop: it.crop(), opacity: it.opacity, filters: it.filters.clone(), xform, mask });
             }
         }
         let scene_name = cfg.current_scene.clone();
@@ -827,6 +854,7 @@ impl Inner {
                 opacity: l.opacity,
                 filters: Default::default(),
                 xform: Default::default(),
+                mask: None,
             })
             .collect();
         comp.render(&layers, [0.0, 0.0, 0.0, 1.0])

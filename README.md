@@ -28,8 +28,9 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
   se arrastran y redimensionan en la vista previa (Mayús para deformar) y se recortan con **Alt + arrastrar**
   desde el borde que quieras quitar. Un clic sin arrastrar no mueve nada, las flechas mueven 1 px (10 con Mayús) y
   **Ctrl+Z / Ctrl+Y** deshacen y rehacen los cambios de escenas y fuentes.
-- **Filtros por fuente** (clic derecho → Filtros): brillo, contraste, saturación, gamma y **croma** para fondo verde
-  (o del color que elijas), calculados en el mismo paso de la GPU.
+- **Filtros por fuente** (clic derecho → Filtros): brillo, contraste, saturación, gamma, **croma** para fondo verde
+  (o del color que elijas), **máscara de imagen** (cámara redonda, marcos; por transparencia o por brillo) y
+  **desplazamiento** (rótulos que corren), calculados en el mismo paso de la GPU.
 - **Audio por aplicación** (juego, cliente, Discord, música, overlays) más micro y escritorio, con **deslizador de
   volumen** como en OBS (rueda: 1 dB; doble clic: 0 dB) y silencio. Cualquier entrada (menos el escritorio) se puede
   **escuchar por los cascos**; el mezclador la marca con un icono.
@@ -130,7 +131,7 @@ cargo test                                    # 70 tests (RTMP, FLV, MP4, compos
 
 - Escribir en el chat desde NoOBS: necesita iniciar sesión (OAuth) en Twitch y en Kick con tu cuenta.
 - Lienzo vertical 9:16 para TikTok/Shorts: un segundo lienzo y codificador con sus propios destinos.
-- Más filtros de imagen (desenfoque, máscara de imagen).
+- Más filtros de imagen (desenfoque, nitidez, LUT).
 - Escuchar por los cascos el sonido del escritorio (se oiría a sí mismo; haría falta otra salida de audio).
 - Juegos en pantalla completa exclusiva: la captura de Windows no los ve (OBS se inyecta en el juego para eso); LoL en
   «sin bordes» sí.

@@ -229,7 +229,7 @@ impl SceneItem {
     }
 
     pub fn xform(&self) -> crate::compositor::Xform {
-        crate::compositor::Xform { rotation: self.rotation, flip_h: self.flip_h, flip_v: self.flip_v, pivot: None }
+        crate::compositor::Xform { rotation: self.rotation, flip_h: self.flip_h, flip_v: self.flip_v, pivot: None, time: 0.0 }
     }
 }
 
