@@ -270,6 +270,8 @@ struct Preview {
     outline: ID3D11Texture2D,
     selected: Option<usize>,
     drag: Option<Drag>,
+    /// Fondo alrededor del lienzo (en los proyectores, negro).
+    clear: [f32; 4],
 }
 
 impl Preview {
@@ -288,7 +290,17 @@ impl Preview {
         };
         let swapchain = unsafe { factory.CreateSwapChainForHwnd(&gpu.device, hwnd, &desc, None, None)? };
         let red: Vec<u8> = (0..16).flat_map(|_| [40u8, 60, 255, 255]).collect();
-        Ok(Self { hwnd, swapchain, rtv: None, size: (0, 0), comp: Compositor::new(gpu, 2, 2)?, outline: texture_from_pixels(gpu, 4, 4, &red)?, selected: None, drag: None })
+        Ok(Self {
+            hwnd,
+            swapchain,
+            rtv: None,
+            size: (0, 0),
+            comp: Compositor::new(gpu, 2, 2)?,
+            outline: texture_from_pixels(gpu, 4, 4, &red)?,
+            selected: None,
+            drag: None,
+            clear: theme::PREVIEW_CLEAR,
+        })
     }
 
     fn client_size(&self) -> (u32, u32) {
@@ -350,7 +362,7 @@ impl Preview {
             }
         }
         let rtv = self.rtv.clone().unwrap();
-        self.comp.render_to(&rtv, size.0, size.1, &items, theme::PREVIEW_CLEAR)?;
+        self.comp.render_to(&rtv, size.0, size.1, &items, self.clear)?;
         unsafe {
             let _ = self.swapchain.Present(0, DXGI_PRESENT(0));
         }
@@ -390,6 +402,8 @@ struct App {
     events: Receiver<Event>,
     hwnd: HWND,
     preview: Option<Preview>,
+    /// Proyectores abiertos: el directo a pantalla completa en otro monitor o en una ventana.
+    projectors: Vec<Preview>,
     font: HFONT,
     scale: f32,
     updating: bool,
@@ -990,6 +1004,13 @@ impl App {
             && let Err(e) = p.present(&self.engine)
         {
             log::warn!("vista previa: {e:#}");
+        }
+        // Los proyectores cerrados (Esc, clic derecho) ya no son ventanas.
+        self.projectors.retain(|p| unsafe { IsWindow(Some(p.hwnd)) }.as_bool());
+        for p in &mut self.projectors {
+            if let Err(e) = p.present(&self.engine) {
+                log::warn!("proyector: {e:#}");
+            }
         }
         // Eventos de fuera (deck, obs-websocket): mantener las listas al día.
         let mut refresh = false;
@@ -1616,6 +1637,8 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                         a.hotkey_menu(action, at);
                     } else if from == item(hwnd, ID_CHAT) {
                         a.chat_menu(at);
+                    } else if a.preview.as_ref().is_some_and(|p| p.hwnd == from) {
+                        a.preview_menu(at);
                     } else if let Some(i) = (0..a.audio_rows as i32).find(|i| from == item(hwnd, ID_AUDIO_LABEL + i)) {
                         a.audio_menu(i as usize, at);
                     }
@@ -1654,6 +1677,30 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             }
             WM_DESTROY => {
                 PostQuitMessage(0);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+/// Proyector: solo se dibuja (desde el temporizador de la ventana principal). Esc, o clic
+/// derecho → Cerrar, lo cierran.
+unsafe extern "system" fn projector_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_ERASEBKGND => LRESULT(1),
+            WM_KEYDOWN if wparam.0 == windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE.0 as usize => {
+                let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
+            WM_CONTEXTMENU => {
+                let menu = CreatePopupMenu().unwrap_or_default();
+                menu_add(menu, 1, "Cerrar el proyector", true);
+                let at = ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32);
+                if popup(hwnd, menu, at) == 1 {
+                    let _ = DestroyWindow(hwnd);
+                }
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -1968,6 +2015,7 @@ pub fn run() -> Result<()> {
 
     register(w!("NoOBSMain"), Some(main_proc), theme::brush(theme::BG))?;
     register(w!("NoOBSPreview"), Some(preview_proc), HBRUSH::default())?;
+    register(w!("NoOBSProjector"), Some(projector_proc), HBRUSH::default())?;
     register(w!("NoOBSKeys"), Some(keys_proc), theme::brush(theme::PANEL))?;
     register(w!("NoOBSSettings"), Some(settings_proc), theme::brush(theme::PANEL))?;
     register(w!("NoOBSPrompt"), Some(prompt_proc), theme::brush(theme::PANEL))?;
@@ -2002,6 +2050,7 @@ pub fn run() -> Result<()> {
         events,
         hwnd,
         preview: None,
+        projectors: Vec::new(),
         font,
         scale,
         updating: false,
@@ -2129,6 +2178,9 @@ const MENU_CSS: u32 = 1510;
 const MENU_SHUTDOWN: u32 = 1511;
 const MENU_CHAT_OVERLAY: u32 = 1303;
 const MENU_TEXT: u32 = 1304;
+const MENU_PROJECTOR: u32 = 4000; // 4000–4099: una por pantalla
+const MENU_PROJECTOR_WINDOW: u32 = 4100;
+const MENU_PROJECTOR_CLOSE: u32 = 4101;
 const MENU_MEDIA: u32 = 1305;
 const MENU_MEDIA_LOOP: u32 = 1540;
 const MENU_MEDIA_RESTART: u32 = 1541;
@@ -2498,6 +2550,83 @@ impl App {
     }
 
     /// Menú contextual de la lista de fuentes. `at` en coordenadas de pantalla.
+    /// Clic derecho en la vista previa: proyectores.
+    fn preview_menu(&mut self, at: (i32, i32)) {
+        let monitors = crate::capture::monitors();
+        let cmd = unsafe {
+            let menu = CreatePopupMenu().unwrap_or_default();
+            let full = CreatePopupMenu().unwrap_or_default();
+            for (i, m) in monitors.iter().enumerate().take(MAX_MENU_ITEMS) {
+                let (w, h) = monitor_size(*m);
+                menu_add(full, MENU_PROJECTOR + i as u32, &format!("Pantalla {} ({w}×{h})", i + 1), true);
+            }
+            menu_sub(menu, full, "Proyector a pantalla completa");
+            menu_add(menu, MENU_PROJECTOR_WINDOW, "Proyector en ventana", true);
+            menu_sep(menu);
+            menu_add(menu, MENU_PROJECTOR_CLOSE, "Cerrar los proyectores", !self.projectors.is_empty());
+            popup(self.hwnd, menu, at)
+        };
+        match cmd {
+            MENU_PROJECTOR_WINDOW => self.open_projector(None),
+            MENU_PROJECTOR_CLOSE => {
+                for p in self.projectors.drain(..) {
+                    unsafe {
+                        let _ = DestroyWindow(p.hwnd);
+                    }
+                }
+            }
+            _ if (MENU_PROJECTOR..MENU_PROJECTOR + 100).contains(&cmd) => self.open_projector(monitors.get((cmd - MENU_PROJECTOR) as usize).copied()),
+            _ => {}
+        }
+    }
+
+    /// El directo a pantalla completa en `monitor`, o en una ventana normal. Esc lo cierra.
+    fn open_projector(&mut self, monitor: Option<HMONITOR>) {
+        let result: Result<()> = (|| unsafe {
+            let (style, (x, y, w, h)) = match monitor {
+                Some(m) => {
+                    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                    let _ = GetMonitorInfoW(m, &mut mi);
+                    let r = mi.rcMonitor;
+                    // Si ya hay uno en esa pantalla, se cierra y se abre de nuevo.
+                    let at = |p: &Preview| {
+                        let mut wr = RECT::default();
+                        let _ = GetWindowRect(p.hwnd, &mut wr);
+                        wr == r
+                    };
+                    for p in self.projectors.iter().filter(|p| at(p)) {
+                        let _ = DestroyWindow(p.hwnd);
+                    }
+                    (WS_POPUP | WS_VISIBLE, (r.left, r.top, r.right - r.left, r.bottom - r.top))
+                }
+                None => (WS_OVERLAPPEDWINDOW | WS_VISIBLE, (CW_USEDEFAULT, CW_USEDEFAULT, 960, 560)),
+            };
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("NoOBSProjector"),
+                w!("NoOBS · Proyector (Esc para cerrar)"),
+                style,
+                x,
+                y,
+                w,
+                h,
+                None,
+                None,
+                GetModuleHandleW(None).ok().map(|h| HINSTANCE(h.0)),
+                None,
+            )?;
+            theme::dark_window(hwnd);
+            let mut p = Preview::new(&self.engine, hwnd)?;
+            p.clear = [0.0, 0.0, 0.0, 1.0];
+            self.projectors.push(p);
+            let _ = SetForegroundWindow(hwnd);
+            Ok(())
+        })();
+        if let Err(e) = result {
+            message_box(self.hwnd, &format!("No se pudo abrir el proyector: {e:#}"));
+        }
+    }
+
     fn source_menu(&mut self, at: (i32, i32), keyboard: bool) {
         let lv = item(self.hwnd, ID_SOURCES);
         let row = if keyboard {

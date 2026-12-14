@@ -60,6 +60,8 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
   sale en una lista de avisos al terminar. La primera vez que
   se abre NoOBS lo ofrece, y después está en el menú de Escenas (**Importar de OBS…**).
 - **Chat de Twitch y Kick** en un panel, solo lectura y sin cuentas. Clic derecho en el chat para poner tus canales.
+- **Proyector**: clic derecho en la vista previa para ver el directo a pantalla completa en otro monitor o en una
+  ventana aparte (Esc lo cierra).
 - **Barra de estado** con fps, CPU de NoOBS y, en directo, el estado de cada destino y el bitrate.
 - **Chat en pantalla propio** (Añadir → Chat en pantalla): los dos chats juntos en una fuente transparente, sin Social
   Stream Ninja, con los **emotes como imagen**: los de Twitch, los de Kick y los de 7TV y BetterTTV (globales y
