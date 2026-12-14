@@ -75,7 +75,16 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
   transición, destinos y atajos de teclado (escenas, silenciar, emitir, grabar y repetición). Lo que NoOBS no tiene
   sale en una lista de avisos al terminar. La primera vez que
   se abre NoOBS lo ofrece, y después está en el menú de Escenas (**Importar de OBS…**).
-- **Chat de Twitch y Kick** en un panel, solo lectura y sin cuentas. Clic derecho en el chat para poner tus canales.
+- **Chat de Twitch y Kick** en un panel. Clic derecho en el chat para poner tus canales; se lee sin cuentas.
+- **Escribir en el chat** desde la caja de debajo (Intro envía) a Twitch, a Kick o a los dos (**Escribir en**).
+  Se inicia sesión con tu cuenta una vez (clic derecho → **Iniciar sesión en Twitch / Kick**) y NoOBS la recuerda,
+  cifrada con tu usuario de Windows. Hace falta una aplicación tuya en cada sitio (se registra una vez, gratis):
+  - Twitch: dev.twitch.tv/console → Registrar tu aplicación, con URL de redirección `http://localhost`, categoría
+    Chat Bot y tipo de cliente **Público**. NoOBS pide su «ID de cliente», abre `twitch.tv/activate` y tú pones el
+    código que sale en el chat.
+  - Kick: kick.com/settings/developer (pide 2FA), con la dirección de vuelta `http://localhost:4467/callback` y
+    permisos de leer usuario, leer canal y escribir en el chat. NoOBS pide su «Client ID» y su «Client Secret» y abre
+    el navegador para que aceptes.
 - **Modo estudio** (menú de escenas o clic derecho en la vista previa): lo que editas sale a la izquierda y no se ve
   en el directo, que está a la derecha con un marco rojo, hasta que lo pasas con **Pasar a directo** (con la
   transición; también con un atajo o desde obs-websocket). Al quitarlo, se queda en directo lo que estaba.
@@ -147,7 +156,6 @@ cargo test                                    # 70 tests (RTMP, FLV, MP4, compos
 
 ## Pendiente
 
-- Escribir en el chat desde NoOBS: necesita iniciar sesión (OAuth) en Twitch y en Kick con tu cuenta.
 - Lienzo vertical 9:16 para TikTok/Shorts: un segundo lienzo y codificador con sus propios destinos.
 - Escuchar por los cascos el sonido del escritorio (se oiría a sí mismo; haría falta otra salida de audio).
 - Juegos en pantalla completa exclusiva: la captura de Windows no los ve (OBS se inyecta en el juego para eso); LoL en

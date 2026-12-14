@@ -32,11 +32,32 @@ pub struct ChatSettings {
     pub kick_pusher_key: String,
     /// Puerto local de la página de chat en pantalla (http://127.0.0.1:PUERTO/chat).
     pub overlay_port: u16,
+    /// Para escribir en el chat: «client id» de tu aplicación pública de Twitch
+    /// (dev.twitch.tv/console) y de tu aplicación de Kick (kick.com/settings/developer).
+    /// No son secretos; la clave secreta de Kick y las sesiones van cifradas en secrets.bin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub twitch_client_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kick_client_id: Option<String>,
+    /// Puerto de la dirección de vuelta de Kick: http://localhost:PUERTO/callback.
+    pub kick_redirect_port: u16,
+    /// Dónde se escribe: "ambos", "twitch" o "kick".
+    pub send_to: String,
 }
 
 impl Default for ChatSettings {
     fn default() -> Self {
-        Self { twitch: None, kick: None, kick_chatroom_id: None, kick_pusher_key: "34bf7a0ff419a2a775b9".into(), overlay_port: crate::overlay::DEFAULT_PORT }
+        Self {
+            twitch: None,
+            kick: None,
+            kick_chatroom_id: None,
+            kick_pusher_key: "34bf7a0ff419a2a775b9".into(),
+            overlay_port: crate::overlay::DEFAULT_PORT,
+            twitch_client_id: None,
+            kick_client_id: None,
+            kick_redirect_port: 4467,
+            send_to: "ambos".into(),
+        }
     }
 }
 

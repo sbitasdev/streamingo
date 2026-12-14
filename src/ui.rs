@@ -40,6 +40,9 @@ const ID_RELOAD: i32 = 106;
 const ID_STATUS: i32 = 110;
 const ID_CHAT: i32 = 111;
 const ID_UPDATE: i32 = 112;
+/// Caja para escribir en el chat, y la orden (Intro) de enviarlo.
+const ID_CHAT_INPUT: i32 = 113;
+const ID_CHAT_SEND: i32 = 114;
 const CHAT_LINES: usize = 300;
 const ID_AUDIO_LABEL: i32 = 200;
 const ID_AUDIO_METER: i32 = 300;
@@ -493,6 +496,8 @@ struct App {
     /// Grabar o parar en marcha en otro hilo: encender el codificador o cerrar el MP4
     /// tarda, y la ventana no debe quedarse congelada mientras tanto.
     record_job: Option<RecordJob>,
+    /// Iniciar sesión y escribir en el chat (en su hilo).
+    chat_out: crate::chat_send::ChatSender,
 }
 
 struct PanelDrag {
@@ -606,6 +611,14 @@ impl App {
         // LBS_OWNERDRAWVARIABLE: cada mensaje ocupa las líneas que necesite.
         let chat = child(h, w!("LISTBOX"), "", WS_VSCROLL | WINDOW_STYLE((LBS_NOINTEGRALHEIGHT | LBS_NOSEL | LBS_OWNERDRAWVARIABLE | LBS_HASSTRINGS) as u32), ID_CHAT);
         theme::dark_control(chat);
+        let input = child(h, w!("EDIT"), "", WS_BORDER | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32), ID_CHAT_INPUT);
+        theme::dark_edit(input);
+        unsafe {
+            SendMessageW(input, EM_SETLIMITTEXT, Some(WPARAM(500)), None);
+            let cue: Vec<u16> = "Escribe en el chat y pulsa Intro…".encode_utf16().chain([0]).collect();
+            SendMessageW(input, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
+            let _ = windows::Win32::UI::Shell::SetWindowSubclass(input, Some(chat_input_proc), 1, 0);
+        }
         self.rebuild_audio();
         self.apply_font();
     }
@@ -800,7 +813,7 @@ impl App {
         }
         let body = |r: RECT| inset(r, self.px(6), self.px(theme::HEADER), self.px(6), self.px(6));
         // Los paneles ocultos se quedan donde estaban, sin verse.
-        for (panel, ids) in [(Panel::Scenes, &[ID_SCENES][..]), (Panel::Sources, &[ID_SOURCES]), (Panel::Chat, &[ID_CHAT]), (Panel::Controls, &CONTROL_IDS)] {
+        for (panel, ids) in [(Panel::Scenes, &[ID_SCENES][..]), (Panel::Sources, &[ID_SOURCES]), (Panel::Chat, &[ID_CHAT, ID_CHAT_INPUT]), (Panel::Controls, &CONTROL_IDS)] {
             let r = geo.rect(panel);
             for id in ids {
                 show(*id, r.is_some());
@@ -810,6 +823,13 @@ impl App {
             {
                 mv(ids[0], body(r));
             }
+        }
+        // El chat deja abajo la caja para escribir.
+        if let Some(r) = geo.rect(Panel::Chat) {
+            let b = body(r);
+            let ih = self.px(28);
+            mv(ID_CHAT, RECT { bottom: (b.bottom - ih - self.px(6)).max(b.top + 1), ..b });
+            mv(ID_CHAT_INPUT, RECT { top: b.bottom - ih, ..b });
         }
         unsafe {
             SendMessageW(item(self.hwnd, ID_SOURCES), LVM_SETCOLUMNWIDTH, Some(WPARAM(0)), Some(LPARAM(-2)));
@@ -1077,6 +1097,7 @@ impl App {
                     }
                 }
                 ID_RECORD => self.toggle_record(false)?,
+                ID_CHAT_SEND => self.send_chat(),
                 ID_KEYS => self.open_keys(),
                 ID_UPDATE => self.start_update(),
                 ID_CONFIG => self.open_settings(),
@@ -1219,12 +1240,17 @@ impl App {
     }
 
     fn pump_chat(&mut self) {
-        let Some(chat) = &self.chat else { return };
         let list = item(self.hwnd, ID_CHAT);
         let mut added = false;
-        while let Ok(ev) = chat.rx.try_recv() {
+        // Lo que llega del chat va también al chat en pantalla; los avisos de escribir, no.
+        let mut events: Vec<(crate::chat::ChatEvent, bool)> = Vec::new();
+        if let Some(chat) = &self.chat {
+            events.extend(chat.rx.try_iter().map(|e| (e, true)));
+        }
+        events.extend(self.chat_out.rx.try_iter().map(|e| (e, false)));
+        for (ev, publish) in events {
             use crate::chat::{ChatEvent, Platform};
-            if let Some(o) = &self.overlay {
+            if publish && let Some(o) = &self.overlay {
                 o.publish(&ev);
             }
             let tag = |p: Platform| if p == Platform::Twitch { "Twitch" } else { "Kick" };
@@ -1735,6 +1761,12 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 SetBkColor(hdc, theme::PANEL);
                 LRESULT(theme::brush(theme::PANEL).0 as isize)
             }
+            WM_CTLCOLOREDIT => {
+                let hdc = HDC(wparam.0 as *mut _);
+                SetTextColor(hdc, theme::TEXT);
+                SetBkColor(hdc, theme::RAISED);
+                LRESULT(theme::brush(theme::RAISED).0 as isize)
+            }
             WM_DRAWITEM => {
                 if let Some(a) = app(hwnd) {
                     a.draw_item(&*(lparam.0 as *const DRAWITEMSTRUCT));
@@ -2168,6 +2200,22 @@ unsafe extern "system" fn keys_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
 }
 
 /// Colores oscuros de los diálogos (claves, preguntas): textos, cuadros de texto y botones propios.
+/// Intro en la caja del chat: se envía (sin el pitido de Windows).
+unsafe extern "system" fn chat_input_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_KEYDOWN if wp.0 == 0x0D => {
+                if let Ok(parent) = GetParent(h) {
+                    let _ = PostMessageW(Some(parent), WM_COMMAND, WPARAM(ID_CHAT_SEND as usize), LPARAM(0));
+                }
+                LRESULT(0)
+            }
+            WM_CHAR if wp.0 == 13 || wp.0 == 10 => LRESULT(0),
+            _ => windows::Win32::UI::Shell::DefSubclassProc(h, msg, wp, lp),
+        }
+    }
+}
+
 fn dialog_colors(msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
         match msg {
@@ -2312,6 +2360,7 @@ pub fn run() -> Result<()> {
         mixer_hidden: Cell::new(0),
         cpu: RefCell::new(CpuMeter::default()),
         record_job: None,
+        chat_out: crate::chat_send::ChatSender::start(engine.config().chat.clone()),
         css_done: crossbeam_channel::unbounded(),
         overlay: match crate::overlay::Overlay::start(engine.config().chat.overlay_port) {
             Ok(o) => Some(o),
@@ -2538,14 +2587,21 @@ const ID_PROMPT_EDIT: i32 = 10;
 
 /// Pide una línea de texto. Bloquea la ventana principal hasta aceptar o cancelar.
 fn prompt(owner: HWND, font: HFONT, scale: f32, title: &str, label: &str, initial: &str) -> Option<String> {
+    prompt_ex(owner, font, scale, title, label, initial, false)
+}
+
+/// Como `prompt`; con `password`, lo escrito se ve con puntos. El texto puede tener varias
+/// líneas (`\n`): el diálogo crece para que quepan.
+fn prompt_ex(owner: HWND, font: HFONT, scale: f32, title: &str, label: &str, initial: &str, password: bool) -> Option<String> {
     let px = |v: i32| (v as f32 * scale) as i32;
+    let extra = (label.lines().count().max(1) as i32 - 1) * 20;
     // La ventana del diálogo escribe en este estado a través de su puntero, así que solo
     // se toca por ese mismo puntero (leerlo como variable local sería indefinido).
     let state = Box::into_raw(Box::new(PromptState { result: None, done: false }));
     unsafe {
         let mut r = RECT::default();
         let _ = GetWindowRect(owner, &mut r);
-        let (w, h) = (px(560), px(170));
+        let (w, h) = (px(if extra > 0 { 640 } else { 560 }), px(170 + extra));
         let dlg = CreateWindowExW(
             WS_EX_DLGMODALFRAME,
             w!("NoOBSPrompt"),
@@ -2572,10 +2628,11 @@ fn prompt(owner: HWND, font: HFONT, scale: f32, title: &str, label: &str, initia
         let mut cr = RECT::default();
         let _ = GetClientRect(dlg, &mut cr);
         let cw = cr.right - 2 * pad;
-        place(child(dlg, w!("STATIC"), label, WINDOW_STYLE(0), 0), pad, pad, cw, px(22));
-        let edit = child(dlg, w!("EDIT"), initial, WS_BORDER | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32), ID_PROMPT_EDIT);
+        place(child(dlg, w!("STATIC"), label, WINDOW_STYLE(0), 0), pad, pad, cw, px(22 + extra));
+        let style = if password { ES_AUTOHSCROLL | ES_PASSWORD } else { ES_AUTOHSCROLL };
+        let edit = child(dlg, w!("EDIT"), initial, WS_BORDER | WS_TABSTOP | WINDOW_STYLE(style as u32), ID_PROMPT_EDIT);
         theme::dark_edit(edit);
-        place(edit, pad, pad + px(26), cw, px(26));
+        place(edit, pad, pad + px(26 + extra), cw, px(26));
         let by = cr.bottom - pad - px(32);
         place(theme::button(dlg, "Aceptar", IDOK.0, Style::Primary, None), cr.right - pad - px(224), by, px(106), px(32));
         place(theme::button(dlg, "Cancelar", IDCANCEL.0, Style::Neutral, None), cr.right - pad - px(106), by, px(106), px(32));
@@ -3804,6 +3861,14 @@ const MENU_PANEL_SHOW: u32 = 3510; // 3510–3519: uno por panel oculto
 const MENU_CHAT_TWITCH: u32 = 3300;
 const MENU_CHAT_KICK: u32 = 3301;
 const MENU_CHAT_CLEAR: u32 = 3302;
+const MENU_CHAT_LOGIN_TWITCH: u32 = 3303;
+const MENU_CHAT_LOGIN_KICK: u32 = 3304;
+const MENU_CHAT_LOGOUT_TWITCH: u32 = 3305;
+const MENU_CHAT_LOGOUT_KICK: u32 = 3306;
+const MENU_CHAT_TO_BOTH: u32 = 3307;
+const MENU_CHAT_TO_TWITCH: u32 = 3308;
+const MENU_CHAT_TO_KICK: u32 = 3309;
+const MENU_CHAT_APPS: u32 = 3310;
 const MENU_AUDIO_DELAY: u32 = 3106;
 const MENU_AUDIO_HOTKEY: u32 = 3107;
 const MENU_AUDIO_GATE: u32 = 3108;
@@ -4220,9 +4285,52 @@ impl App {
             menu_add(menu, MENU_CHAT_TWITCH, &format!("Canal de Twitch… ({})", shown(&cfg.twitch)), true);
             menu_add(menu, MENU_CHAT_KICK, &format!("Canal de Kick… ({})", shown(&cfg.kick)), true);
             menu_sep(menu);
+            use crate::chat::Platform;
+            if self.chat_out.is_logged(Platform::Twitch) {
+                menu_add(menu, MENU_CHAT_LOGOUT_TWITCH, "Cerrar sesión en Twitch", true);
+            } else {
+                menu_add(menu, MENU_CHAT_LOGIN_TWITCH, "Iniciar sesión en Twitch para escribir…", true);
+            }
+            if self.chat_out.is_logged(Platform::Kick) {
+                menu_add(menu, MENU_CHAT_LOGOUT_KICK, "Cerrar sesión en Kick", true);
+            } else {
+                menu_add(menu, MENU_CHAT_LOGIN_KICK, "Iniciar sesión en Kick para escribir…", true);
+            }
+            let to = CreatePopupMenu().unwrap_or_default();
+            menu_add(to, MENU_CHAT_TO_BOTH, "Twitch y Kick", true);
+            menu_add(to, MENU_CHAT_TO_TWITCH, "Solo Twitch", true);
+            menu_add(to, MENU_CHAT_TO_KICK, "Solo Kick", true);
+            let checked = match cfg.send_to.as_str() {
+                "twitch" => MENU_CHAT_TO_TWITCH,
+                "kick" => MENU_CHAT_TO_KICK,
+                _ => MENU_CHAT_TO_BOTH,
+            };
+            let _ = CheckMenuRadioItem(to, MENU_CHAT_TO_BOTH, MENU_CHAT_TO_KICK, checked, MF_BYCOMMAND.0);
+            menu_sub(menu, to, "Escribir en");
+            menu_add(menu, MENU_CHAT_APPS, "Cambiar las aplicaciones de Twitch y Kick…", true);
+            menu_sep(menu);
             menu_add(menu, MENU_CHAT_CLEAR, "Vaciar el chat", true);
             popup(self.hwnd, menu, at)
         };
+        match cmd {
+            MENU_CHAT_LOGIN_TWITCH => return self.login_chat(crate::chat::Platform::Twitch, false),
+            MENU_CHAT_LOGIN_KICK => return self.login_chat(crate::chat::Platform::Kick, false),
+            MENU_CHAT_APPS => return self.chat_apps(),
+            MENU_CHAT_LOGOUT_TWITCH => return self.chat_out.send(crate::chat_send::Command::Logout(crate::chat::Platform::Twitch)),
+            MENU_CHAT_LOGOUT_KICK => return self.chat_out.send(crate::chat_send::Command::Logout(crate::chat::Platform::Kick)),
+            MENU_CHAT_TO_BOTH | MENU_CHAT_TO_TWITCH | MENU_CHAT_TO_KICK => {
+                let to = match cmd {
+                    MENU_CHAT_TO_TWITCH => "twitch",
+                    MENU_CHAT_TO_KICK => "kick",
+                    _ => "ambos",
+                };
+                if let Err(e) = self.engine.update_config(|c| c.chat.send_to = to.into()) {
+                    message_box(self.hwnd, &format!("{e:#}"));
+                }
+                return;
+            }
+            _ => {}
+        }
         let platform = match cmd {
             MENU_CHAT_TWITCH => "Twitch",
             MENU_CHAT_KICK => "Kick",
@@ -4262,6 +4370,7 @@ impl App {
         // Se reconecta con los canales nuevos (el anterior se para al soltarlo).
         self.chat = None;
         self.chat = crate::chat::start(&self.engine.config().chat);
+        self.chat_out.send(crate::chat_send::Command::Config(self.engine.config().chat));
         let note = match &channel {
             Some(c) => format!("Conectando al chat de {platform} ({c})…"),
             None => format!("Chat de {platform} quitado."),
@@ -4269,6 +4378,116 @@ impl App {
         self.add_chat_line(&theme::chat_encode('S', None, "", &note));
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    fn chat_note(&self, text: &str) {
+        self.add_chat_line(&theme::chat_encode('S', None, "", text));
+        let list = item(self.hwnd, ID_CHAT);
+        unsafe {
+            let n = SendMessageW(list, LB_GETCOUNT, None, None).0;
+            SendMessageW(list, LB_SETTOPINDEX, Some(WPARAM((n - 1).max(0) as usize)), None);
+        }
+    }
+
+    /// Intro en la caja del chat.
+    fn send_chat(&mut self) {
+        use crate::chat::Platform;
+        let input = item(self.hwnd, ID_CHAT_INPUT);
+        let text = get_text(input);
+        if text.trim().is_empty() {
+            return;
+        }
+        let msg = match crate::chat_send::check_message(&text) {
+            Ok(m) => m,
+            Err(e) => return self.chat_note(&format!("{e:#}")),
+        };
+        let cfg = self.engine.config().chat;
+        let want = match cfg.send_to.as_str() {
+            "twitch" => vec![Platform::Twitch],
+            "kick" => vec![Platform::Kick],
+            _ => vec![Platform::Twitch, Platform::Kick],
+        };
+        let logged = self.chat_out.logged.lock().clone();
+        let to: Vec<Platform> = want.into_iter().filter(|p| logged.contains(p)).collect();
+        if to.is_empty() {
+            return self.chat_note("Para escribir, inicia sesión: clic derecho en el chat → Iniciar sesión en Twitch o en Kick.");
+        }
+        self.chat_out.send(crate::chat_send::Command::Send { to, text: msg });
+        set_text(input, "");
+    }
+
+    /// Pide lo que falte (client id; en Kick también la clave secreta) e inicia sesión.
+    /// Con `ask_all`, vuelve a preguntarlo todo (para cambiar de aplicación).
+    fn login_chat(&mut self, platform: crate::chat::Platform, ask_all: bool) {
+        use crate::chat::Platform;
+        let cfg = self.engine.config().chat;
+        let redirect = crate::chat_send::kick_redirect(cfg.kick_redirect_port);
+        let (current, label) = match platform {
+            Platform::Twitch => (
+                cfg.twitch_client_id.clone(),
+                "Para escribir en Twitch hace falta una aplicación tuya (se hace una vez):\n\
+                 1. Entra en dev.twitch.tv/console → Aplicaciones → Registrar tu aplicación.\n\
+                 2. Nombre: el que quieras. URL de redirección: http://localhost. Categoría: Chat Bot.\n\
+                 3. Tipo de cliente: Público. Guarda y copia aquí su «ID de cliente»:"
+                    .to_owned(),
+            ),
+            Platform::Kick => (
+                cfg.kick_client_id.clone(),
+                format!(
+                    "Para escribir en Kick hace falta una aplicación tuya (se hace una vez; pide 2FA):\n\
+                     1. Entra en kick.com/settings/developer y crea una aplicación.\n\
+                     2. Dirección de vuelta (redirect URL): {redirect}\n\
+                     3. Permisos: leer usuario, leer canal y escribir en el chat. Copia aquí su «Client ID»:"
+                ),
+            ),
+        };
+        let _client_id = match (&current, ask_all) {
+            (Some(id), false) => id.clone(),
+            _ => {
+                let Some(v) = prompt(self.hwnd, self.font, self.scale, &format!("Escribir en {platform:?}"), &label, current.as_deref().unwrap_or("")) else { return };
+                let v = v.trim().to_owned();
+                if v.is_empty() || !v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                    return message_box(self.hwnd, "Ese «client id» no parece válido (solo letras, números, - y _).");
+                }
+                let result = self.engine.update_config(|c| match platform {
+                    Platform::Twitch => c.chat.twitch_client_id = Some(v.clone()),
+                    Platform::Kick => c.chat.kick_client_id = Some(v.clone()),
+                });
+                if let Err(e) = result {
+                    return message_box(self.hwnd, &format!("{e:#}"));
+                }
+                v
+            }
+        };
+        self.chat_out.send(crate::chat_send::Command::Config(self.engine.config().chat));
+        match platform {
+            Platform::Twitch => self.chat_out.send(crate::chat_send::Command::LoginTwitch),
+            Platform::Kick => {
+                let has_secret = Secrets::load().map(|s| s.has(crate::chat_send::KEY_KICK_SECRET)).unwrap_or(false);
+                let secret = if has_secret && !ask_all {
+                    None
+                } else {
+                    let label = "La «Client Secret» de tu aplicación de Kick (se guarda cifrada con tu usuario de Windows):";
+                    let Some(v) = prompt_ex(self.hwnd, self.font, self.scale, "Escribir en Kick", label, "", true) else { return };
+                    if v.trim().is_empty() {
+                        return message_box(self.hwnd, "La clave secreta está vacía.");
+                    }
+                    Some(v.trim().to_owned())
+                };
+                self.chat_out.send(crate::chat_send::Command::LoginKick { secret });
+            }
+        }
+        self.chat_note(&format!("{platform:?}: iniciando sesión…"));
+    }
+
+    /// Cambiar el client id (y la clave de Kick) de las aplicaciones.
+    fn chat_apps(&mut self) {
+        let choice = unsafe { MessageBoxW(Some(self.hwnd), w!("¿Cambiar la aplicación de Twitch? (No = la de Kick)"), w!("NoOBS"), MB_YESNOCANCEL | MB_ICONQUESTION) };
+        match choice {
+            IDYES => self.login_chat(crate::chat::Platform::Twitch, true),
+            IDNO => self.login_chat(crate::chat::Platform::Kick, true),
+            _ => {}
         }
     }
 

@@ -11,6 +11,7 @@ mod audio;
 mod audio_fx;
 mod capture;
 mod chat;
+mod chat_send;
 mod compositor;
 mod config;
 mod convert;

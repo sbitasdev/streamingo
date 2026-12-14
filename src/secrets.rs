@@ -58,6 +58,10 @@ impl Secrets {
         Ok(())
     }
 
+    pub fn remove(&mut self, dest: &str) {
+        self.0.remove(dest);
+    }
+
     pub fn has(&self, dest: &str) -> bool {
         self.0.contains_key(dest)
     }

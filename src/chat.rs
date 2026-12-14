@@ -78,7 +78,7 @@ impl Drop for Chat {
     }
 }
 
-fn tls_connect(host: &str, port: u16) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>> {
+pub(crate) fn tls_connect(host: &str, port: u16) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>> {
     let addr = std::net::ToSocketAddrs::to_socket_addrs(&(host, port))?.next().ok_or_else(|| anyhow!("no se pudo resolver {host}"))?;
     let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(10))?;
     tcp.set_read_timeout(Some(Duration::from_secs(360)))?;
@@ -279,7 +279,7 @@ fn kick_chatroom(slug: &str) -> Result<u64> {
 }
 
 /// Cuerpo HTTP con Transfer-Encoding: chunked → bytes seguidos.
-fn dechunk(mut data: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn dechunk(mut data: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     loop {
         let eol = data.windows(2).position(|w| w == b"\r\n").ok_or_else(|| anyhow!("chunk sin tamaño"))?;
