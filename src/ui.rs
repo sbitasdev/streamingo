@@ -223,6 +223,21 @@ impl CpuMeter {
     }
 }
 
+/// Una alerta contada en el panel de chat.
+fn alert_text(event: &str, user: &str, meta: &serde_json::Value) -> String {
+    let n = |k: &str| meta[k].as_u64().unwrap_or(0);
+    match event {
+        "new_follower" => format!("{user} te sigue"),
+        "new_subscriber" => format!("{user} se ha suscrito"),
+        "resub" => format!("{user} sigue suscrito ({} meses)", n("cumulativeMonths")),
+        "subscription_gift" => format!("{user} regala {} sub(s)", n("total").max(1)),
+        "cheer" => format!("{user}: {} bits", n("bits")),
+        "gift" => format!("{user}: {} Kicks", n("amount")),
+        "raid" => format!("raid de {user} con {} espectadores", n("viewers")),
+        other => format!("{user}: {other}"),
+    }
+}
+
 fn contains(r: &RECT, x: i32, y: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
@@ -1250,13 +1265,17 @@ impl App {
         events.extend(self.chat_out.rx.try_iter().map(|e| (e, false)));
         for (ev, publish) in events {
             use crate::chat::{ChatEvent, Platform};
-            if publish && let Some(o) = &self.overlay {
+            // Las alertas (también los seguidores de Twitch, que llegan por la sesión) van siempre.
+            if (publish || matches!(ev, ChatEvent::Alert { .. }))
+                && let Some(o) = &self.overlay
+            {
                 o.publish(&ev);
             }
             let tag = |p: Platform| if p == Platform::Twitch { "Twitch" } else { "Kick" };
             let line = match ev {
                 ChatEvent::Message { platform, user, color, text, .. } => theme::chat_encode(if platform == Platform::Twitch { 'T' } else { 'K' }, color.as_deref(), &user, &text),
                 ChatEvent::Status { platform, text } => theme::chat_encode('S', None, "", &format!("{} {text}", tag(platform))),
+                ChatEvent::Alert { platform, event, user, meta, .. } => theme::chat_encode('S', None, "", &format!("★ {} {}", tag(platform), alert_text(&event, &user, &meta))),
             };
             self.add_chat_line(&line);
             unsafe {

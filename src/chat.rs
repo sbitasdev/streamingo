@@ -37,6 +37,21 @@ pub enum ChatEvent {
         platform: Platform,
         text: String,
     },
+    /// Seguidor, suscripción, regalo, bits, raid o Kicks. `event` usa los mismos nombres que
+    /// Social Stream Ninja (`new_follower`, `new_subscriber`, `resub`, `subscription_gift`,
+    /// `cheer`, `gift`, `raid`) para que las alertas del kit funcionen igual; `meta` lleva los
+    /// datos (`cumulativeMonths`, `total`, `bits`, `viewers`, `amount`).
+    Alert {
+        platform: Platform,
+        event: String,
+        user: String,
+        text: String,
+        meta: Value,
+    },
+}
+
+fn alert(platform: Platform, event: &str, user: &str, text: &str, meta: Value) -> ChatEvent {
+    ChatEvent::Alert { platform, event: event.to_owned(), user: user.to_owned(), text: text.to_owned(), meta }
 }
 
 /// Un emote dentro del texto: caracteres `start..end` (no bytes) y su imagen.
@@ -151,6 +166,65 @@ pub fn parse_twitch(line: &str) -> Option<ChatEvent> {
     Some(ChatEvent::Message { platform: Platform::Twitch, user, color: tag("color").map(str::to_owned), text: text.to_owned(), emotes })
 }
 
+/// Valor de una etiqueta IRC con sus escapes deshechos (`\s` espacio, `\:` punto y coma…).
+fn irc_tag(tags: &str, key: &str) -> Option<String> {
+    let raw = tags.split(';').find_map(|t| t.strip_prefix(key)?.strip_prefix('='))?;
+    if raw.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    let mut it = raw.chars();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('s') => out.push(' '),
+            Some(':') => out.push(';'),
+            Some('\\') => out.push('\\'),
+            Some('r') | Some('n') | None => {}
+            Some(o) => out.push(o),
+        }
+    }
+    Some(out)
+}
+
+/// Una línea IRC de Twitch → alerta: suscripciones, regalos y raids (USERNOTICE) y bits
+/// (PRIVMSG con la etiqueta `bits`). Todo llega por el chat anónimo, sin cuenta.
+pub fn parse_twitch_alert(line: &str) -> Option<ChatEvent> {
+    let (tags, rest) = line.strip_prefix('@')?.split_once(' ')?;
+    let rest = rest.strip_prefix(':')?;
+    let (prefix, rest) = rest.split_once(' ')?;
+    let text = rest.split_once(" :").map(|(_, t)| t).unwrap_or("");
+    let tag = |k: &str| irc_tag(tags, k);
+    let num = |k: &str| tag(k).and_then(|v| v.parse::<u64>().ok());
+    let login = prefix.split('!').next().unwrap_or(prefix);
+    let user = tag("display-name").unwrap_or_else(|| tag("login").unwrap_or_else(|| login.to_owned()));
+    let t = Platform::Twitch;
+    if rest.starts_with("PRIVMSG ") {
+        let bits = num("bits")?;
+        return Some(alert(t, "cheer", &user, text, serde_json::json!({ "bits": bits })));
+    }
+    if !rest.starts_with("USERNOTICE ") {
+        return None;
+    }
+    match tag("msg-id")?.as_str() {
+        "sub" => Some(alert(t, "new_subscriber", &user, text, serde_json::json!({ "tier": tag("msg-param-sub-plan") }))),
+        "resub" => Some(alert(t, "resub", &user, text, serde_json::json!({ "cumulativeMonths": num("msg-param-cumulative-months"), "tier": tag("msg-param-sub-plan") }))),
+        "submysterygift" => Some(alert(t, "subscription_gift", &user, text, serde_json::json!({ "total": num("msg-param-mass-gift-count").unwrap_or(1) }))),
+        // Las de un regalo múltiple llegan además una a una: esas no son otra alerta.
+        "subgift" if tag("msg-param-community-gift-id").is_none() => {
+            Some(alert(t, "subscription_gift", &user, text, serde_json::json!({ "total": 1, "recipient": tag("msg-param-recipient-display-name") })))
+        }
+        "raid" => {
+            let from = tag("msg-param-displayName").unwrap_or(user);
+            Some(alert(t, "raid", &from, text, serde_json::json!({ "viewers": num("msg-param-viewerCount") })))
+        }
+        _ => None,
+    }
+}
+
 fn twitch(channel: &str, tx: &Sender<ChatEvent>, stop: &AtomicBool, extra: &ExtraEmotes, loading: &Arc<AtomicBool>) -> Result<()> {
     let channel = channel.trim().trim_start_matches('#').to_lowercase();
     let mut s = tls_connect("irc.chat.twitch.tv", 6697)?;
@@ -189,11 +263,17 @@ fn twitch(channel: &str, tx: &Sender<ChatEvent>, stop: &AtomicBool, extra: &Extr
                 let (extra, room) = (extra.clone(), room.to_owned());
                 std::thread::spawn(move || extra.load_twitch_channel(&room));
             }
-        } else if let Some(mut ev) = parse_twitch(l) {
-            if let ChatEvent::Message { text, emotes, .. } = &mut ev {
-                extra.mark(text, emotes);
+        } else {
+            // Los bits son a la vez alerta y mensaje del chat.
+            if let Some(a) = parse_twitch_alert(l) {
+                let _ = tx.send(a);
             }
-            let _ = tx.send(ev);
+            if let Some(mut ev) = parse_twitch(l) {
+                if let ChatEvent::Message { text, emotes, .. } = &mut ev {
+                    extra.mark(text, emotes);
+                }
+                let _ = tx.send(ev);
+            }
         }
     }
 }
@@ -252,6 +332,46 @@ pub fn parse_kick(raw: &str) -> Option<ChatEvent> {
     })
 }
 
+/// Un evento de Pusher de Kick → alerta (suscripciones, regalos, raids, seguidores y Kicks).
+pub fn parse_kick_alert(raw: &str) -> Option<ChatEvent> {
+    let v: Value = serde_json::from_str(raw).ok()?;
+    let event = v["event"].as_str()?;
+    let name = event.rsplit('\\').next().unwrap_or(event);
+    let data: Value = match &v["data"] {
+        Value::String(s) => serde_json::from_str(s).ok()?,
+        d => d.clone(),
+    };
+    let k = Platform::Kick;
+    let s = |v: &Value| v.as_str().map(str::to_owned);
+    match name {
+        "SubscriptionEvent" => {
+            let user = s(&data["username"])?;
+            let months = data["months"].as_u64().unwrap_or(1);
+            Some(if months > 1 { alert(k, "resub", &user, "", serde_json::json!({ "cumulativeMonths": months })) } else { alert(k, "new_subscriber", &user, "", Value::Null) })
+        }
+        "GiftedSubscriptionsEvent" => {
+            let user = s(&data["gifter_username"]).unwrap_or_else(|| "Alguien".into());
+            let total = data["gifted_usernames"].as_array().map_or(1, |a| a.len().max(1));
+            Some(alert(k, "subscription_gift", &user, "", serde_json::json!({ "total": total })))
+        }
+        "StreamHostEvent" => {
+            let user = s(&data["host_username"])?;
+            Some(alert(k, "raid", &user, data["optional_message"].as_str().unwrap_or(""), serde_json::json!({ "viewers": data["number_viewers"].as_u64() })))
+        }
+        // Kick manda el recuento de seguidores; con `followed` y el nombre es un seguidor nuevo.
+        "FollowersUpdated" if data["followed"].as_bool() == Some(true) => {
+            let user = s(&data["username"])?;
+            Some(alert(k, "new_follower", &user, "", serde_json::json!({ "followers": data["followersCount"].as_u64() })))
+        }
+        "KicksGifted" => {
+            let user = s(&data["sender"]["username"]).or_else(|| s(&data["username"]))?;
+            let amount = data["gift"]["amount"].as_u64().or_else(|| data["amount"].as_u64()).unwrap_or(0);
+            Some(alert(k, "gift", &user, data["message"].as_str().unwrap_or(""), serde_json::json!({ "amount": amount })))
+        }
+        _ => None,
+    }
+}
+
 /// Pide el id del chatroom a la API pública de Kick.
 /// GET por HTTPS que devuelve JSON (APIs públicas de Kick, 7TV y BTTV).
 pub(crate) fn https_get_json(host: &str, path: &str) -> Result<Value> {
@@ -273,9 +393,11 @@ pub(crate) fn https_get_json(host: &str, path: &str) -> Result<Value> {
     serde_json::from_slice(&body).with_context(|| format!("JSON no válido de {host}"))
 }
 
-fn kick_chatroom(slug: &str) -> Result<u64> {
+/// Ids del chat y del canal (el del canal da los avisos de seguidores).
+fn kick_ids(slug: &str) -> Result<(u64, Option<u64>)> {
     let v = https_get_json("kick.com", &format!("/api/v2/channels/{slug}")).context("Kick no dio el id del chat; ponlo en «kick_chatroom_id»")?;
-    v["chatroom"]["id"].as_u64().ok_or_else(|| anyhow!("la respuesta de Kick no trae chatroom.id"))
+    let chat = v["chatroom"]["id"].as_u64().ok_or_else(|| anyhow!("la respuesta de Kick no trae chatroom.id"))?;
+    Ok((chat, v["id"].as_u64()))
 }
 
 /// Cuerpo HTTP con Transfer-Encoding: chunked → bytes seguidos.
@@ -298,15 +420,23 @@ pub(crate) fn dechunk(mut data: &[u8]) -> Result<Vec<u8>> {
 }
 
 fn kick(slug: &str, id: Option<u64>, key: &str, tx: &Sender<ChatEvent>, stop: &AtomicBool, extra: &ExtraEmotes) -> Result<()> {
-    let id = match id {
-        Some(i) => i,
-        None => kick_chatroom(slug).context("id del chat de Kick")?,
+    // Con el id puesto a mano se intenta igualmente sacar el del canal (para los seguidores).
+    let (id, channel_id) = match id {
+        Some(i) => (i, kick_ids(slug).ok().and_then(|(_, c)| c)),
+        None => kick_ids(slug).context("id del chat de Kick")?,
     };
     let host = "ws-us2.pusher.com";
     let mut s = tls_connect(host, 443)?;
     crate::ws::client_handshake(&mut s, host, &format!("/app/{key}?protocol=7&client=js&version=8.4.0&flash=false"))?;
     let sub = serde_json::json!({ "event": "pusher:subscribe", "data": { "auth": "", "channel": format!("chatrooms.{id}.v2") } });
     crate::ws::write_client_text(&mut s, &sub.to_string())?;
+    // Seguidores, Kicks y demás avisos del canal van por otros canales de Pusher.
+    if let Some(c) = channel_id {
+        for ch in [format!("channel.{c}"), format!("channel_{c}"), format!("chatrooms.{id}")] {
+            let sub = serde_json::json!({ "event": "pusher:subscribe", "data": { "auth": "", "channel": ch } });
+            crate::ws::write_client_text(&mut s, &sub.to_string())?;
+        }
+    }
     s.sock.set_read_timeout(Some(Duration::from_secs(150)))?;
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -321,8 +451,10 @@ fn kick(slug: &str, id: Option<u64>, key: &str, tx: &Sender<ChatEvent>, stop: &A
             crate::ws::write_client_text(&mut s, r#"{"event":"pusher:pong","data":{}}"#)?;
         } else if text.contains("\"pusher:error\"") {
             bail!("Pusher: {text}");
-        } else if text.contains("pusher_internal:subscription_succeeded") {
+        } else if text.contains("pusher_internal:subscription_succeeded") && text.contains(".v2") {
             let _ = tx.send(ChatEvent::Status { platform: Platform::Kick, text: format!("conectado a {slug}") });
+        } else if let Some(a) = parse_kick_alert(&text) {
+            let _ = tx.send(a);
         } else if let Some(mut ev) = parse_kick(&text) {
             if let ChatEvent::Message { text, emotes, .. } = &mut ev {
                 extra.mark(text, emotes);
@@ -353,6 +485,54 @@ mod tests {
         let me = ":jorge!jorge@jorge.tmi.twitch.tv PRIVMSG #sbitas :\x01ACTION saluda\x01";
         assert!(matches!(parse_twitch(me), Some(ChatEvent::Message { user, text, .. }) if user == "jorge" && text == "saluda"));
         assert_eq!(parse_twitch(":tmi.twitch.tv 001 justinfan1 :Welcome"), None);
+    }
+
+    fn alert_of(ev: Option<ChatEvent>) -> (String, String, Value) {
+        match ev {
+            Some(ChatEvent::Alert { event, user, meta, .. }) => (event, user, meta),
+            other => panic!("no es alerta: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn alertas_de_twitch() {
+        let sub = r"@display-name=Ana;login=ana;msg-id=resub;msg-param-cumulative-months=7;msg-param-sub-plan=1000;system-msg=Ana\ssubscribed :tmi.twitch.tv USERNOTICE #sbitas :otro mes!";
+        let (event, user, meta) = alert_of(parse_twitch_alert(sub));
+        assert_eq!((event.as_str(), user.as_str(), meta["cumulativeMonths"].as_u64()), ("resub", "Ana", Some(7)));
+        let mystery = "@display-name=Bea;msg-id=submysterygift;msg-param-mass-gift-count=5 :tmi.twitch.tv USERNOTICE #sbitas";
+        assert_eq!(alert_of(parse_twitch_alert(mystery)).2["total"], 5);
+        // Cada sub de un regalo múltiple llega también suelta: no es otra alerta.
+        let part = "@display-name=Bea;msg-id=subgift;msg-param-community-gift-id=123 :tmi.twitch.tv USERNOTICE #sbitas";
+        assert_eq!(parse_twitch_alert(part), None);
+        let raid = r"@display-name=jorge;msg-id=raid;msg-param-displayName=Yugueross__;msg-param-viewerCount=12 :tmi.twitch.tv USERNOTICE #sbitas";
+        let (event, user, meta) = alert_of(parse_twitch_alert(raid));
+        assert_eq!((event.as_str(), user.as_str(), meta["viewers"].as_u64()), ("raid", "Yugueross__", Some(12)));
+        let bits = "@bits=100;display-name=Carla :carla!carla@carla.tmi.twitch.tv PRIVMSG #sbitas :Cheer100 vamos";
+        let (event, _, meta) = alert_of(parse_twitch_alert(bits));
+        assert_eq!((event.as_str(), meta["bits"].as_u64()), ("cheer", Some(100)));
+        // El mensaje con bits sigue siendo también un mensaje del chat; uno normal no es alerta.
+        assert!(matches!(parse_twitch(bits), Some(ChatEvent::Message { .. })));
+        assert_eq!(parse_twitch_alert("@display-name=X :x!x@x PRIVMSG #sbitas :hola"), None);
+        assert_eq!(irc_tag(r"a=uno\sdos\:tres", "a").as_deref(), Some("uno dos;tres"));
+    }
+
+    #[test]
+    fn alertas_de_kick() {
+        let ev = |name: &str, data: &str| format!(r#"{{"event":"App\\Events\\{name}","data":{},"channel":"x"}}"#, serde_json::to_string(data).unwrap());
+        let (e, u, m) = alert_of(parse_kick_alert(&ev("SubscriptionEvent", r#"{"chatroom_id":1,"username":"ana","months":3}"#)));
+        assert_eq!((e.as_str(), u.as_str(), m["cumulativeMonths"].as_u64()), ("resub", "ana", Some(3)));
+        assert_eq!(alert_of(parse_kick_alert(&ev("SubscriptionEvent", r#"{"username":"ana","months":1}"#))).0, "new_subscriber");
+        let (e, u, m) = alert_of(parse_kick_alert(&ev("GiftedSubscriptionsEvent", r#"{"gifted_usernames":["a","b","c"],"gifter_username":"bea"}"#)));
+        assert_eq!((e.as_str(), u.as_str(), m["total"].as_u64()), ("subscription_gift", "bea", Some(3)));
+        let (e, u, m) = alert_of(parse_kick_alert(&ev("StreamHostEvent", r#"{"host_username":"Yugueross","number_viewers":8,"optional_message":""}"#)));
+        assert_eq!((e.as_str(), u.as_str(), m["viewers"].as_u64()), ("raid", "Yugueross", Some(8)));
+        let (e, u, _) = alert_of(parse_kick_alert(&ev("FollowersUpdated", r#"{"followersCount":101,"username":"nuevo","followed":true}"#)));
+        assert_eq!((e.as_str(), u.as_str()), ("new_follower", "nuevo"));
+        // Dejar de seguir (o un recuento sin nombre) no es alerta.
+        assert_eq!(parse_kick_alert(&ev("FollowersUpdated", r#"{"followersCount":100,"followed":false}"#)), None);
+        let (e, _, m) = alert_of(parse_kick_alert(&ev("KicksGifted", r#"{"sender":{"username":"carla"},"gift":{"amount":100,"name":"Rage"},"message":"gg"}"#)));
+        assert_eq!((e.as_str(), m["amount"].as_u64()), ("gift", Some(100)));
+        assert_eq!(parse_kick_alert(&ev("ChatMessageEvent", r#"{"content":"hola","sender":{"username":"x"}}"#)), None);
     }
 
     #[test]

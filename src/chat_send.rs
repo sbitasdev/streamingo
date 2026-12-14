@@ -21,7 +21,8 @@ use serde_json::Value;
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
-const TWITCH_SCOPES: &str = "user:write:chat";
+/// `moderator:read:followers`: avisar de los seguidores nuevos (EventSub `channel.follow`).
+const TWITCH_SCOPES: &str = "user:write:chat moderator:read:followers";
 const KICK_SCOPES: &str = "user:read channel:read chat:write";
 const KEY_TWITCH_REFRESH: &str = "chat.twitch.refresh";
 pub const KEY_KICK_SECRET: &str = "chat.kick.secret";
@@ -40,6 +41,9 @@ pub enum Command {
         secret: Option<String>,
     },
     Logout(Platform),
+    /// El hilo de seguidores pide credenciales vigentes de Twitch: client id, token de
+    /// acceso, id de quien inició sesión e id del canal.
+    TwitchCreds(Sender<Result<(String, String, String, String)>>),
     /// Ha cambiado la configuración del chat (canales o client id).
     Config(crate::config::ChatSettings),
 }
@@ -58,7 +62,8 @@ impl ChatSender {
         let (ev_tx, rx) = unbounded();
         let logged = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
         let l2 = logged.clone();
-        let _ = std::thread::Builder::new().name("chat-escribir".into()).spawn(move || Worker::new(cfg, ev_tx, l2).run(cmd_rx));
+        let me = tx.clone();
+        let _ = std::thread::Builder::new().name("chat-escribir".into()).spawn(move || Worker::new(cfg, ev_tx, l2, me).run(cmd_rx));
         Self { tx, rx, logged }
     }
 
@@ -389,11 +394,62 @@ struct Worker {
     logged: std::sync::Arc<parking_lot::Mutex<Vec<Platform>>>,
     twitch: Option<Session>,
     kick: Option<Session>,
+    /// Para que el hilo de seguidores pida credenciales a este mismo hilo.
+    me: Sender<Command>,
+    /// Sube al cerrar sesión o cambiar de canal: el hilo de seguidores de antes se para.
+    follows_gen: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Worker {
-    fn new(cfg: crate::config::ChatSettings, tx: Sender<ChatEvent>, logged: std::sync::Arc<parking_lot::Mutex<Vec<Platform>>>) -> Self {
-        Self { cfg, tx, logged, twitch: None, kick: None }
+    fn new(cfg: crate::config::ChatSettings, tx: Sender<ChatEvent>, logged: std::sync::Arc<parking_lot::Mutex<Vec<Platform>>>, me: Sender<Command>) -> Self {
+        Self { cfg, tx, logged, twitch: None, kick: None, me, follows_gen: Default::default() }
+    }
+
+    /// Avisos de seguidores nuevos de Twitch (EventSub). Se lanza al tener sesión y canal.
+    fn start_follows(&self) {
+        if self.twitch.is_none() || self.cfg.twitch.is_none() {
+            return;
+        }
+        let generation = self.follows_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let (gen_now, me, tx) = (self.follows_gen.clone(), self.me.clone(), self.tx.clone());
+        let _ = std::thread::Builder::new().name("twitch-seguidores".into()).spawn(move || {
+            let alive = || gen_now.load(std::sync::atomic::Ordering::SeqCst) == generation;
+            let mut wait = 5u64;
+            while alive() {
+                match follows_session(&me, &tx, &alive) {
+                    Ok(()) => wait = 5,
+                    Err(FollowsError::Stop(msg)) => {
+                        let _ = tx.send(ChatEvent::Status { platform: Platform::Twitch, text: msg });
+                        return;
+                    }
+                    Err(FollowsError::Retry(e)) => {
+                        log::warn!("seguidores de Twitch: {e:#}");
+                        for _ in 0..wait * 10 {
+                            if !alive() {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                        wait = (wait * 2).min(120);
+                    }
+                }
+            }
+        });
+    }
+
+    fn stop_follows(&self) {
+        self.follows_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn twitch_creds(&mut self) -> Result<(String, String, String, String)> {
+        self.fresh(Platform::Twitch)?;
+        let cid = self.cfg.twitch_client_id.clone().context("falta el client id de Twitch")?;
+        let channel = self.cfg.twitch.clone().context("no hay canal de Twitch")?;
+        let s = self.twitch.as_mut().context("no has iniciado sesión en Twitch")?;
+        if s.channel_id.is_none() {
+            s.channel_id = Some(twitch_user(&cid, &s.tokens.access, Some(&channel))?.0);
+        }
+        Ok((cid, s.tokens.access.clone(), s.me.clone(), s.channel_id.clone().unwrap_or_default()))
     }
 
     fn say(&self, platform: Platform, text: impl Into<String>) {
@@ -422,8 +478,16 @@ impl Worker {
             }
         }
         self.publish_logged();
+        self.start_follows();
         for cmd in rx {
+            let had_twitch = self.twitch.is_some();
+            let old_channel = self.cfg.twitch.clone();
+            let relogin = matches!(cmd, Command::LoginTwitch);
             let result = match cmd {
+                Command::TwitchCreds(reply) => {
+                    let _ = reply.send(self.twitch_creds());
+                    continue;
+                }
                 Command::Send { to, text } => {
                     for p in to {
                         if let Err(e) = self.send(p, &text) {
@@ -458,6 +522,11 @@ impl Worker {
                 self.say(p, format!("{e:#}"));
             }
             self.publish_logged();
+            // Sesión nueva, cerrada o canal distinto: el aviso de seguidores vuelve a empezar.
+            if relogin || self.twitch.is_some() != had_twitch || self.cfg.twitch != old_channel {
+                self.stop_follows();
+                self.start_follows();
+            }
         }
     }
 
@@ -613,6 +682,74 @@ impl Worker {
                 let auth = format!("Bearer {}", s.tokens.access);
                 request("POST", "api.kick.com", "/public/v1/chat", &[("Authorization", &auth)], None, Some(&body))
             }
+        }
+    }
+}
+
+enum FollowsError {
+    /// No tiene arreglo sin que el usuario haga algo (permiso que falta…): se avisa y se para.
+    Stop(String),
+    Retry(anyhow::Error),
+}
+
+impl<E: Into<anyhow::Error>> From<E> for FollowsError {
+    fn from(e: E) -> Self {
+        FollowsError::Retry(e.into())
+    }
+}
+
+/// Una conexión a EventSub de Twitch: se suscribe a `channel.follow` y manda cada seguidor
+/// nuevo como alerta. Vuelve al cerrarse la conexión (el que llama reconecta).
+fn follows_session(me: &Sender<Command>, tx: &Sender<ChatEvent>, alive: &dyn Fn() -> bool) -> std::result::Result<(), FollowsError> {
+    let host = "eventsub.wss.twitch.tv";
+    let mut s = crate::chat::tls_connect(host, 443)?;
+    crate::ws::client_handshake(&mut s, host, "/ws")?;
+    s.sock.set_read_timeout(Some(Duration::from_secs(40)))?;
+    loop {
+        if !alive() {
+            return Ok(());
+        }
+        let text = match crate::ws::read_server_message(&mut s)? {
+            crate::ws::Frame::Text(t) => t,
+            crate::ws::Frame::Close => return Ok(()),
+            crate::ws::Frame::Binary(_) => continue,
+        };
+        let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        match v["metadata"]["message_type"].as_str().unwrap_or("") {
+            "session_welcome" => {
+                let session = v["payload"]["session"]["id"].as_str().unwrap_or("").to_owned();
+                let (reply, rx) = unbounded();
+                me.send(Command::TwitchCreds(reply)).map_err(|_| FollowsError::Stop("sesión de Twitch cerrada".into()))?;
+                let (cid, access, user, channel) = rx.recv_timeout(Duration::from_secs(60)).map_err(|e| FollowsError::Retry(e.into()))??;
+                let body = serde_json::json!({
+                    "type": "channel.follow",
+                    "version": "2",
+                    "condition": { "broadcaster_user_id": channel, "moderator_user_id": user },
+                    "transport": { "method": "websocket", "session_id": session },
+                });
+                let auth = format!("Bearer {access}");
+                let r = request("POST", "api.twitch.tv", "/helix/eventsub/subscriptions", &[("Authorization", &auth), ("Client-Id", &cid)], None, Some(&body))?;
+                match r.status {
+                    200..=299 => {
+                        let _ = tx.send(ChatEvent::Status { platform: Platform::Twitch, text: "avisos de seguidores activados".into() });
+                    }
+                    401 | 403 => {
+                        return Err(FollowsError::Stop(format!(
+                            "para avisar de los seguidores, cierra la sesión de Twitch y vuelve a iniciarla (falta un permiso nuevo; {})",
+                            api_error(&r)
+                        )));
+                    }
+                    _ => return Err(FollowsError::Retry(anyhow!("EventSub: {}", api_error(&r)))),
+                }
+            }
+            "notification" if v["payload"]["subscription"]["type"] == "channel.follow" => {
+                let e = &v["payload"]["event"];
+                let user = e["user_name"].as_str().or_else(|| e["user_login"].as_str()).unwrap_or("Alguien");
+                let _ = tx.send(ChatEvent::Alert { platform: Platform::Twitch, event: "new_follower".into(), user: user.to_owned(), text: String::new(), meta: Value::Null });
+            }
+            // Twitch pide cambiar de servidor: se reconecta (y se vuelve a suscribir).
+            "session_reconnect" => return Ok(()),
+            _ => {}
         }
     }
 }

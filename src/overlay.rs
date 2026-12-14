@@ -6,6 +6,10 @@
 //! - `/chat`: la página (fondo transparente, mensajes abajo).
 //! - `/events`: los mensajes en directo (Server-Sent Events). Al conectarse se reenvían
 //!   los últimos, así una fuente que se recarga no se queda vacía.
+//! - `/api`: WebSocket con el chat **y las alertas** (seguidores, subs, regalos, bits, raids,
+//!   Kicks) en el mismo formato que la API de Social Stream Ninja (`type`, `chatname`,
+//!   `chatmessage`, `event`, `meta`…). Las alertas, metas y comandos del kit se conectan aquí
+//!   en vez de a SSN. No repite lo anterior al conectarse (una alerta no debe salir dos veces).
 //!
 //! Solo escucha en 127.0.0.1: no se ve desde fuera del PC.
 
@@ -26,6 +30,8 @@ const HISTORY: usize = 50;
 struct Hub {
     clients: Mutex<Vec<Sender<String>>>,
     history: Mutex<VecDeque<String>>,
+    /// Conexiones a `/api` (formato de SSN).
+    api: Mutex<Vec<Sender<String>>>,
 }
 
 #[derive(Clone)]
@@ -60,8 +66,12 @@ impl Overlay {
         format!("http://127.0.0.1:{}/chat", self.port)
     }
 
-    /// Reparte un mensaje a todas las páginas abiertas (los avisos de estado no se muestran).
+    /// Reparte un mensaje a todas las páginas abiertas (los avisos de estado no se muestran)
+    /// y, con las alertas, a las conexiones de `/api`.
     pub fn publish(&self, ev: &ChatEvent) {
+        if let Some(json) = ssn_json(ev) {
+            self.hub.api.lock().retain(|c| c.send(json.clone()).is_ok());
+        }
         let ChatEvent::Message { platform, user, color, text, emotes } = ev else { return };
         let e: Vec<_> = emotes.iter().map(|e| serde_json::json!([e.start, e.end, e.url])).collect();
         let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
@@ -77,16 +87,64 @@ impl Overlay {
     }
 }
 
+fn platform_name(p: Platform) -> &'static str {
+    if p == Platform::Twitch { "twitch" } else { "kick" }
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
+}
+
+/// Un mensaje o una alerta con los campos de la API de Social Stream Ninja.
+fn ssn_json(ev: &ChatEvent) -> Option<String> {
+    let v = match ev {
+        ChatEvent::Message { platform, user, color, text, .. } => serde_json::json!({
+            "type": platform_name(*platform),
+            "chatname": user,
+            "chatmessage": html_escape(text),
+            "nameColor": color.clone().unwrap_or_default(),
+        }),
+        ChatEvent::Alert { platform, event, user, text, meta } => {
+            let mut v = serde_json::json!({
+                "type": platform_name(*platform),
+                "event": event,
+                "chatname": user,
+                "chatmessage": html_escape(text),
+                "meta": meta,
+            });
+            if let Some(bits) = meta["bits"].as_u64() {
+                v["bits"] = bits.into();
+            }
+            if event == "gift"
+                && let Some(n) = meta["amount"].as_u64()
+            {
+                v["hasDonation"] = format!("{n} Kicks").into();
+            }
+            if let Some(n) = meta["total"].as_u64() {
+                v["total"] = n.into();
+            }
+            v
+        }
+        ChatEvent::Status { .. } => return None,
+    };
+    Some(v.to_string())
+}
+
 fn serve(stream: TcpStream, hub: &Hub) -> Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut request = String::new();
     reader.read_line(&mut request)?;
-    // Cabeceras: no se usan, pero hay que leerlas.
+    let mut ws_key = None;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 || line == "\r\n" || line == "\n" {
             break;
+        }
+        if let Some((k, v)) = line.split_once(':')
+            && k.trim().eq_ignore_ascii_case("sec-websocket-key")
+        {
+            ws_key = Some(v.trim().to_owned());
         }
     }
     let path = request.split_whitespace().nth(1).unwrap_or("/");
@@ -113,8 +171,44 @@ fn serve(stream: TcpStream, hub: &Hub) -> Result<()> {
             out.flush()?;
             stream_events(out, rx)?;
         }
+        "/api" if ws_key.is_some() => {
+            let key = ws_key.unwrap();
+            write!(out, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n", crate::ws::accept_key(&key))?;
+            out.flush()?;
+            let (tx, rx) = unbounded();
+            hub.api.lock().push(tx);
+            api_client(out, rx)?;
+        }
         _ => {
             write!(out, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
+        }
+    }
+    Ok(())
+}
+
+/// Una conexión a `/api`: se le mandan los mensajes; lo que mande ella (el `join` de SSN) se
+/// lee y se ignora, solo para saber cuándo se cierra.
+fn api_client(out: TcpStream, rx: Receiver<String>) -> Result<()> {
+    let mut reader = out.try_clone()?;
+    reader.set_read_timeout(None)?;
+    let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let c2 = closed.clone();
+    std::thread::spawn(move || {
+        while let Ok(f) = crate::ws::read_message(&mut reader) {
+            if matches!(f, crate::ws::Frame::Close) {
+                break;
+            }
+        }
+        c2.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let mut out = out;
+    out.set_write_timeout(Some(Duration::from_secs(10)))?;
+    while !closed.load(std::sync::atomic::Ordering::Relaxed) {
+        match rx.recv_timeout(Duration::from_secs(15)) {
+            Ok(m) => crate::ws::write_text(&mut out, &m)?,
+            // Ping: mantiene viva la conexión y detecta las que se cortaron sin avisar.
+            Err(RecvTimeoutError::Timeout) => crate::ws::write_frame(&mut out, 0x9, b"")?,
+            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
     Ok(())
@@ -222,5 +316,35 @@ mod tests {
         assert!(live.contains(r##""c":"#FF0000""##) && !live.contains("conectado"), "{live}");
         let mut missing = get(o.port, "/nada");
         assert!(read_until(&mut missing, "\r\n").starts_with("HTTP/1.1 404"));
+    }
+
+    #[test]
+    fn api_como_social_stream_ninja() {
+        let o = Overlay::start(0).unwrap();
+        let mut s = TcpStream::connect(("127.0.0.1", o.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        crate::ws::client_handshake(&mut s, "127.0.0.1", "/api").unwrap();
+        // Lo que manda el kit al conectarse (el «join» de SSN) se ignora.
+        crate::ws::write_client_text(&mut s, r#"{"join":"x","out":3,"in":4}"#).unwrap();
+        let mut next = || loop {
+            if let crate::ws::Frame::Text(t) = crate::ws::read_server_message(&mut s).unwrap() {
+                return serde_json::from_str::<serde_json::Value>(&t).unwrap();
+            }
+        };
+        // Espera a que el servidor haya apuntado la conexión.
+        for _ in 0..50 {
+            if !o.hub.api.lock().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        o.publish(&ChatEvent::Alert { platform: Platform::Kick, event: "gift".into(), user: "carla".into(), text: "gg".into(), meta: serde_json::json!({ "amount": 100 }) });
+        let a = next();
+        assert_eq!((a["type"].as_str(), a["event"].as_str(), a["chatname"].as_str(), a["hasDonation"].as_str()), (Some("kick"), Some("gift"), Some("carla"), Some("100 Kicks")));
+        o.publish(&ChatEvent::Message { platform: Platform::Twitch, user: "Ana".into(), color: None, text: "!rango <ya>".into(), emotes: vec![] });
+        let m = next();
+        assert_eq!((m["type"].as_str(), m["chatmessage"].as_str(), m.get("event")), (Some("twitch"), Some("!rango &lt;ya&gt;"), None));
+        // Los avisos de estado no salen por la API.
+        assert_eq!(ssn_json(&ChatEvent::Status { platform: Platform::Kick, text: "x".into() }), None);
     }
 }
