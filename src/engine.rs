@@ -592,6 +592,7 @@ impl Inner {
                     SourceKind::Image { path } => Arc::from(sources::image_source(&self.gpu, path)?),
                     SourceKind::Color { bgra } => Arc::from(sources::color_source(&self.gpu, *bgra)?),
                     SourceKind::Web { url, width, height, css, .. } => Arc::new(crate::web::WebSource::open(&self.gpu, url, *width, *height, css.as_deref())?),
+                    SourceKind::Text { text, file, style, width, height } => Arc::new(sources::text_source(&self.gpu, text, file.as_deref(), style, *width, *height)?),
                 })
             })();
             match opened {

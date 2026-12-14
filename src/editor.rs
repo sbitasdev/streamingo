@@ -302,6 +302,21 @@ impl History {
     }
 }
 
+/// Cambia el tipo de una fuente cuyo tamaño pasa de `old` a `new` (un texto más largo):
+/// sus elementos crecen igual, para que la letra no se estire ni encoja.
+pub fn replace_source_kind(cfg: &mut Config, name: &str, kind: crate::config::SourceKind, old: (u32, u32), new: (u32, u32)) -> Result<()> {
+    let src = cfg.sources.iter_mut().find(|s| s.name == name).ok_or_else(|| anyhow!("la fuente ya no existe"))?;
+    src.kind = kind;
+    if old != new {
+        let (sx, sy) = (new.0 as f32 / old.0.max(1) as f32, new.1 as f32 / old.1.max(1) as f32);
+        for it in cfg.scenes.iter_mut().flat_map(|s| s.items.iter_mut()).filter(|i| i.source == name) {
+            it.w = (it.w * sx).round();
+            it.h = (it.h * sy).round();
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

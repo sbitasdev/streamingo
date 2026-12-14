@@ -141,6 +141,18 @@ pub enum SourceKind {
         #[serde(default)]
         shutdown: bool,
     },
+    /// Texto escrito o leído de un archivo (se vuelve a leer cuando cambia), dentro de
+    /// una caja fija de `width`×`height`: si el texto crece no se estira, se parte en líneas.
+    Text {
+        #[serde(default)]
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+        #[serde(flatten)]
+        style: crate::text::TextStyle,
+        width: u32,
+        height: u32,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

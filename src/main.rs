@@ -34,6 +34,7 @@ mod selftest;
 mod settings;
 mod sink;
 mod sources;
+mod text;
 mod theme;
 mod transition;
 mod ui;

@@ -2128,6 +2128,13 @@ const MENU_CROP: u32 = 1509;
 const MENU_CSS: u32 = 1510;
 const MENU_SHUTDOWN: u32 = 1511;
 const MENU_CHAT_OVERLAY: u32 = 1303;
+const MENU_TEXT: u32 = 1304;
+const MENU_TEXT_FONT: u32 = 1512;
+const MENU_TEXT_COLOR: u32 = 1513;
+const MENU_TEXT_OUTLINE: u32 = 1514;
+const MENU_TEXT_FILE: u32 = 1515;
+const MENU_TEXT_BOX: u32 = 1516;
+const MENU_TEXT_ALIGN: u32 = 1517; // 1517–1519
 const MENU_FILTER_COLOR: u32 = 1520;
 const MENU_FILTER_CHROMA: u32 = 1521;
 const MENU_FILTER_CHROMA_COLOR: u32 = 1522;
@@ -2307,9 +2314,51 @@ unsafe extern "system" fn prompt_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
 }
 
 fn pick_image(owner: HWND) -> Option<String> {
+    pick_file(owner, "Imágenes\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp\0Todos\0*.*\0\0")
+}
+
+/// Elegir letra, tamaño, negrita y cursiva con el diálogo de Windows. El tamaño se trata
+/// como en OBS: el número que se elige es el alto en píxeles.
+fn pick_font(owner: HWND, style: &crate::text::TextStyle) -> Option<crate::text::TextStyle> {
+    use windows::Win32::Graphics::Gdi::{FW_BOLD, FW_NORMAL, LOGFONTW};
+    use windows::Win32::UI::Controls::Dialogs::*;
+    let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(owner) }.max(96) as i32;
+    let mut lf = LOGFONTW {
+        lfHeight: -(style.size as i32 * dpi / 72),
+        lfWeight: if style.bold { FW_BOLD.0 as i32 } else { FW_NORMAL.0 as i32 },
+        lfItalic: style.italic as u8,
+        ..Default::default()
+    };
+    for (d, s) in lf.lfFaceName.iter_mut().zip(style.font.encode_utf16().take(31)) {
+        *d = s;
+    }
+    let mut cf = CHOOSEFONTW {
+        lStructSize: std::mem::size_of::<CHOOSEFONTW>() as u32,
+        hwndOwner: owner,
+        lpLogFont: &mut lf,
+        Flags: CF_INITTOLOGFONTSTRUCT | CF_SCREENFONTS | CF_NOVERTFONTS | CF_LIMITSIZE,
+        nSizeMin: 4,
+        nSizeMax: 500,
+        ..Default::default()
+    };
+    if !unsafe { ChooseFontW(&mut cf) }.as_bool() {
+        return None;
+    }
+    let n = lf.lfFaceName.iter().position(|&c| c == 0).unwrap_or(lf.lfFaceName.len());
+    Some(crate::text::TextStyle {
+        font: String::from_utf16_lossy(&lf.lfFaceName[..n]),
+        size: (cf.iPointSize / 10).max(4) as u32,
+        bold: lf.lfWeight >= FW_BOLD.0 as i32,
+        italic: lf.lfItalic != 0,
+        ..style.clone()
+    })
+}
+
+/// Diálogo de abrir archivo; `filter` en el formato de Windows (pares separados por \0).
+fn pick_file(owner: HWND, filter: &str) -> Option<String> {
     use windows::Win32::UI::Controls::Dialogs::*;
     let mut file = vec![0u16; 1024];
-    let filter: Vec<u16> = "Imágenes\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp\0Todos\0*.*\0\0".encode_utf16().collect();
+    let filter: Vec<u16> = filter.encode_utf16().collect();
     let mut ofn = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: owner,
@@ -2511,6 +2560,7 @@ impl App {
             menu_sub(add, cam, "Cámara");
             menu_add(add, MENU_IMAGE, "Imagen…", true);
             menu_add(add, MENU_COLOR, "Color…", true);
+            menu_add(add, MENU_TEXT, "Texto…", true);
             menu_add(add, MENU_WEB, "Página web (overlay)…", true);
             menu_add(add, MENU_CHAT_OVERLAY, "Chat en pantalla (Twitch + Kick)", self.overlay.is_some());
             if !existing.is_empty() {
@@ -2524,8 +2574,30 @@ impl App {
             menu_sub(menu, add, "Añadir");
             let has = current.is_some();
             menu_sep(menu);
-            let props = matches!(kind, Some(SourceKind::Web { .. } | SourceKind::Window { .. } | SourceKind::Image { .. } | SourceKind::Color { .. }));
-            menu_add(menu, MENU_PROPS, "Propiedades…", props);
+            let props = matches!(kind, Some(SourceKind::Web { .. } | SourceKind::Window { .. } | SourceKind::Image { .. } | SourceKind::Color { .. } | SourceKind::Text { .. }));
+            let is_text = matches!(kind, Some(SourceKind::Text { .. }));
+            menu_add(menu, MENU_PROPS, if is_text { "Cambiar el texto…" } else { "Propiedades…" }, props);
+            if let Some(SourceKind::Text { file, style, .. }) = &kind {
+                let tm = CreatePopupMenu().unwrap_or_default();
+                menu_add(tm, MENU_TEXT_FONT, &format!("Letra… ({}, {} px)", style.font, style.size), true);
+                menu_add(tm, MENU_TEXT_COLOR, "Color…", true);
+                menu_add(tm, MENU_TEXT_OUTLINE, &format!("Contorno… ({} px)", style.outline), true);
+                menu_sep(tm);
+                for (i, (a, label)) in
+                    [(crate::text::TextAlign::Left, "Alinear a la izquierda"), (crate::text::TextAlign::Center, "Centrar"), (crate::text::TextAlign::Right, "Alinear a la derecha")]
+                        .iter()
+                        .enumerate()
+                {
+                    menu_add(tm, MENU_TEXT_ALIGN + i as u32, label, true);
+                    if style.align == *a {
+                        let _ = CheckMenuItem(tm, MENU_TEXT_ALIGN + i as u32, MF_CHECKED.0);
+                    }
+                }
+                menu_sep(tm);
+                menu_add(tm, MENU_TEXT_FILE, if file.is_some() { "Dejar de leer del archivo" } else { "Leer de un archivo…" }, true);
+                menu_add(tm, MENU_TEXT_BOX, "Tamaño de la caja…", true);
+                menu_sub(menu, tm, "Texto");
+            }
             menu_add(menu, MENU_RENAME, "Renombrar…", has);
             if let Some(SourceKind::Web { shutdown, .. }) = &kind {
                 menu_add(menu, MENU_CSS, "CSS personalizado…", true);
@@ -2624,6 +2696,18 @@ impl App {
                 MENU_COLOR => {
                     let Some(bgra) = pick_color(self.hwnd, [0, 0, 0, 255]) else { return Ok(()) };
                     add_new(self, SourceConfig { name: "Color".into(), kind: SourceKind::Color { bgra } }, (0.0, 0.0, canvas.0 as f32, canvas.1 as f32))?;
+                }
+                MENU_TEXT => {
+                    let Some(t) = self.ask("Texto", "Texto (escribe \\n para saltar de línea):", "Texto") else { return Ok(()) };
+                    let text = crate::text::unescape(&t);
+                    let style = crate::text::TextStyle::default();
+                    let (w, h) = crate::sources::measure_text(&text, &style)?;
+                    let rect = ((canvas.0 as f32 - w as f32) / 2.0, (canvas.1 as f32 - h as f32) / 2.0, w as f32, h as f32);
+                    let name = short(text.lines().next().unwrap_or("Texto"), 24);
+                    add_new(self, SourceConfig { name, kind: SourceKind::Text { text, file: None, style, width: w, height: h } }, rect)?;
+                }
+                MENU_TEXT_FONT | MENU_TEXT_COLOR | MENU_TEXT_OUTLINE | MENU_TEXT_FILE | MENU_TEXT_BOX | MENU_TEXT_ALIGN..=1519 => {
+                    self.text_menu(&current.clone().unwrap().source, cmd)?;
                 }
                 MENU_WEB => {
                     let Some(url) = self.ask("Página web", "Dirección de la página (overlay, alertas, chat…):", "http://localhost:8787/") else { return Ok(()) };
@@ -2783,6 +2867,73 @@ impl App {
         }
     }
 
+    /// Guarda una fuente de texto. Sin `boxed` (tamaño de caja elegido a mano), la caja se
+    /// ajusta al texto escrito; con archivo, se mantiene. Los elementos que la usan
+    /// crecen o encogen con ella para que la letra no se deforme.
+    fn set_text(&mut self, name: &str, old: (u32, u32), text: String, file: Option<String>, style: crate::text::TextStyle, boxed: Option<(u32, u32)>) -> Result<()> {
+        let new = match (boxed, &file) {
+            (Some(b), _) => b,
+            (None, None) => crate::sources::measure_text(&text, &style)?,
+            (None, Some(f)) => {
+                // La primera vez, del tamaño de lo que haya ahora en el archivo (y algo de aire).
+                let content = crate::sources::text_content("", Some(f))?;
+                let (w, h) = crate::sources::measure_text(&content, &style)?;
+                (w.max(style.size * 8), h)
+            }
+        };
+        let (width, height) = new;
+        self.edit(|c| editor::replace_source_kind(c, name, SourceKind::Text { text, file, style, width, height }, old, new))
+    }
+
+    fn text_menu(&mut self, name: &str, cmd: u32) -> Result<()> {
+        let cfg = self.engine.config();
+        let Some(SourceKind::Text { text, file, mut style, width, height }) = cfg.sources.iter().find(|s| s.name == name).map(|s| s.kind.clone()) else { return Ok(()) };
+        let old = (width, height);
+        // Con archivo, la caja no cambia sola al cambiar la letra: el texto ya lo hace.
+        let keep = file.as_ref().map(|_| old);
+        match cmd {
+            MENU_TEXT_FONT => {
+                let Some(s) = pick_font(self.hwnd, &style) else { return Ok(()) };
+                style = s;
+            }
+            MENU_TEXT_COLOR => {
+                let Some(c) = pick_color(self.hwnd, style.color) else { return Ok(()) };
+                style.color = [c[0], c[1], c[2], style.color[3]];
+            }
+            MENU_TEXT_OUTLINE => {
+                let Some(v) = self.ask("Contorno", "Grosor del contorno en píxeles (0 = sin contorno):", &style.outline.to_string()) else { return Ok(()) };
+                let px: u32 = v.trim_end_matches("px").trim().parse().map_err(|_| anyhow::anyhow!("«{v}» no es un número de píxeles"))?;
+                style.outline = px.min(crate::text::MAX_OUTLINE);
+                if px > 0 {
+                    let Some(c) = pick_color(self.hwnd, style.outline_color) else { return Ok(()) };
+                    style.outline_color = c;
+                }
+            }
+            MENU_TEXT_FILE => {
+                return match file {
+                    Some(_) => self.set_text(name, old, text, None, style, None),
+                    None => {
+                        let Some(path) = pick_file(self.hwnd, "Texto\0*.txt\0Todos\0*.*\0\0") else { return Ok(()) };
+                        self.set_text(name, old, text, Some(path), style, None)
+                    }
+                };
+            }
+            MENU_TEXT_BOX => {
+                let Some(s) = self.ask("Caja del texto", "Tamaño de la caja (ancho×alto). Lo que no quepa a lo ancho pasa a la línea siguiente:", &format!("{width}x{height}"))
+                else {
+                    return Ok(());
+                };
+                let size = parse_size(&s).ok_or_else(|| anyhow::anyhow!("tamaño no válido: «{s}» (ejemplo: 800x120)"))?;
+                return self.set_text(name, old, text, file, style, Some(size));
+            }
+            _ => {
+                style.align = [crate::text::TextAlign::Left, crate::text::TextAlign::Center, crate::text::TextAlign::Right][(cmd - MENU_TEXT_ALIGN).min(2) as usize];
+                return self.set_text(name, old, text, file, style, Some(old));
+            }
+        }
+        self.set_text(name, old, text, file, style, keep)
+    }
+
     fn source_props(&mut self, name: &str, kind: SourceKind) -> Result<()> {
         let new_kind = match kind {
             SourceKind::Web { url, width, height, css, shutdown } => {
@@ -2806,6 +2957,11 @@ impl App {
             SourceKind::Color { bgra } => {
                 let Some(bgra) = pick_color(self.hwnd, bgra) else { return Ok(()) };
                 SourceKind::Color { bgra }
+            }
+            SourceKind::Text { file: Some(_), .. } => return self.text_menu(name, MENU_TEXT_FILE),
+            SourceKind::Text { text, file: None, style, width, height } => {
+                let Some(t) = self.ask("Texto", "Texto (escribe \\n para saltar de línea):", &crate::text::escape(&text)) else { return Ok(()) };
+                return self.set_text(name, (width, height), crate::text::unescape(&t), None, style, None);
             }
             other => other,
         };

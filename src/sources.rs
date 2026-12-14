@@ -83,6 +83,181 @@ pub fn color_source(gpu: &Gpu, bgra: [u8; 4]) -> Result<Box<dyn VideoSource>> {
     Ok(Box::new(ImageSource { texture: texture_from_pixels(gpu, 4, 4, &px)? }))
 }
 
+// ---------------------------------------------------------------- texto
+
+/// Dibuja `text` con GDI en blanco sobre negro dentro de una caja de `w`×`h` (con el
+/// margen del contorno) y devuelve la máscara: lo que tapa cada píxel (0–255).
+fn text_mask(text: &str, style: &crate::text::TextStyle, w: u32, h: u32, calc: bool) -> Result<(Vec<u8>, u32, u32)> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::*;
+    let pad = crate::text::padding(style.outline) as i32;
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        if dc.is_invalid() {
+            bail!("GDI no pudo crear un contexto de dibujo");
+        }
+        let face = HSTRING::from(style.font.as_str());
+        let font = CreateFontW(
+            -(style.size.clamp(4, 1000) as i32),
+            0,
+            0,
+            0,
+            if style.bold { FW_BOLD.0 as i32 } else { FW_NORMAL.0 as i32 },
+            style.italic as u32,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_TT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            ANTIALIASED_QUALITY,
+            DEFAULT_PITCH.0 as u32,
+            &face,
+        );
+        let old_font = SelectObject(dc, font.into());
+        let align = match style.align {
+            crate::text::TextAlign::Left => DT_LEFT,
+            crate::text::TextAlign::Center => DT_CENTER,
+            crate::text::TextAlign::Right => DT_RIGHT,
+        };
+        let mut wide: Vec<u16> = text.encode_utf16().collect();
+        if wide.is_empty() {
+            wide.push(b' ' as u16);
+        }
+        // Medir: sin partir líneas (solo los saltos que haya en el texto).
+        let (w, h) = if calc {
+            let mut r = RECT { left: 0, top: 0, right: 1, bottom: 1 };
+            DrawTextW(dc, &mut wide, &mut r, DT_CALCRECT | DT_NOPREFIX | DT_EXPANDTABS | align);
+            ((r.right - r.left + 2 * pad).max(1) as u32, (r.bottom - r.top + 2 * pad).max(1) as u32)
+        } else {
+            (w.max(1), h.max(1))
+        };
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w as i32,
+                biHeight: -(h as i32), // de arriba abajo
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let bmp = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0);
+        let result = (|| -> Result<Vec<u8>> {
+            let bmp = bmp.context("GDI no pudo crear el lienzo del texto")?;
+            let old_bmp = SelectObject(dc, bmp.into());
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, windows::Win32::Foundation::COLORREF(0x00FF_FFFF));
+            let mut r = RECT { left: pad, top: pad, right: w as i32 - pad, bottom: h as i32 - pad };
+            DrawTextW(dc, &mut wide, &mut r, DT_WORDBREAK | DT_NOPREFIX | DT_EXPANDTABS | align);
+            let _ = GdiFlush();
+            let px = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
+            // Blanco sobre negro con suavizado en grises: cualquier canal sirve; el mayor.
+            let mask = px.chunks_exact(4).map(|p| p[0].max(p[1]).max(p[2])).collect();
+            SelectObject(dc, old_bmp);
+            let _ = DeleteObject(bmp.into());
+            Ok(mask)
+        })();
+        SelectObject(dc, old_font);
+        let _ = DeleteObject(font.into());
+        let _ = DeleteDC(dc);
+        Ok((result?, w, h))
+    }
+}
+
+/// Tamaño de caja justo para `text` con `style` (contorno incluido).
+pub fn measure_text(text: &str, style: &crate::text::TextStyle) -> Result<(u32, u32)> {
+    let (_, w, h) = text_mask(text, style, 0, 0, true)?;
+    Ok((w, h))
+}
+
+/// Píxeles BGRA premultiplicados del texto en su caja.
+pub fn render_text(text: &str, style: &crate::text::TextStyle, w: u32, h: u32) -> Result<Vec<u8>> {
+    let (mask, w, h) = text_mask(text, style, w, h, false)?;
+    Ok(crate::text::compose(&mask, w as usize, h as usize, style.color, style.outline, style.outline_color))
+}
+
+/// Texto de la fuente: el escrito o, si hay archivo, lo que tenga el archivo.
+pub fn text_content(text: &str, file: Option<&str>) -> Result<String> {
+    match file {
+        Some(f) => Ok(crate::text::decode_file(&std::fs::read(f).with_context(|| format!("no se pudo leer {f}"))?)),
+        None => Ok(text.to_owned()),
+    }
+}
+
+/// Texto fijo: una textura. Leído de archivo: un hilo mira cada medio segundo si el
+/// archivo cambió y vuelve a dibujarlo.
+pub struct TextSource {
+    latest: Arc<Mutex<Latest>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+unsafe impl Sync for TextSource {}
+
+impl VideoSource for TextSource {
+    fn frame(&self) -> Option<(ID3D11Texture2D, u64)> {
+        let l = self.latest.lock();
+        l.texture.clone().map(|t| (t, l.frame_id))
+    }
+}
+
+impl Drop for TextSource {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+pub fn text_source(gpu: &Gpu, text: &str, file: Option<&str>, style: &crate::text::TextStyle, w: u32, h: u32) -> Result<TextSource> {
+    let draw = |content: &str| -> Result<ID3D11Texture2D> { texture_from_pixels(gpu, w.max(1), h.max(1), &render_text(content, style, w, h)?) };
+    let first = text_content(text, file)?;
+    let latest = Arc::new(Mutex::new(Latest { texture: Some(draw(&first)?), frame_id: 1 }));
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread = match file {
+        None => None,
+        Some(path) => {
+            let (latest, stop, gpu, style, path) = (latest.clone(), stop.clone(), gpu.clone(), style.clone(), path.to_owned());
+            let stamp = |p: &str| std::fs::metadata(p).ok().map(|m| (m.modified().ok(), m.len()));
+            let mut last = (stamp(&path), first);
+            Some(
+                std::thread::Builder::new()
+                    .name("texto".into())
+                    .spawn(move || {
+                        while !stop.load(Ordering::Relaxed) {
+                            std::thread::sleep(Duration::from_millis(500));
+                            let now = stamp(&path);
+                            if now == last.0 {
+                                continue;
+                            }
+                            // Si el programa lo está escribiendo, se lee en la próxima vuelta.
+                            let Ok(content) = text_content("", Some(&path)) else { continue };
+                            last.0 = now;
+                            if content == last.1 {
+                                continue;
+                            }
+                            match render_text(&content, &style, w, h).and_then(|px| texture_from_pixels(&gpu, w.max(1), h.max(1), &px)) {
+                                Ok(t) => {
+                                    let mut l = latest.lock();
+                                    l.texture = Some(t);
+                                    l.frame_id += 1;
+                                    last.1 = content;
+                                }
+                                Err(e) => log::warn!("texto de {path}: {e:#}"),
+                            }
+                        }
+                    })
+                    .context("no se pudo crear el hilo del texto")?,
+            )
+        }
+    };
+    Ok(TextSource { latest, stop, thread })
+}
+
 // ---------------------------------------------------------------- cámara
 
 struct Latest {
@@ -309,5 +484,28 @@ pub fn save_png(path: &str, w: u32, h: u32, bgra: &[u8]) -> Result<()> {
         frame.Commit()?;
         encoder.Commit()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// GDI dibuja el texto dentro de la caja; con contorno ocupa más que sin él.
+    #[test]
+    fn dibuja_texto_con_contorno() {
+        let style = crate::text::TextStyle { size: 40, ..Default::default() };
+        let (w, h) = measure_text("Hola", &style).unwrap();
+        assert!(w > 40 && h >= 40, "{w}x{h}");
+        let px = render_text("Hola", &style, w, h).unwrap();
+        let covered = |px: &[u8]| px.chunks(4).filter(|p| p[3] > 128).count();
+        let plain = covered(&px);
+        assert!(plain > 50, "apenas hay texto: {plain} píxeles");
+        // Blanco: los píxeles opacos tienen los tres canales a tope.
+        assert!(px.chunks(4).filter(|p| p[3] == 255).all(|p| p[0] == 255 && p[1] == 255 && p[2] == 255));
+        let outlined = crate::text::TextStyle { outline: 3, ..style };
+        let (w2, h2) = measure_text("Hola", &outlined).unwrap();
+        assert_eq!((w2 - w, h2 - h), (6, 6));
+        assert!(covered(&render_text("Hola", &outlined, w2, h2).unwrap()) > plain * 3 / 2);
     }
 }

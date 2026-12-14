@@ -83,6 +83,12 @@ impl<'a> Obs<'a> {
             }
             "dshow_input" => st["resolution"].as_str().and_then(|r| r.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((1920.0, 1080.0)),
             "scene" => self.scene_size(name),
+            id if is_text(id) => {
+                let (text, file, style, extents) = obs_text(id, st);
+                extents
+                    .or_else(|| crate::sources::measure_text(&crate::sources::text_content(&text, file.as_deref()).unwrap_or(text), &style).ok())
+                    .map_or(self.canvas, |(w, h)| (w as f32, h as f32))
+            }
             _ => self.canvas,
         }
     }
@@ -248,6 +254,17 @@ impl<'a> Obs<'a> {
                 let c = st["color"].as_u64().unwrap_or(0xFFFFFFFF) as u32; // ABGR
                 SourceKind::Color { bgra: [(c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8] }
             }
+            id if is_text(id) => {
+                let (text, file, style, extents) = obs_text(id, st);
+                let (width, height) = match extents {
+                    Some(e) => e,
+                    None => {
+                        let (w, h) = self.source_size(name);
+                        (w as u32, h as u32)
+                    }
+                };
+                SourceKind::Text { text, file, style, width, height }
+            }
             other => {
                 self.warnings.push(format!("«{name}»: tipo «{other}» aún no soportado; se omite"));
                 return None;
@@ -261,6 +278,53 @@ fn with_app(server: &str) -> String {
     let s = server.trim().trim_end_matches('/');
     let path = s.splitn(4, '/').nth(3).unwrap_or("");
     if path.is_empty() && s.contains("live-video.net") { format!("{s}/app") } else { s.to_owned() }
+}
+
+/// Fuente de texto de OBS (GDI+ y FreeType): texto, archivo, estilo y caja fija si la tiene.
+fn obs_text(id: &str, st: &Value) -> (String, Option<String>, crate::text::TextStyle, Option<(u32, u32)>) {
+    use crate::text::{TextAlign, TextStyle};
+    let gdi = id.starts_with("text_gdiplus");
+    let font = &st["font"];
+    let flags = font["flags"].as_u64().unwrap_or(0);
+    // Colores ABGR; en GDI+ la opacidad va aparte (0–100).
+    let abgr = |c: u64, opacity: u64| -> [u8; 4] {
+        let c = c as u32;
+        let a = if gdi { (opacity.min(100) * 255 / 100) as u8 } else { (c >> 24) as u8 };
+        [(c >> 16) as u8, (c >> 8) as u8, c as u8, a]
+    };
+    let (color, outline, outline_color) = if gdi {
+        let outline = if st["outline"].as_bool() == Some(true) { st["outline_size"].as_u64().unwrap_or(2) as u32 } else { 0 };
+        (
+            abgr(st["color"].as_u64().unwrap_or(0xFFFFFF), st["opacity"].as_u64().unwrap_or(100)),
+            outline,
+            abgr(st["outline_color"].as_u64().unwrap_or(0xFFFFFF), st["outline_opacity"].as_u64().unwrap_or(100)),
+        )
+    } else {
+        // FreeType: contorno negro de 2 px fijo; el color es el de arriba del degradado.
+        let outline = if st["outline"].as_bool() == Some(true) { 2 } else { 0 };
+        (abgr(st["color1"].as_u64().unwrap_or(0xFFFFFFFF), 0), outline, [0, 0, 0, 255])
+    };
+    let style = TextStyle {
+        font: font["face"].as_str().unwrap_or("Arial").to_owned(),
+        size: font["size"].as_u64().unwrap_or(if gdi { 36 } else { 32 }) as u32,
+        bold: flags & 1 != 0,
+        italic: flags & 2 != 0,
+        color,
+        outline,
+        outline_color,
+        align: TextAlign::from_obs(st["align"].as_str().unwrap_or("left")),
+    };
+    let (from_file, file_key) = if gdi { ("read_from_file", "file") } else { ("from_file", "text_file") };
+    let file = (st[from_file].as_bool() == Some(true)).then(|| st[file_key].as_str().map(|f| f.replace('/', "\\"))).flatten();
+    let extents = (gdi && st["extents"].as_bool() == Some(true))
+        .then(|| Some((st["extents_cx"].as_u64()? as u32, st["extents_cy"].as_u64()? as u32)))
+        .flatten()
+        .filter(|(w, h)| *w > 0 && *h > 0);
+    (st["text"].as_str().unwrap_or("").to_owned(), file, style, extents)
+}
+
+fn is_text(id: &str) -> bool {
+    id.starts_with("text_gdiplus") || id.starts_with("text_ft2_source")
 }
 
 /// Filtros activos de una fuente de OBS: (id, ajustes, nombre visible).
@@ -858,5 +922,19 @@ mod tests {
         assert_eq!(a.gate.unwrap().threshold_db, -30.0);
         assert_eq!(a.compressor.unwrap().ratio, 10.0);
         assert_eq!(gain, 6.0);
+    }
+
+    #[test]
+    fn texto_de_obs() {
+        let st = serde_json::json!({"text":"Hola","font":{"face":"Bahnschrift","size":72,"flags":1},"color":0xFF0000FFu32,"opacity":50,
+            "outline":true,"outline_size":4,"outline_color":0,"align":"center","read_from_file":false,"extents":true,"extents_cx":600,"extents_cy":100});
+        let (text, file, s, ext) = obs_text("text_gdiplus_v3", &st);
+        assert_eq!((text.as_str(), file, ext), ("Hola", None, Some((600, 100))));
+        assert_eq!((s.font.as_str(), s.size, s.bold, s.italic), ("Bahnschrift", 72, true, false));
+        assert_eq!((s.color, s.outline, s.outline_color), ([0, 0, 255, 127], 4, [0, 0, 0, 255]));
+        assert_eq!(s.align, crate::text::TextAlign::Center);
+        let st = serde_json::json!({"from_file":true,"text_file":"C:/musica/ahora.txt","color1":0xFFFFFFFFu32,"font":{"face":"Arial","size":40}});
+        let (_, file, s, ext) = obs_text("text_ft2_source_v2", &st);
+        assert_eq!((file.as_deref(), s.color, ext), (Some("C:\\musica\\ahora.txt"), [255, 255, 255, 255], None));
     }
 }

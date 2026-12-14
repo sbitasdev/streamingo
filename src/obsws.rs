@@ -28,6 +28,7 @@ const SUB_ALL: u32 = 0x7FF;
 const OK: u32 = 100;
 const MISSING_FIELD: u32 = 300;
 const OUT_OF_RANGE: u32 = 402;
+const INVALID_FIELD: u32 = 400;
 const UNKNOWN_REQUEST: u32 = 204;
 const NOT_FOUND: u32 = 600;
 const INVALID_STATE: u32 = 501;
@@ -212,6 +213,39 @@ fn str_field<'a>(data: &'a Value, name: &str) -> std::result::Result<&'a str, (u
     field(data, name)?.as_str().ok_or((MISSING_FIELD, format!("{name} debe ser texto")))
 }
 
+/// SetInputSettings con los nombres de ajustes de OBS (texto, archivo, URL, color…).
+/// Devuelve la fuente nueva y su tamaño antes y después (un texto más largo crece).
+fn apply_input_settings(kind: &SourceKind, st: &Value) -> anyhow::Result<(SourceKind, (u32, u32), (u32, u32))> {
+    let s = |k: &str| st[k].as_str().map(str::to_owned);
+    Ok(match kind.clone() {
+        SourceKind::Text { mut text, mut file, style, width, height } => {
+            if let Some(t) = s("text") {
+                text = t;
+            }
+            match st["read_from_file"].as_bool().or(st["from_file"].as_bool()) {
+                Some(true) => file = s("file").or_else(|| s("text_file")).or(file),
+                Some(false) => file = None,
+                None => {}
+            }
+            // Texto escrito: la caja se ajusta a él. Con archivo, la caja se queda.
+            let new = if file.is_none() { crate::sources::measure_text(&text, &style)? } else { (width, height) };
+            (SourceKind::Text { text, file, style, width: new.0, height: new.1 }, (width, height), new)
+        }
+        SourceKind::Web { url, width, height, css, shutdown } => {
+            let w = st["width"].as_u64().map_or(width, |v| v as u32);
+            let h = st["height"].as_u64().map_or(height, |v| v as u32);
+            (SourceKind::Web { url: s("url").unwrap_or(url), width: w, height: h, css: s("css").map(Some).unwrap_or(css), shutdown }, (width, height), (w, h))
+        }
+        SourceKind::Image { path } => (SourceKind::Image { path: s("file").map(|f| f.replace('/', "\\")).unwrap_or(path) }, (1, 1), (1, 1)),
+        SourceKind::Color { bgra } => {
+            let c = st["color"].as_u64().map(|c| c as u32);
+            (SourceKind::Color { bgra: c.map_or(bgra, |c| [(c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8]) }, (1, 1), (1, 1))
+        }
+        SourceKind::Window { matches } => (SourceKind::Window { matches: s("window").unwrap_or(matches) }, (1, 1), (1, 1)),
+        other => anyhow::bail!("NoOBS no cambia ajustes de {} desde obs-websocket", input_kind(&other)),
+    })
+}
+
 fn input_kind(kind: &SourceKind) -> &'static str {
     match kind {
         SourceKind::Monitor { .. } => "monitor_capture",
@@ -220,6 +254,7 @@ fn input_kind(kind: &SourceKind) -> &'static str {
         SourceKind::Image { .. } => "image_source",
         SourceKind::Color { .. } => "color_source_v3",
         SourceKind::Web { .. } => "browser_source",
+        SourceKind::Text { .. } => "text_gdiplus_v3",
     }
 }
 
@@ -364,6 +399,18 @@ fn request(engine: &Engine, kind: &str, data: &Value) -> ReqResult {
                 return Ok(json!({ "inputKind": audio_kind(&a.kind), "inputSettings": serde_json::to_value(&a.kind).unwrap_or(Value::Null) }));
             }
             Err((NOT_FOUND, format!("no existe «{name}»")))
+        }
+        "SetInputSettings" => {
+            let name = str_field(data, "inputName").or_else(|_| str_field(data, "inputUuid"))?;
+            let src = cfg.sources.iter().find(|s| s.name == name).ok_or((NOT_FOUND, format!("no existe «{name}»")))?;
+            let st = field(data, "inputSettings")?;
+            let (kind, old, new) = apply_input_settings(&src.kind, st).map_err(|e| (INVALID_FIELD, format!("{e:#}")))?;
+            engine
+                .update_config(|c| {
+                    let _ = crate::editor::replace_source_kind(c, name, kind, old, new);
+                })
+                .map_err(fail)?;
+            Ok(Value::Null)
         }
         "GetInputMute" | "SetInputMute" | "ToggleInputMute" | "GetInputVolume" | "SetInputVolume" | "GetInputAudioSyncOffset" | "SetInputAudioSyncOffset" => {
             let name = str_field(data, "inputName").or_else(|_| str_field(data, "inputUuid"))?;
