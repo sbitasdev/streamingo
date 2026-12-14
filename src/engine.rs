@@ -27,7 +27,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, ID3D11Texture2D, ID3D11VideoProcessorOutputView};
+use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, ID3D11Texture2D, ID3D11Texture3D, ID3D11VideoProcessorOutputView};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
 
 const AAC_FRAME: usize = 1024;
@@ -129,6 +129,8 @@ struct Inner {
     media_audio: Mutex<HashMap<String, Arc<audio::SourceBuffer>>>,
     /// Imágenes de las máscaras, por ruta (None si no se pudo cargar: no se reintenta).
     masks: Mutex<HashMap<String, Option<ID3D11Texture2D>>>,
+    /// Tablas de color (filtro LUT) ya cargadas, por ruta.
+    luts: Mutex<HashMap<String, Option<ID3D11Texture3D>>>,
     /// Reloj de los filtros que se mueven (desplazamiento).
     epoch: Instant,
     /// La repetición la encendió el directo (y la apagará al terminar).
@@ -185,6 +187,7 @@ impl Engine {
             opened_kinds: Mutex::new(HashMap::new()),
             media_audio: Mutex::new(HashMap::new()),
             masks: Mutex::new(HashMap::new()),
+            luts: Mutex::new(HashMap::new()),
             epoch: Instant::now(),
             replay_auto: AtomicBool::new(false),
             transition: Mutex::new(TransitionState::default()),
@@ -736,6 +739,19 @@ impl Inner {
             .clone()
     }
 
+    fn lut_texture(&self, path: &str) -> Option<ID3D11Texture3D> {
+        let mut luts = self.luts.lock();
+        luts.entry(path.to_owned())
+            .or_insert_with(|| match crate::lut::load(path).and_then(|l| crate::compositor::lut_texture(&self.gpu, &l)) {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    log::warn!("LUT {path}: {e:#}");
+                    None
+                }
+            })
+            .clone()
+    }
+
     /// La escena que sale: la de programa en modo estudio, si no la actual.
     fn program(&self, cfg: &Config) -> String {
         self.studio.lock().clone().filter(|p| cfg.scene(p).is_some()).unwrap_or_else(|| cfg.current_scene.clone())
@@ -764,9 +780,10 @@ impl Inner {
                 }
             }
             let mask = it.filters.mask.as_ref().and_then(|m| self.mask_texture(&m.path));
+            let lut = it.filters.lut.as_ref().and_then(|l| self.lut_texture(&l.path));
             let mut xform = it.xform();
             xform.time = time;
-            items.push(DrawItem { texture, rect: it.rect(), crop: it.crop(), opacity: it.opacity, filters: it.filters.clone(), xform, mask });
+            items.push(DrawItem { texture, rect: it.rect(), crop: it.crop(), opacity: it.opacity, filters: it.filters.clone(), xform, mask, lut });
         }
         items
     }
@@ -1062,6 +1079,7 @@ impl Inner {
                 filters: Default::default(),
                 xform: Default::default(),
                 mask: None,
+                lut: None,
             })
             .collect();
         comp.render(&layers, [0.0, 0.0, 0.0, 1.0])

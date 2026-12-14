@@ -369,7 +369,7 @@ impl Preview {
         let preview = if self.projector { None } else { engine.studio_mode().then(|| engine.preview_canvas()).flatten() };
         self.studio = preview.is_some();
         let r = self.canvas_rect(canvas_size);
-        let full = |texture, rect| DrawItem { texture, rect, crop: Crop::default(), opacity: 1.0, filters: Default::default(), xform: Default::default(), mask: None };
+        let full = |texture, rect| DrawItem { texture, rect, crop: Crop::default(), opacity: 1.0, filters: Default::default(), xform: Default::default(), mask: None, lut: None };
         let mut items = match preview {
             // Modo estudio: lo que se edita a la izquierda; el directo a la derecha, con un
             // marco rojo para no confundirlos.
@@ -405,7 +405,7 @@ impl Preview {
                 ] {
                     // El contorno gira con el elemento, alrededor de su centro.
                     let xform = crate::compositor::Xform { rotation: it.rotation, pivot: Some((x + w / 2.0, y + h / 2.0)), ..Default::default() };
-                    items.push(DrawItem { texture: self.outline.clone(), rect, crop: Crop::default(), opacity: 1.0, filters: Default::default(), xform, mask: None });
+                    items.push(DrawItem { texture: self.outline.clone(), rect, crop: Crop::default(), opacity: 1.0, filters: Default::default(), xform, mask: None, lut: None });
                 }
             }
         }
@@ -2445,6 +2445,11 @@ const MENU_FILTER_MASK: u32 = 1525;
 const MENU_FILTER_MASK_LUMA: u32 = 1526;
 const MENU_FILTER_MASK_OFF: u32 = 1527;
 const MENU_FILTER_SCROLL: u32 = 1528;
+const MENU_FILTER_BLUR: u32 = 1550;
+const MENU_FILTER_SHARPEN: u32 = 1551;
+const MENU_FILTER_LUT: u32 = 1552;
+const MENU_FILTER_LUT_AMOUNT: u32 = 1553;
+const MENU_FILTER_LUT_OFF: u32 = 1554;
 const MENU_ROT_RIGHT: u32 = 1530;
 const MENU_ROT_LEFT: u32 = 1531;
 const MENU_ROT_180: u32 = 1532;
@@ -3166,6 +3171,15 @@ impl App {
             let scroll = filters.scroll.map(|s| format!(" ({}, {} px/s)", s.x, s.y)).unwrap_or_default();
             menu_add(fm, MENU_FILTER_SCROLL, &format!("Desplazamiento (rótulo que corre)…{scroll}"), has);
             menu_sep(fm);
+            let blur = if filters.blur > 0.0 { format!(" ({} px)", filters.blur) } else { String::new() };
+            menu_add(fm, MENU_FILTER_BLUR, &format!("Desenfoque…{blur}"), has);
+            let sharpen = if filters.sharpen > 0.0 { format!(" ({})", filters.sharpen) } else { String::new() };
+            menu_add(fm, MENU_FILTER_SHARPEN, &format!("Nitidez…{sharpen}"), has);
+            let lut_name = filters.lut.as_ref().and_then(|l| std::path::Path::new(&l.path).file_name()).map(|n| format!(" ({})", n.to_string_lossy())).unwrap_or_default();
+            menu_add(fm, MENU_FILTER_LUT, &format!("Tabla de color (LUT .cube o .png)…{lut_name}"), has);
+            menu_add(fm, MENU_FILTER_LUT_AMOUNT, "Intensidad de la LUT…", filters.lut.is_some());
+            menu_add(fm, MENU_FILTER_LUT_OFF, "Quitar la LUT", filters.lut.is_some());
+            menu_sep(fm);
             menu_add(fm, MENU_FILTER_RESET, "Quitar filtros", !filters.is_neutral());
             menu_sub(menu, fm, if filters.is_neutral() { "Filtros" } else { "Filtros (activos)" });
             menu_sep(menu);
@@ -3381,7 +3395,12 @@ impl App {
                 | MENU_FILTER_MASK
                 | MENU_FILTER_MASK_LUMA
                 | MENU_FILTER_MASK_OFF
-                | MENU_FILTER_SCROLL => {
+                | MENU_FILTER_SCROLL
+                | MENU_FILTER_BLUR
+                | MENU_FILTER_SHARPEN
+                | MENU_FILTER_LUT
+                | MENU_FILTER_LUT_AMOUNT
+                | MENU_FILTER_LUT_OFF => {
                     let i = index.unwrap();
                     let mut f = current.clone().unwrap().filters;
                     match cmd {
@@ -3425,6 +3444,30 @@ impl App {
                             let n = parse_numbers(&v, 2).ok_or_else(|| anyhow::anyhow!("escribe dos números, por ejemplo 100, 0"))?;
                             f.scroll = (n[0] != 0.0 || n[1] != 0.0).then_some(crate::compositor::Scroll { x: n[0].clamp(-5000.0, 5000.0), y: n[1].clamp(-5000.0, 5000.0) });
                         }
+                        MENU_FILTER_BLUR => {
+                            let label = "Radio del desenfoque en píxeles de la fuente (0 = sin desenfoque; 2–5 suave, 20 o más para un fondo difuminado; hasta 100):";
+                            let Some(v) = self.ask("Desenfoque", label, &format!("{}", f.blur)) else { return Ok(()) };
+                            f.blur = parse_numbers(&v, 1).ok_or_else(|| anyhow::anyhow!("escribe un número, por ejemplo 8"))?[0].clamp(0.0, 100.0);
+                        }
+                        MENU_FILTER_SHARPEN => {
+                            let label = "Nitidez de 0 a 1 (0 = nada; 0,08 es lo que pone OBS; 0,3 ya se nota mucho):";
+                            let now = if f.sharpen > 0.0 { f.sharpen } else { 0.08 };
+                            let Some(v) = self.ask("Nitidez", label, &format!("{now}")) else { return Ok(()) };
+                            f.sharpen = parse_numbers(&v, 1).ok_or_else(|| anyhow::anyhow!("escribe un número, por ejemplo 0.1"))?[0].clamp(0.0, 1.0);
+                        }
+                        MENU_FILTER_LUT => {
+                            let Some(path) = pick_file(self.hwnd, "Tablas de color\0*.cube;*.png\0Todos\0*.*\0\0") else { return Ok(()) };
+                            crate::lut::load(&path)?; // que avise ya si no vale
+                            let amount = f.lut.as_ref().map_or(1.0, |l| l.amount);
+                            f.lut = Some(crate::compositor::Lut { path, amount });
+                        }
+                        MENU_FILTER_LUT_AMOUNT => {
+                            let Some(l) = f.lut.as_mut() else { return Ok(()) };
+                            let label = "Intensidad de la tabla de color, de 0 a 1 (1 = entera; 0,5 = a medias con la imagen original):";
+                            let Some(v) = self.ask("Tabla de color", label, &format!("{}", l.amount)) else { return Ok(()) };
+                            l.amount = parse_numbers(&v, 1).ok_or_else(|| anyhow::anyhow!("escribe un número, por ejemplo 0.7"))?[0].clamp(0.0, 1.0);
+                        }
+                        MENU_FILTER_LUT_OFF => f.lut = None,
                         _ => f = Default::default(),
                     }
                     self.edit(|c| {

@@ -40,8 +40,10 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
   desde el borde que quieras quitar. Un clic sin arrastrar no mueve nada, las flechas mueven 1 px (10 con Mayús) y
   **Ctrl+Z / Ctrl+Y** deshacen y rehacen los cambios de escenas y fuentes.
 - **Filtros por fuente** (clic derecho → Filtros): brillo, contraste, saturación, gamma, **croma** para fondo verde
-  (o del color que elijas), **máscara de imagen** (cámara redonda, marcos; por transparencia o por brillo) y
-  **desplazamiento** (rótulos que corren), calculados en el mismo paso de la GPU.
+  (o del color que elijas), **máscara de imagen** (cámara redonda, marcos; por transparencia o por brillo),
+  **desplazamiento** (rótulos que corren), **desenfoque** (gaussiano, de 1 a 100 px, también para difuminar un
+  fondo), **nitidez** y **tabla de color (LUT)** en `.cube` o en PNG de 512×512 como las de OBS, con su intensidad.
+  Todo en la GPU.
 - **Audio por aplicación** (juego, cliente, Discord, música, overlays) más micro y escritorio, con **deslizador de
   volumen** como en OBS (rueda: 1 dB; doble clic: 0 dB) y silencio. Cualquier entrada (menos el escritorio) se puede
   **escuchar por los cascos**; el mezclador la marca con un icono.
@@ -68,7 +70,8 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
   quedan en el registro con su traza.
 - **Compatible con obs-websocket v5**: el deck del móvil, `server.js` y `herramientas/obs.js` del kit funcionan sin cambios.
 - **Importa tu colección de OBS** con escenas, fuentes (también texto y multimedia), giros y volteos, filtros de audio y
-  de vídeo (supresión de ruido, puerta, compresor, ganancia, croma y corrección de color), audio, supervisión de audio,
+  de vídeo (supresión de ruido, puerta, compresor, ganancia, croma, corrección de color, máscara, desplazamiento,
+  nitidez y LUT), audio, supervisión de audio,
   transición, destinos y atajos de teclado (escenas, silenciar, emitir, grabar y repetición). Lo que NoOBS no tiene
   sale en una lista de avisos al terminar. La primera vez que
   se abre NoOBS lo ofrece, y después está en el menú de Escenas (**Importar de OBS…**).
@@ -146,7 +149,6 @@ cargo test                                    # 70 tests (RTMP, FLV, MP4, compos
 
 - Escribir en el chat desde NoOBS: necesita iniciar sesión (OAuth) en Twitch y en Kick con tu cuenta.
 - Lienzo vertical 9:16 para TikTok/Shorts: un segundo lienzo y codificador con sus propios destinos.
-- Más filtros de imagen (desenfoque, nitidez, LUT).
 - Escuchar por los cascos el sonido del escritorio (se oiría a sí mismo; haría falta otra salida de audio).
 - Juegos en pantalla completa exclusiva: la captura de Windows no los ve (OBS se inyecta en el juego para eso); LoL en
   «sin bordes» sí.

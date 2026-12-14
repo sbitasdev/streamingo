@@ -385,7 +385,18 @@ fn obs_filters(src: &Value) -> Vec<(&str, &Value, &str)> {
 /// Filtros de audio y de vídeo que NoOBS entiende: una fuente multimedia tiene de los dos
 /// y cada lado no avisa de los del otro.
 const AUDIO_FILTERS: [&str; 6] = ["noise_suppress_filter", "noise_suppress_filter_v2", "noise_gate_filter", "compressor_filter", "gain_filter", "limiter_filter"];
-const VIDEO_FILTERS: [&str; 7] = ["chroma_key_filter", "chroma_key_filter_v2", "color_filter", "color_filter_v2", "mask_filter", "mask_filter_v2", "scroll_filter"];
+const VIDEO_FILTERS: [&str; 10] = [
+    "chroma_key_filter",
+    "chroma_key_filter_v2",
+    "color_filter",
+    "color_filter_v2",
+    "mask_filter",
+    "mask_filter_v2",
+    "scroll_filter",
+    "sharpness_filter",
+    "sharpness_filter_v2",
+    "clut_filter",
+];
 
 fn warn_once(warnings: &mut Vec<String>, w: String) {
     if !warnings.contains(&w) {
@@ -442,6 +453,11 @@ fn video_filters(src: &Value, warnings: &mut Vec<String>) -> (crate::compositor:
                 let (x, y) = (num("speed_x", 0.0), num("speed_y", 0.0));
                 f.scroll = (x != 0.0 || y != 0.0).then_some(crate::compositor::Scroll { x, y });
             }
+            "sharpness_filter" | "sharpness_filter_v2" => f.sharpen = num("sharpness", 0.08).clamp(0.0, 1.0),
+            "clut_filter" => match st["image_path"].as_str().filter(|p| !p.is_empty()) {
+                Some(path) => f.lut = Some(crate::compositor::Lut { path: path.replace('/', "\\"), amount: num("clut_amount", 1.0).clamp(0.0, 1.0) }),
+                None => warn_once(warnings, format!("«{name}»: «{fname}» no tiene tabla de color; se omite")),
+            },
             _ if AUDIO_FILTERS.contains(&id) => {}
             _ => warn_once(warnings, format!("«{name}»: el filtro «{fname}» ({id}) aún no está en NoOBS; se omite")),
         }
@@ -979,7 +995,9 @@ mod tests {
             {"id":"color_filter_v2","name":"Color","settings":{"contrast":0.5,"gamma":-1.0,"opacity":0.8}},
             {"id":"mask_filter_v2","name":"Máscara","settings":{"type":"mask_alpha_filter.effect","image_path":"C:/m/redonda.png"}},
             {"id":"scroll_filter","name":"Rótulo","settings":{"speed_x":120.0}},
-            {"id":"sharpness_filter_v2","name":"Nitidez 2","settings":{}},
+            {"id":"sharpness_filter_v2","name":"Nitidez 2","settings":{"sharpness":0.2}},
+            {"id":"clut_filter","name":"LUT","settings":{"image_path":"C:/luts/cine.cube","clut_amount":0.6}},
+            {"id":"sharpen_ai_filter","name":"Raro","settings":{}},
             {"id":"sharpness_filter_v2","name":"Nitidez","enabled":false,"settings":{}}]});
         let (f, opacity) = video_filters(&cam, &mut w);
         let k = f.chroma.unwrap();
@@ -987,7 +1005,9 @@ mod tests {
         assert_eq!((f.contrast, f.gamma, opacity), (1.5, 0.5, 0.8));
         assert_eq!(f.mask.as_ref().map(|m| (m.path.as_str(), m.luma)), Some(("C:\\m\\redonda.png", false)));
         assert_eq!(f.scroll.map(|s| (s.x, s.y)), Some((120.0, 0.0)));
-        assert_eq!(w.len(), 1, "{w:?}"); // la nitidez encendida; la apagada no cuenta
+        assert_eq!(f.sharpen, 0.2); // la encendida; la apagada no cuenta
+        assert_eq!(f.lut, Some(crate::compositor::Lut { path: "C:\\luts\\cine.cube".into(), amount: 0.6 }));
+        assert_eq!(w.len(), 1, "{w:?}"); // solo el filtro que NoOBS no conoce
         let mic = serde_json::json!({"name":"Mic","filters":[
             {"id":"noise_suppress_filter_v2","name":"Ruido","settings":{"method":"rnnoise"}},
             {"id":"noise_gate_filter","name":"Puerta","settings":{"open_threshold":-30.0}},

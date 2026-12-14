@@ -23,6 +23,7 @@ mod gpu;
 mod headless;
 mod hotkeys;
 mod logging;
+mod lut;
 mod obs_import;
 mod obsws;
 mod output;
