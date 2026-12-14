@@ -328,7 +328,7 @@ impl Preview {
         }
         let canvas_size = engine.canvas_size();
         let r = self.canvas_rect(canvas_size);
-        let mut items = vec![DrawItem { texture: engine.canvas(), rect: r, crop: Crop::default(), opacity: 1.0, filters: Default::default() }];
+        let mut items = vec![DrawItem { texture: engine.canvas(), rect: r, crop: Crop::default(), opacity: 1.0, filters: Default::default(), xform: Default::default() }];
         // Contorno del elemento seleccionado y su tirador de tamaño (abajo a la derecha).
         if let Some(sel) = self.selected {
             let cfg = engine.config();
@@ -343,7 +343,9 @@ impl Preview {
                     Rect { x: x + w - t, y, w: t, h },
                     Rect { x: x + w - 6.0, y: y + h - 6.0, w: 12.0, h: 12.0 },
                 ] {
-                    items.push(DrawItem { texture: self.outline.clone(), rect, crop: Crop::default(), opacity: 1.0, filters: Default::default() });
+                    // El contorno gira con el elemento, alrededor de su centro.
+                    let xform = crate::compositor::Xform { rotation: it.rotation, pivot: Some((x + w / 2.0, y + h / 2.0)), ..Default::default() };
+                    items.push(DrawItem { texture: self.outline.clone(), rect, crop: Crop::default(), opacity: 1.0, filters: Default::default(), xform });
                 }
             }
         }
@@ -2131,6 +2133,13 @@ const MENU_FILTER_CHROMA: u32 = 1521;
 const MENU_FILTER_CHROMA_COLOR: u32 = 1522;
 const MENU_FILTER_CHROMA_TUNE: u32 = 1523;
 const MENU_FILTER_RESET: u32 = 1524;
+const MENU_ROT_RIGHT: u32 = 1530;
+const MENU_ROT_LEFT: u32 = 1531;
+const MENU_ROT_180: u32 = 1532;
+const MENU_ROT_ANY: u32 = 1533;
+const MENU_FLIP_H: u32 = 1534;
+const MENU_FLIP_V: u32 = 1535;
+const MENU_TURN_RESET: u32 = 1536;
 const MENU_SCENE_NEW: u32 = 2000;
 const MENU_SCENE_DUP: u32 = 2001;
 const MENU_SCENE_RENAME: u32 = 2002;
@@ -2534,6 +2543,26 @@ impl App {
             menu_add(menu, MENU_FIT, "Ajustar al lienzo", has);
             menu_add(menu, MENU_NATIVE, "Tamaño original", has);
             menu_add(menu, MENU_CROP, "Recortar…", has);
+            let turned = current.as_ref().is_some_and(|it| it.rotation != 0.0 || it.flip_h || it.flip_v);
+            let tm = CreatePopupMenu().unwrap_or_default();
+            menu_add(tm, MENU_ROT_RIGHT, "Girar 90° a la derecha", has);
+            menu_add(tm, MENU_ROT_LEFT, "Girar 90° a la izquierda", has);
+            menu_add(tm, MENU_ROT_180, "Girar 180°", has);
+            menu_add(tm, MENU_ROT_ANY, "Girar…", has);
+            menu_sep(tm);
+            menu_add(tm, MENU_FLIP_H, "Voltear horizontal (espejo)", has);
+            menu_add(tm, MENU_FLIP_V, "Voltear vertical", has);
+            if let Some(it) = &current {
+                if it.flip_h {
+                    let _ = CheckMenuItem(tm, MENU_FLIP_H, MF_CHECKED.0);
+                }
+                if it.flip_v {
+                    let _ = CheckMenuItem(tm, MENU_FLIP_V, MF_CHECKED.0);
+                }
+            }
+            menu_sep(tm);
+            menu_add(tm, MENU_TURN_RESET, "Quitar giro y volteo", turned);
+            menu_sub(menu, tm, "Girar y voltear");
             let filters = current.as_ref().map(|it| it.filters).unwrap_or_default();
             let fm = CreatePopupMenu().unwrap_or_default();
             menu_add(fm, MENU_FILTER_COLOR, "Brillo, contraste, saturación y gamma…", has);
@@ -2699,6 +2728,33 @@ impl App {
                     self.edit(|c| {
                         let it = c.scene_mut(&scene).and_then(|s| s.items.get_mut(i)).ok_or_else(|| anyhow::anyhow!("el elemento ya no existe"))?;
                         it.filters = f;
+                        Ok(())
+                    })?;
+                }
+                MENU_ROT_RIGHT | MENU_ROT_LEFT | MENU_ROT_180 | MENU_ROT_ANY | MENU_FLIP_H | MENU_FLIP_V | MENU_TURN_RESET => {
+                    let i = index.unwrap();
+                    let it = current.clone().unwrap();
+                    let rotation = match cmd {
+                        MENU_ROT_RIGHT => Some(it.rotation + 90.0),
+                        MENU_ROT_LEFT => Some(it.rotation - 90.0),
+                        MENU_ROT_180 => Some(it.rotation + 180.0),
+                        MENU_ROT_ANY => {
+                            let Some(v) = self.ask("Girar", "Grados en el sentido de las agujas del reloj (por ejemplo 15 o -10):", &format!("{}", it.rotation)) else {
+                                return Ok(());
+                            };
+                            let deg: f32 = v.trim().trim_end_matches('°').trim().replace(',', ".").parse().map_err(|_| anyhow::anyhow!("«{v}» no es un número de grados"))?;
+                            Some(deg)
+                        }
+                        _ => None,
+                    };
+                    self.edit(|c| {
+                        let it = c.scene_mut(&scene).and_then(|s| s.items.get_mut(i)).ok_or_else(|| anyhow::anyhow!("el elemento ya no existe"))?;
+                        match cmd {
+                            MENU_FLIP_H => it.flip_h = !it.flip_h,
+                            MENU_FLIP_V => it.flip_v = !it.flip_v,
+                            MENU_TURN_RESET => (it.rotation, it.flip_h, it.flip_v) = (0.0, false, false),
+                            _ => it.rotation = rotation.unwrap_or(0.0).rem_euclid(360.0),
+                        }
                         Ok(())
                     })?;
                 }

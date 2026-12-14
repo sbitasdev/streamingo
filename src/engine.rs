@@ -697,7 +697,7 @@ impl Inner {
                 let Some(src) = sources.get(&it.source) else { continue };
                 let Some((texture, frame_id)) = src.frame() else { continue };
                 (it.source.as_str(), frame_id).hash(&mut hasher);
-                items.push(DrawItem { texture, rect: it.rect(), crop: it.crop(), opacity: it.opacity, filters: it.filters });
+                items.push(DrawItem { texture, rect: it.rect(), crop: it.crop(), opacity: it.opacity, filters: it.filters, xform: it.xform() });
             }
         }
         let scene_name = cfg.current_scene.clone();
@@ -797,6 +797,7 @@ impl Inner {
                 crop: Default::default(),
                 opacity: l.opacity,
                 filters: Default::default(),
+                xform: Default::default(),
             })
             .collect();
         comp.render(&layers, [0.0, 0.0, 0.0, 1.0])

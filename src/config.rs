@@ -171,6 +171,18 @@ pub struct SceneItem {
     pub visible: bool,
     #[serde(default, skip_serializing_if = "Filters::is_neutral")]
     pub filters: Filters,
+    /// Giro en grados, en sentido horario, alrededor del centro.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub rotation: f32,
+    /// Volteo horizontal (espejo) y vertical.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flip_h: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flip_v: bool,
+}
+
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
 }
 
 fn one() -> f32 {
@@ -189,6 +201,10 @@ impl SceneItem {
     pub fn crop(&self) -> Crop {
         let [left, top, right, bottom] = self.crop;
         Crop { left, top, right, bottom }
+    }
+
+    pub fn xform(&self) -> crate::compositor::Xform {
+        crate::compositor::Xform { rotation: self.rotation, flip_h: self.flip_h, flip_v: self.flip_v, pivot: None }
     }
 }
 
@@ -248,7 +264,20 @@ impl Default for Config {
             sources: vec![SourceConfig { name: "Pantalla".into(), kind: SourceKind::Monitor { index: 0 } }],
             scenes: vec![Scene {
                 name: "Escena".into(),
-                items: vec![SceneItem { source: "Pantalla".into(), x: 0.0, y: 0.0, w: 1920.0, h: 1080.0, crop: [0; 4], opacity: 1.0, visible: true, filters: Filters::default() }],
+                items: vec![SceneItem {
+                    source: "Pantalla".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1920.0,
+                    h: 1080.0,
+                    crop: [0; 4],
+                    opacity: 1.0,
+                    visible: true,
+                    filters: Filters::default(),
+                    rotation: 0.0,
+                    flip_h: false,
+                    flip_v: false,
+                }],
             }],
             current_scene: "Escena".into(),
             destinations: vec![

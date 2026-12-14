@@ -22,6 +22,8 @@ cbuffer Item : register(b0) {
     float4 color;    // brillo, contraste, saturación, gamma
     float4 key;      // croma: color RGB y activado (0/1)
     float4 key2;     // croma: similitud, suavidad, -, -
+    float4 xform;    // ancho y alto del destino en píxeles, coseno y seno del giro
+    float4 pivot;    // punto (en píxeles) alrededor del que se gira, -, -
 };
 static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
 // Crominancia BT.709: el croma compara colores sin fijarse en la luz.
@@ -34,7 +36,14 @@ struct VsOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 VsOut vs(uint id : SV_VertexID) {
     float2 c = float2(id & 1, id >> 1);           // (0,0) (1,0) (0,1) (1,1)
     VsOut o;
-    o.pos = float4(lerp(dst.x, dst.z, c.x), lerp(dst.y, dst.w, c.y), 0, 1);
+    float2 ndc = float2(lerp(dst.x, dst.z, c.x), lerp(dst.y, dst.w, c.y));
+    if (xform.w != 0.0) {
+        // Giro en píxeles (con la y hacia abajo: ángulo positivo = sentido horario).
+        float2 px = float2((ndc.x + 1.0) * 0.5 * xform.x, (1.0 - ndc.y) * 0.5 * xform.y) - pivot.xy;
+        px = float2(px.x * xform.z - px.y * xform.w, px.x * xform.w + px.y * xform.z) + pivot.xy;
+        ndc = float2(px.x / xform.x * 2.0 - 1.0, 1.0 - px.y / xform.y * 2.0);
+    }
+    o.pos = float4(ndc, 0, 1);
     o.uv = float2(lerp(uv.x, uv.z, c.x), lerp(uv.y, uv.w, c.y));
     return o;
 }
@@ -121,6 +130,17 @@ impl Filters {
     }
 }
 
+/// Giro y volteo de un elemento.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Xform {
+    /// Grados en sentido horario.
+    pub rotation: f32,
+    pub flip_h: bool,
+    pub flip_v: bool,
+    /// Punto alrededor del que se gira; sin él, el centro del rectángulo.
+    pub pivot: Option<(f32, f32)>,
+}
+
 /// Lo que el compositor necesita de cada elemento visible, ya resuelto.
 pub struct DrawItem {
     pub texture: ID3D11Texture2D,
@@ -128,6 +148,7 @@ pub struct DrawItem {
     pub crop: Crop,
     pub opacity: f32,
     pub filters: Filters,
+    pub xform: Xform,
 }
 
 #[repr(C)]
@@ -140,6 +161,8 @@ struct ItemConstants {
     color: [f32; 4],
     key: [f32; 4],
     key2: [f32; 4],
+    xform: [f32; 4],
+    pivot: [f32; 4],
 }
 
 pub struct Compositor {
@@ -313,9 +336,16 @@ impl Compositor {
         let (hx, hy) = (0.5 / tw as f32, 0.5 / th as f32);
         let (u0, v0) = (c.left as f32 / tw as f32, c.top as f32 / th as f32);
         let (u1, v1) = ((tw - c.right) as f32 / tw as f32, (th - c.bottom) as f32 / th as f32);
+        let x = item.xform;
+        let (su0, su1) = if x.flip_h { (u1, u0) } else { (u0, u1) };
+        let (sv0, sv1) = if x.flip_v { (v1, v0) } else { (v0, v1) };
+        let (sin, cos) = x.rotation.to_radians().sin_cos();
+        let pivot = x.pivot.unwrap_or((r.x + r.w / 2.0, r.y + r.h / 2.0));
         ItemConstants {
             dst: [ndc_x(r.x), ndc_y(r.y), ndc_x(r.x + r.w), ndc_y(r.y + r.h)],
-            uv: [u0, v0, u1, v1],
+            uv: [su0, sv0, su1, sv1],
+            xform: [cw, ch, cos, if x.rotation % 360.0 == 0.0 { 0.0 } else { sin }],
+            pivot: [pivot.0, pivot.1, 0.0, 0.0],
             params: [item.opacity.clamp(0.0, 1.0), 0.0, 0.0, 0.0],
             bounds: [u0 + hx, v0 + hy, (u1 - hx).max(u0 + hx), (v1 - hy).max(v0 + hy)],
             color: {
@@ -405,8 +435,22 @@ mod tests {
         let green = solid(&gpu, 4, 4, [0, 255, 0, 255]);
         comp.render(
             &[
-                DrawItem { texture: red, rect: Rect { x: 0.0, y: 0.0, w: 32.0, h: 32.0 }, crop: Crop::default(), opacity: 1.0, filters: Filters::default() },
-                DrawItem { texture: green, rect: Rect { x: 16.0, y: 0.0, w: 32.0, h: 16.0 }, crop: Crop::default(), opacity: 0.5, filters: Filters::default() },
+                DrawItem {
+                    texture: red,
+                    rect: Rect { x: 0.0, y: 0.0, w: 32.0, h: 32.0 },
+                    crop: Crop::default(),
+                    opacity: 1.0,
+                    filters: Filters::default(),
+                    xform: Xform::default(),
+                },
+                DrawItem {
+                    texture: green,
+                    rect: Rect { x: 16.0, y: 0.0, w: 32.0, h: 16.0 },
+                    crop: Crop::default(),
+                    opacity: 0.5,
+                    filters: Filters::default(),
+                    xform: Xform::default(),
+                },
             ],
             [0.0, 0.0, 0.0, 1.0],
         )
@@ -420,6 +464,27 @@ mod tests {
         assert_eq!(at(&px, 64, 60, 28), [0, 0, 0, 255]); // fondo
     }
 
+    /// Voltear intercambia los lados; girar 90° pone el lado izquierdo arriba.
+    #[test]
+    fn voltea_y_gira() {
+        let Ok(gpu) = Gpu::new() else { return };
+        let mut comp = Compositor::new(&gpu, 8, 8).unwrap();
+        // Mitad izquierda azul, mitad derecha blanca.
+        let px: Vec<u8> = (0..8 * 8).flat_map(|i| if i % 8 < 4 { [255, 0, 0, 255] } else { [255, 255, 255, 255] }).collect();
+        let tex = texture_from_pixels(&gpu, 8, 8, &px).unwrap();
+        let item =
+            |xform| DrawItem { texture: tex.clone(), rect: Rect { x: 0.0, y: 0.0, w: 8.0, h: 8.0 }, crop: Crop::default(), opacity: 1.0, filters: Filters::default(), xform };
+        comp.render(&[item(Xform { flip_h: true, ..Default::default() })], [0.0; 4]).unwrap();
+        let out = comp.read_pixels().unwrap();
+        assert_eq!(at(&out, 8, 0, 4), [255, 255, 255, 255]);
+        assert_eq!(at(&out, 8, 7, 4), [255, 0, 0, 255]);
+        // 90° en sentido horario: lo que estaba a la izquierda queda arriba.
+        comp.render(&[item(Xform { rotation: 90.0, ..Default::default() })], [0.0; 4]).unwrap();
+        let out = comp.read_pixels().unwrap();
+        assert_eq!(at(&out, 8, 4, 0), [255, 0, 0, 255]);
+        assert_eq!(at(&out, 8, 4, 7), [255, 255, 255, 255]);
+    }
+
     #[test]
     fn recorta_la_fuente() {
         let Ok(gpu) = Gpu::new() else { return };
@@ -428,7 +493,14 @@ mod tests {
         let px: Vec<u8> = (0..8 * 8).flat_map(|i| if i % 8 < 4 { [255, 0, 0, 255] } else { [255, 255, 255, 255] }).collect();
         let tex = texture_from_pixels(&gpu, 8, 8, &px).unwrap();
         comp.render(
-            &[DrawItem { texture: tex, rect: Rect { x: 0.0, y: 0.0, w: 8.0, h: 8.0 }, crop: Crop { left: 4, ..Default::default() }, opacity: 1.0, filters: Filters::default() }],
+            &[DrawItem {
+                texture: tex,
+                rect: Rect { x: 0.0, y: 0.0, w: 8.0, h: 8.0 },
+                crop: Crop { left: 4, ..Default::default() },
+                opacity: 1.0,
+                filters: Filters::default(),
+                xform: Xform::default(),
+            }],
             [0.0; 4],
         )
         .unwrap();
@@ -444,7 +516,8 @@ mod tests {
         // Izquierda verde de croma, derecha roja.
         let px: Vec<u8> = (0..8 * 4).flat_map(|i| if i % 8 < 4 { [40, 220, 30, 255] } else { [0, 0, 200, 255] }).collect();
         let tex = texture_from_pixels(&gpu, 8, 4, &px).unwrap();
-        let item = |filters| DrawItem { texture: tex.clone(), rect: Rect { x: 0.0, y: 0.0, w: 8.0, h: 4.0 }, crop: Crop::default(), opacity: 1.0, filters };
+        let item =
+            |filters| DrawItem { texture: tex.clone(), rect: Rect { x: 0.0, y: 0.0, w: 8.0, h: 4.0 }, crop: Crop::default(), opacity: 1.0, filters, xform: Xform::default() };
         // Filtros neutros: idéntico.
         comp.render(&[item(Filters::default())], [0.0; 4]).unwrap();
         let out = comp.read_pixels().unwrap();

@@ -310,7 +310,8 @@ fn request(engine: &Engine, kind: &str, data: &Value) -> ReqResult {
                         "sceneItemEnabled": it.visible, "sceneItemLocked": false, "isGroup": false,
                         "sourceType": "OBS_SOURCE_TYPE_INPUT", "inputKind": kind,
                         "sceneItemTransform": { "positionX": it.x, "positionY": it.y, "width": it.w, "height": it.h,
-                            "cropLeft": it.crop[0], "cropTop": it.crop[1], "cropRight": it.crop[2], "cropBottom": it.crop[3] }
+                            "cropLeft": it.crop[0], "cropTop": it.crop[1], "cropRight": it.crop[2], "cropBottom": it.crop[3],
+                            "rotation": it.rotation, "scaleX": if it.flip_h { -1.0 } else { 1.0 }, "scaleY": if it.flip_v { -1.0 } else { 1.0 } }
                     })
                 })
                 .collect();

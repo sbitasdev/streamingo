@@ -42,6 +42,21 @@ struct Obs<'a> {
     warnings: Vec<String>,
 }
 
+/// Giro y volteo de un elemento, como en `SceneItem`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Turn {
+    rotation: f32,
+    flip_h: bool,
+    flip_v: bool,
+}
+
+/// Gira `p` alrededor de `center`, en grados en sentido horario (con la y hacia abajo).
+fn rotate(p: (f32, f32), center: (f32, f32), deg: f32) -> (f32, f32) {
+    let (sin, cos) = deg.to_radians().sin_cos();
+    let (dx, dy) = (p.0 - center.0, p.1 - center.1);
+    (center.0 + dx * cos - dy * sin, center.1 + dx * sin + dy * cos)
+}
+
 fn v2(v: &Value) -> Option<(f32, f32)> {
     Some((v["x"].as_f64()? as f32, v["y"].as_f64()? as f32))
 }
@@ -78,8 +93,28 @@ impl<'a> Obs<'a> {
         items.and_then(|i| i.first()).and_then(|it| v2(&it["scale_ref"])).unwrap_or(self.canvas)
     }
 
-    /// Rectángulo final de un elemento (en coordenadas de su escena) y recorte de la fuente.
-    fn place(&mut self, it: &Value, scene_ref: (f32, f32)) -> (Rect, [u32; 4]) {
+    /// Rectángulo final de un elemento (en coordenadas de su escena), recorte de la fuente y
+    /// giro/volteo. OBS gira y voltea alrededor de `pos` (la esquina de arriba a la
+    /// izquierda); NoOBS, alrededor del centro: se recoloca el rectángulo para que quede igual.
+    fn place(&mut self, it: &Value, scene_ref: (f32, f32)) -> (Rect, [u32; 4], Turn) {
+        let (mut r, crop, pos) = self.place_unturned(it, scene_ref);
+        let scale = v2(&it["scale"]).unwrap_or((1.0, 1.0));
+        let turn = Turn { rotation: it["rot"].as_f64().unwrap_or(0.0) as f32, flip_h: scale.0 < 0.0, flip_v: scale.1 < 0.0 };
+        // Con escala negativa la caja sale hacia el otro lado de `pos` (espejo sobre él).
+        if turn.flip_h {
+            r.x = 2.0 * pos.0 - r.x - r.w;
+        }
+        if turn.flip_v {
+            r.y = 2.0 * pos.1 - r.y - r.h;
+        }
+        if turn.rotation != 0.0 {
+            let (cx, cy) = rotate((r.x + r.w / 2.0, r.y + r.h / 2.0), pos, turn.rotation);
+            (r.x, r.y) = (cx - r.w / 2.0, cy - r.h / 2.0);
+        }
+        (r, crop, turn)
+    }
+
+    fn place_unturned(&mut self, it: &Value, scene_ref: (f32, f32)) -> (Rect, [u32; 4], (f32, f32)) {
         let name = it["name"].as_str().unwrap_or("");
         let (sw, sh) = self.source_size(name);
         let sref = v2(&it["scale_ref"]).unwrap_or(scene_ref);
@@ -90,23 +125,23 @@ impl<'a> Obs<'a> {
         };
         let pos = v2(&it["pos_rel"]).map(|p| rel(p, true)).or_else(|| v2(&it["pos"])).unwrap_or((0.0, 0.0));
         let bounds = v2(&it["bounds_rel"]).map(|b| rel(b, false)).or_else(|| v2(&it["bounds"])).unwrap_or((0.0, 0.0));
-        let scale = v2(&it["scale"]).unwrap_or((1.0, 1.0));
+        let scale = v2(&it["scale"]).map(|(x, y)| (x.abs(), y.abs())).unwrap_or((1.0, 1.0));
         let crop = ["crop_left", "crop_top", "crop_right", "crop_bottom"].map(|k| it[k].as_u64().unwrap_or(0) as u32);
         let (cw, ch) = ((sw - (crop[0] + crop[2]) as f32).max(1.0), (sh - (crop[1] + crop[3]) as f32).max(1.0));
         let bt = it["bounds_type"].as_u64().unwrap_or(0);
         if bt == 0 || bounds.0 <= 0.0 || bounds.1 <= 0.0 {
-            return (Rect { x: pos.0, y: pos.1, w: cw * scale.0, h: ch * scale.1 }, crop);
+            return (Rect { x: pos.0, y: pos.1, w: cw * scale.0, h: ch * scale.1 }, crop, pos);
         }
         let (bw, bh) = bounds;
         match bt {
             // 1: estirar a la caja.
-            1 => (Rect { x: pos.0, y: pos.1, w: bw, h: bh }, crop),
+            1 => (Rect { x: pos.0, y: pos.1, w: bw, h: bh }, crop, pos),
             // 3: rellenar la caja recortando lo que sobra (centrado).
             3 => {
                 let s = (bw / cw).max(bh / ch);
                 let (extra_w, extra_h) = (((cw * s - bw) / s).max(0.0), ((ch * s - bh) / s).max(0.0));
                 let c = [crop[0] + (extra_w / 2.0) as u32, crop[1] + (extra_h / 2.0) as u32, crop[2] + (extra_w / 2.0) as u32, crop[3] + (extra_h / 2.0) as u32];
-                (Rect { x: pos.0, y: pos.1, w: bw, h: bh }, c)
+                (Rect { x: pos.0, y: pos.1, w: bw, h: bh }, c, pos)
             }
             // 2 (y el resto): encajar dentro de la caja, centrado.
             _ => {
@@ -117,7 +152,7 @@ impl<'a> Obs<'a> {
                     _ => (bw / cw).min(bh / ch),
                 };
                 let (w, h) = (cw * s, ch * s);
-                (Rect { x: pos.0 + (bw - w) / 2.0, y: pos.1 + (bh - h) / 2.0, w, h }, crop)
+                (Rect { x: pos.0 + (bw - w) / 2.0, y: pos.1 + (bh - h) / 2.0, w, h }, crop, pos)
             }
         }
     }
@@ -137,16 +172,33 @@ impl<'a> Obs<'a> {
             if kind.is_empty() || kind.starts_with("wasapi") || kind == "group" {
                 continue; // grupos: ya vienen sus copias; audio: va al mezclador
             }
-            let (rect, crop) = self.place(it, scene_ref);
+            let (rect, crop, turn) = self.place(it, scene_ref);
             if kind == "scene" {
                 let (nw, _) = self.scene_size(&name);
                 let s = rect.w / nw.max(1.0);
+                let center = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
                 for mut child in self.flatten(&name, depth + 1) {
                     child.x = rect.x + child.x * s;
                     child.y = rect.y + child.y * s;
                     child.w *= s;
                     child.h *= s;
                     child.visible &= visible;
+                    // La escena anidada volteada o girada arrastra a sus elementos.
+                    let mut c = (child.x + child.w / 2.0, child.y + child.h / 2.0);
+                    if turn.flip_h {
+                        c.0 = 2.0 * center.0 - c.0;
+                        child.flip_h ^= true;
+                    }
+                    if turn.flip_v {
+                        c.1 = 2.0 * center.1 - c.1;
+                        child.flip_v ^= true;
+                    }
+                    if turn.flip_h != turn.flip_v {
+                        child.rotation = -child.rotation;
+                    }
+                    c = rotate(c, center, turn.rotation);
+                    child.rotation = (child.rotation + turn.rotation).rem_euclid(360.0);
+                    (child.x, child.y) = (c.0 - child.w / 2.0, c.1 - child.h / 2.0);
                     out.push(child);
                 }
                 continue;
@@ -161,6 +213,9 @@ impl<'a> Obs<'a> {
                 opacity: 1.0,
                 visible,
                 filters: Default::default(),
+                rotation: turn.rotation.rem_euclid(360.0),
+                flip_h: turn.flip_h,
+                flip_v: turn.flip_v,
             });
         }
         out
@@ -675,5 +730,27 @@ mod tests {
         let j = serde_json::json!({"current_transition":"Logo","transitions":[{"name":"Logo","id":"obs_stinger_transition"}]});
         import_transition(&j, &mut cfg, &mut w);
         assert_eq!(w.len(), 1);
+    }
+
+    #[test]
+    fn giro_y_volteo() {
+        let (srcs, canvas) = obs_with(&[
+            serde_json::json!({"id":"browser_source","name":"Web","settings":{"width":200,"height":100}}),
+            serde_json::json!({"id":"scene","name":"S","settings":{"items":[
+                {"name":"Web","visible":true,"pos":{"x":100,"y":100},"rot":90.0,"scale":{"x":1,"y":1},"bounds_type":0,"scale_ref":{"x":1920,"y":1080}},
+                {"name":"Web","visible":true,"pos":{"x":300,"y":0},"rot":0.0,"scale":{"x":-1,"y":1},"bounds_type":0,"scale_ref":{"x":1920,"y":1080}}]}}),
+            serde_json::json!({"id":"scene","name":"Madre","settings":{"items":[
+                {"name":"S","visible":true,"pos":{"x":1920,"y":0},"scale":{"x":-1,"y":1},"bounds_type":0,"scale_ref":{"x":1920,"y":1080}}]}}),
+        ]);
+        let mut obs = Obs { sources: srcs.iter().map(|s| (s["name"].as_str().unwrap(), s)).collect(), canvas, image_sizes: HashMap::new(), warnings: vec![] };
+        let items = obs.flatten("S", 0);
+        // Girada 90° sobre su esquina (100,100): ocupa x 0–100, y 100–300; centro (50,200).
+        assert_eq!((items[0].x, items[0].y, items[0].w, items[0].h, items[0].rotation), (-50.0, 150.0, 200.0, 100.0, 90.0));
+        // Espejo sobre x=300: la caja va de 100 a 300.
+        assert_eq!((items[1].x, items[1].flip_h), (100.0, true));
+        // Escena anidada volteada: sus elementos se reflejan sobre el centro del lienzo.
+        let m = obs.flatten("Madre", 0);
+        assert_eq!((m[1].x, m[1].flip_h), (1620.0, false));
+        assert_eq!((m[0].x, m[0].rotation, m[0].flip_h), (1770.0, 270.0, true));
     }
 }

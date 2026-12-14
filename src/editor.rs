@@ -33,7 +33,20 @@ pub fn fit(canvas: (u32, u32), size: (u32, u32)) -> (f32, f32, f32, f32) {
 }
 
 fn new_item(source: &str, rect: (f32, f32, f32, f32)) -> SceneItem {
-    SceneItem { source: source.to_owned(), x: rect.0, y: rect.1, w: rect.2, h: rect.3, crop: [0; 4], opacity: 1.0, visible: true, filters: Filters::default() }
+    SceneItem {
+        source: source.to_owned(),
+        x: rect.0,
+        y: rect.1,
+        w: rect.2,
+        h: rect.3,
+        crop: [0; 4],
+        opacity: 1.0,
+        visible: true,
+        filters: Filters::default(),
+        rotation: 0.0,
+        flip_h: false,
+        flip_v: false,
+    }
 }
 
 /// Crea una fuente nueva (con nombre único) y la pone encima de todo en la escena.
