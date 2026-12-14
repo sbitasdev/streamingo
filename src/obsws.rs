@@ -27,6 +27,7 @@ const SUB_ALL: u32 = 0x7FF;
 // Códigos de RequestStatus.
 const OK: u32 = 100;
 const MISSING_FIELD: u32 = 300;
+const OUT_OF_RANGE: u32 = 402;
 const UNKNOWN_REQUEST: u32 = 204;
 const NOT_FOUND: u32 = 600;
 const INVALID_STATE: u32 = 501;
@@ -262,6 +263,35 @@ fn request(engine: &Engine, kind: &str, data: &Value) -> ReqResult {
         "SetCurrentProgramScene" => {
             let name = str_field(data, "sceneName").or_else(|_| str_field(data, "sceneUuid"))?;
             engine.set_scene(name).map_err(|e| (NOT_FOUND, format!("{e:#}")))?;
+            Ok(Value::Null)
+        }
+        "GetSceneTransitionList" => {
+            let list: Vec<Value> = crate::transition::TransitionKind::ALL
+                .iter()
+                .map(|k| json!({ "transitionName": k.label(), "transitionUuid": k.label(), "transitionKind": k.obs_kind(), "transitionFixed": !k.animated(), "transitionConfigurable": k.has_direction() }))
+                .collect();
+            let k = cfg.video.transition;
+            Ok(json!({ "currentSceneTransitionName": k.label(), "currentSceneTransitionUuid": k.label(), "currentSceneTransitionKind": k.obs_kind(), "transitions": list }))
+        }
+        "GetCurrentSceneTransition" => {
+            let k = cfg.video.transition;
+            Ok(json!({
+                "transitionName": k.label(), "transitionUuid": k.label(), "transitionKind": k.obs_kind(), "transitionFixed": !k.animated(),
+                "transitionDuration": k.animated().then_some(cfg.video.transition_ms), "transitionConfigurable": k.has_direction(), "transitionSettings": {}
+            }))
+        }
+        "SetCurrentSceneTransition" => {
+            let name = str_field(data, "transitionName").or_else(|_| str_field(data, "transitionUuid"))?;
+            let kind = crate::transition::TransitionKind::from_name(name).ok_or((NOT_FOUND, format!("no hay ninguna transición «{name}»")))?;
+            engine.update_config(|c| c.video.transition = kind).map_err(fail)?;
+            Ok(Value::Null)
+        }
+        "SetCurrentSceneTransitionDuration" => {
+            let ms = data["transitionDuration"].as_u64().ok_or((MISSING_FIELD, "falta transitionDuration".into()))?;
+            if !(50..=20_000).contains(&ms) {
+                return Err((OUT_OF_RANGE, "transitionDuration va de 50 a 20000".into()));
+            }
+            engine.update_config(|c| c.video.transition_ms = (ms as u32).min(5000)).map_err(fail)?;
             Ok(Value::Null)
         }
         "GetGroupList" => Ok(json!({ "groups": [] })),

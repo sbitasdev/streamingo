@@ -35,6 +35,7 @@ mod settings;
 mod sink;
 mod sources;
 mod theme;
+mod transition;
 mod ui;
 mod update;
 mod web;

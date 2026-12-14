@@ -207,6 +207,30 @@ fn with_app(server: &str) -> String {
     if path.is_empty() && s.contains("live-video.net") { format!("{s}/app") } else { s.to_owned() }
 }
 
+/// Transición activa de la colección: las de serie (corte y fundido) no salen en la lista
+/// `transitions`, que solo tiene las que añadió el usuario.
+fn import_transition(j: &Value, cfg: &mut Config, warnings: &mut Vec<String>) {
+    use crate::transition::{Direction, TransitionKind};
+    if let Some(ms) = j["transition_duration"].as_u64() {
+        cfg.video.transition_ms = ms.min(5000) as u32;
+    }
+    let Some(name) = j["current_transition"].as_str() else { return };
+    let added = j["transitions"].as_array().into_iter().flatten().find(|t| t["name"] == name);
+    let kind = match added {
+        Some(t) => TransitionKind::from_obs_kind(t["id"].as_str().unwrap_or("")),
+        None => TransitionKind::from_name(name),
+    };
+    match kind {
+        Some(k) => {
+            cfg.video.transition = k;
+            if let Some(d) = added.and_then(|t| t["settings"]["direction"].as_str()).and_then(Direction::from_obs) {
+                cfg.video.transition_dir = d;
+            }
+        }
+        None => warnings.push(format!("transición «{name}»: NoOBS aún no la tiene; se usa fundido")),
+    }
+}
+
 /// Tecla de OBS ("OBS_KEY_1", "OBS_KEY_F9", "OBS_KEY_NUM3"…) con sus modificadores →
 /// atajo de NoOBS ("Ctrl+Alt+1"). Err con el motivo si NoOBS no puede usarla.
 fn obs_combo(c: &Value) -> Result<String> {
@@ -400,6 +424,7 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
         });
     }
 
+    import_transition(&j, &mut cfg, &mut obs.warnings);
     cfg.hotkeys = obs_hotkeys(all, &cfg, &ini, &mut obs.warnings);
 
     let current = j["current_program_scene"].as_str().or(j["current_scene"].as_str()).unwrap_or("");
@@ -634,5 +659,21 @@ mod tests {
         );
         // Pulsar para hablar no existe en NoOBS, y parar la grabación tenía otra tecla.
         assert_eq!(warnings.len(), 2, "{warnings:?}");
+    }
+
+    #[test]
+    fn transicion() {
+        use crate::transition::{Direction, TransitionKind};
+        let mut cfg = Config::default();
+        let mut w = Vec::new();
+        let j = serde_json::json!({"current_transition":"Deslizar","transition_duration":500,
+            "transitions":[{"name":"Deslizar","id":"slide_transition","settings":{"direction":"up"}}]});
+        import_transition(&j, &mut cfg, &mut w);
+        assert_eq!((cfg.video.transition, cfg.video.transition_dir, cfg.video.transition_ms), (TransitionKind::Slide, Direction::Up, 500));
+        import_transition(&serde_json::json!({"current_transition":"Cut"}), &mut cfg, &mut w);
+        assert_eq!(cfg.video.transition, TransitionKind::Cut);
+        let j = serde_json::json!({"current_transition":"Logo","transitions":[{"name":"Logo","id":"obs_stinger_transition"}]});
+        import_transition(&j, &mut cfg, &mut w);
+        assert_eq!(w.len(), 1);
     }
 }

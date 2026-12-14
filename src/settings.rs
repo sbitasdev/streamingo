@@ -39,7 +39,7 @@ impl Form {
         let (w, h) = parse_resolution(&self.resolution)?;
         let fps = number(&self.fps, "Fotogramas por segundo", 10, 240)?;
         let video_kbps = number(&self.video_kbps, "Bitrate de vídeo", 500, 50_000)?;
-        let transition_ms = number(&self.transition_ms, "Fundido entre escenas", 0, 5000)?;
+        let transition_ms = number(&self.transition_ms, "Duración de la transición", 0, 5000)?;
         let audio_kbps = number(&self.audio_kbps, "Bitrate de audio", 64, 320)?;
         let replay_secs = number(&self.replay_secs, "Repetición instantánea", 5, 600)?;
         let folder = self.folder.trim();

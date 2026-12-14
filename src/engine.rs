@@ -111,8 +111,8 @@ struct Inner {
     transition: Mutex<TransitionState>,
 }
 
-/// Fundido entre escenas: el último frame de la escena anterior, congelado, y encima la
-/// nueva cada vez más opaca.
+/// Transición entre escenas: el último frame de la escena anterior, congelado, y la nueva
+/// encima según el tipo (ver `transition.rs`).
 #[derive(Default)]
 struct TransitionState {
     scene: String,
@@ -701,7 +701,9 @@ impl Inner {
             }
         }
         let scene_name = cfg.current_scene.clone();
-        let fade = Duration::from_millis(cfg.video.transition_ms.min(5000) as u64);
+        let (kind, dir) = (cfg.video.transition, cfg.video.transition_dir);
+        let ms = if kind.animated() { cfg.video.transition_ms.min(5000) } else { 0 };
+        let fade = Duration::from_millis(ms as u64);
         drop(sources);
         drop(cfg);
         let progress = self.transition_progress(&scene_name, fade)?;
@@ -712,7 +714,7 @@ impl Inner {
         let t = Instant::now();
         if sig != *last_sig {
             *last_sig = sig;
-            self.render_frame(&items, progress)?;
+            self.render_frame(&items, progress, kind, dir)?;
             let mut st = self.stats.lock();
             st.frames_rendered += 1;
             st.render_ms = t.elapsed().as_secs_f64() * 1000.0;
@@ -779,18 +781,25 @@ impl Inner {
         })
     }
 
-    fn render_frame(&self, items: &[DrawItem], fade: Option<f32>) -> Result<()> {
+    fn render_frame(&self, items: &[DrawItem], fade: Option<f32>, kind: crate::transition::TransitionKind, dir: crate::transition::Direction) -> Result<()> {
         let mut comp = self.compositor.lock();
         comp.render(items, [0.0, 0.0, 0.0, 1.0])?;
         let Some(p) = fade else { return Ok(()) };
         let tr = self.transition.lock();
         let (Some(frozen), Some(next)) = (tr.frozen.clone(), tr.next.clone()) else { return Ok(()) };
         unsafe { self.gpu.context.CopyResource(&next, &comp.canvas) };
-        let full = crate::compositor::Rect { x: 0.0, y: 0.0, w: comp.width as f32, h: comp.height as f32 };
-        let layer = |texture, opacity| DrawItem { texture, rect: full, crop: Default::default(), opacity, filters: Default::default() };
-        // Suavizado (empieza y acaba despacio), como los fundidos de OBS.
-        let eased = p * p * (3.0 - 2.0 * p);
-        comp.render(&[layer(frozen, 1.0), layer(next, eased)], [0.0, 0.0, 0.0, 1.0])
+        let (w, h) = (comp.width as f32, comp.height as f32);
+        let layers: Vec<DrawItem> = crate::transition::layers(kind, dir, p, w, h)
+            .into_iter()
+            .map(|l| DrawItem {
+                texture: if l.new { next.clone() } else { frozen.clone() },
+                rect: crate::compositor::Rect { x: l.x, y: l.y, w, h },
+                crop: Default::default(),
+                opacity: l.opacity,
+                filters: Default::default(),
+            })
+            .collect();
+        comp.render(&layers, [0.0, 0.0, 0.0, 1.0])
     }
 
     /// Arranca codificadores y reparto si no estaban ya (los comparten directo y grabación).

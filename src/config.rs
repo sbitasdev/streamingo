@@ -49,8 +49,12 @@ pub struct VideoSettings {
     pub kbps: u32,
     /// Bajar el bitrate solo si la conexión no da abasto (y volver a subirlo después).
     pub adaptive: bool,
-    /// Fundido al cambiar de escena, en milisegundos (0 = corte seco).
+    /// Duración de la transición al cambiar de escena, en milisegundos (0 = corte seco).
     pub transition_ms: u32,
+    /// Corte, fundido, deslizar o barrido.
+    pub transition: crate::transition::TransitionKind,
+    /// Hacia dónde se mueve la imagen al deslizar o en el barrido.
+    pub transition_dir: crate::transition::Direction,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -208,7 +212,7 @@ pub struct RecordingSettings {
 
 impl Default for VideoSettings {
     fn default() -> Self {
-        Self { width: 1920, height: 1080, fps: 60, kbps: 6000, adaptive: true, transition_ms: 300 }
+        Self { width: 1920, height: 1080, fps: 60, kbps: 6000, adaptive: true, transition_ms: 300, transition: Default::default(), transition_dir: Default::default() }
     }
 }
 

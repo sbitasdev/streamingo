@@ -1311,7 +1311,7 @@ impl App {
             Row::Field("Fotogramas por segundo", ID_SET_FPS, &form.fps, "30 o 60"),
             Row::Field("Bitrate de vídeo (kbps)", ID_SET_VKBPS, &form.video_kbps, "Twitch admite hasta 6000"),
             Row::Toggle("Bajar el bitrate si la conexión no da abasto", ID_SET_ADAPTIVE, form.adaptive),
-            Row::Field("Fundido entre escenas (ms)", ID_SET_FADE, &form.transition_ms, "0 = corte seco"),
+            Row::Field("Transición entre escenas (ms)", ID_SET_FADE, &form.transition_ms, "0 = corte seco"),
             Row::Section("AUDIO"),
             Row::Field("Bitrate de audio (kbps)", ID_SET_AKBPS, &form.audio_kbps, "160 está bien"),
             Row::Section("GRABACIÓN"),
@@ -2140,6 +2140,8 @@ const MENU_SCENE_DELETE: u32 = 2005;
 const MENU_SCENE_HOTKEY: u32 = 2006;
 const MENU_SCENE_FADE: u32 = 2007;
 const MENU_SCENE_IMPORT: u32 = 2008;
+const MENU_TRANS_KIND: u32 = 2200;
+const MENU_TRANS_DIR: u32 = 2210;
 const MENU_HOTKEY: u32 = 2100;
 const MENU_REPLAY_TOGGLE: u32 = 2101;
 const MENU_REPLAY_SAVE: u32 = 2102;
@@ -2789,7 +2791,25 @@ impl App {
             menu_sep(menu);
             menu_add(menu, MENU_SCENE_DELETE, "Borrar", has && cfg.scenes.len() > 1);
             menu_sep(menu);
-            menu_add(menu, MENU_SCENE_FADE, &format!("Duración del fundido… ({} ms)", cfg.video.transition_ms), true);
+            let (tk, td) = (cfg.video.transition, cfg.video.transition_dir);
+            let tm = CreatePopupMenu().unwrap_or_default();
+            for (i, k) in crate::transition::TransitionKind::ALL.iter().enumerate() {
+                menu_add(tm, MENU_TRANS_KIND + i as u32, k.label(), true);
+                if *k == tk {
+                    let _ = CheckMenuItem(tm, MENU_TRANS_KIND + i as u32, MF_CHECKED.0);
+                }
+            }
+            menu_sep(tm);
+            for (i, d) in crate::transition::Direction::ALL.iter().enumerate() {
+                menu_add(tm, MENU_TRANS_DIR + i as u32, d.label(), tk.has_direction());
+                if *d == td && tk.has_direction() {
+                    let _ = CheckMenuItem(tm, MENU_TRANS_DIR + i as u32, MF_CHECKED.0);
+                }
+            }
+            menu_sep(tm);
+            menu_add(tm, MENU_SCENE_FADE, &format!("Duración… ({} ms)", cfg.video.transition_ms), tk.animated());
+            let title = if tk.animated() { format!("Transición: {} ({} ms)", tk.label(), cfg.video.transition_ms) } else { format!("Transición: {}", tk.label()) };
+            menu_sub(menu, tm, &title);
             menu_sep(menu);
             menu_add(menu, MENU_SCENE_IMPORT, "Importar de OBS…", crate::obs_import::current().is_some());
             popup(self.hwnd, menu, at)
@@ -2814,14 +2834,34 @@ impl App {
                 }
                 MENU_SCENE_IMPORT => self.import_obs(false),
                 MENU_SCENE_FADE => {
-                    let Some(v) =
-                        self.ask("Fundido", "Duración del fundido al cambiar de escena, en milisegundos (0 = corte seco, máximo 5000):", &cfg.video.transition_ms.to_string())
-                    else {
+                    let Some(v) = self.ask(
+                        "Transición",
+                        "Duración de la transición al cambiar de escena, en milisegundos (0 = corte seco, máximo 5000):",
+                        &cfg.video.transition_ms.to_string(),
+                    ) else {
                         return Ok(());
                     };
                     let ms: u32 = v.trim_end_matches("ms").trim().parse().map_err(|_| anyhow::anyhow!("«{v}» no es un número de milisegundos"))?;
                     self.edit(|c| {
                         c.video.transition_ms = ms.min(5000);
+                        Ok(())
+                    })?;
+                }
+                _ if (MENU_TRANS_KIND..MENU_TRANS_KIND + 4).contains(&cmd) => {
+                    let kind = crate::transition::TransitionKind::ALL[(cmd - MENU_TRANS_KIND) as usize];
+                    self.edit(|c| {
+                        c.video.transition = kind;
+                        // Volver de «corte» con duración 0 no haría nada: se pone la de OBS.
+                        if kind.animated() && c.video.transition_ms == 0 {
+                            c.video.transition_ms = 300;
+                        }
+                        Ok(())
+                    })?;
+                }
+                _ if (MENU_TRANS_DIR..MENU_TRANS_DIR + 4).contains(&cmd) => {
+                    let dir = crate::transition::Direction::ALL[(cmd - MENU_TRANS_DIR) as usize];
+                    self.edit(|c| {
+                        c.video.transition_dir = dir;
                         Ok(())
                     })?;
                 }
