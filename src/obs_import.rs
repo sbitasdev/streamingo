@@ -6,11 +6,14 @@
 //! - Grupos: OBS guarda una copia de sus elementos en la escena (`group_item_backup`) con
 //!   coordenadas absolutas; se usan esas y se ignora el grupo.
 //! - Audio: todas las fuentes de audio pasan al mezclador global con su volumen.
+//! - Atajos: el de «Cambiar a escena» de cada escena (`OBSBasic.SelectScene`), si NoOBS
+//!   puede registrarlo (con Ctrl/Alt/Shift/Win, o F13–F24 y teclado numérico solos).
 //! - `--claves`: copia las claves de emisión de OBS (y las salidas de Aitum Multistream) al
 //!   almacén cifrado de NoOBS. Nunca se muestran.
 
 use crate::compositor::Rect;
 use crate::config::{AudioInputConfig, AudioKind, Config, DestinationConfig, Scene, SceneItem, SourceConfig, SourceKind};
+use crate::hotkeys::{Hotkey, HotkeyAction};
 use crate::secrets::Secrets;
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
@@ -203,6 +206,70 @@ fn with_app(server: &str) -> String {
     if path.is_empty() && s.contains("live-video.net") { format!("{s}/app") } else { s.to_owned() }
 }
 
+/// Tecla de OBS ("OBS_KEY_1", "OBS_KEY_F9", "OBS_KEY_NUM3"…) con sus modificadores →
+/// atajo de NoOBS ("Ctrl+Alt+1"). Err con el motivo si NoOBS no puede usarla.
+fn obs_combo(c: &Value) -> Result<String> {
+    let key = c["key"].as_str().unwrap_or("");
+    let name = key.strip_prefix("OBS_KEY_").ok_or_else(|| anyhow!("NoOBS no usa «{key}» (solo teclas del teclado)"))?;
+    let name = match name {
+        "PAGEUP" => "PageUp".to_owned(),
+        "PAGEDOWN" => "PageDown".to_owned(),
+        n => match n.strip_prefix("NUM").filter(|d| d.len() == 1 && d.as_bytes()[0].is_ascii_digit()) {
+            Some(d) => format!("NumPad{d}"),
+            None => n.to_owned(),
+        },
+    };
+    let mut parts = Vec::new();
+    for (field, label) in [("control", "Ctrl"), ("alt", "Alt"), ("shift", "Shift"), ("command", "Win")] {
+        if c[field].as_bool() == Some(true) {
+            parts.push(label);
+        }
+    }
+    parts.push(&name);
+    crate::hotkeys::normalize(&parts.join("+"))
+}
+
+/// Atajos de «Cambiar a escena» de las escenas importadas (uno por escena, sin repetir teclas).
+fn scene_hotkeys(all: &[Value], scenes: &[Scene], warnings: &mut Vec<String>) -> Vec<Hotkey> {
+    let mut out: Vec<Hotkey> = Vec::new();
+    for scene in scenes {
+        let Some(src) = all.iter().find(|s| s["id"] == "scene" && s["name"] == scene.name.as_str()) else { continue };
+        let combos = src["hotkeys"]["OBSBasic.SelectScene"].as_array().cloned().unwrap_or_default();
+        let mut taken = false;
+        for c in &combos {
+            match obs_combo(c) {
+                Ok(keys) if taken => warnings.push(format!("escena «{}»: NoOBS admite un atajo por escena; se ignora {keys}", scene.name)),
+                Ok(keys) => match out.iter().find(|h| h.keys == keys) {
+                    Some(other) => warnings.push(format!("escena «{}»: {keys} ya es el atajo de {}", scene.name, other.action.describe())),
+                    None => {
+                        out.push(Hotkey { keys, action: HotkeyAction::Scene { scene: scene.name.clone() } });
+                        taken = true;
+                    }
+                },
+                Err(e) => warnings.push(format!("atajo de la escena «{}» sin importar: {e:#}", scene.name)),
+            }
+        }
+    }
+    out
+}
+
+/// Atajos tras importar: los de OBS, más los que ya tenía NoOBS que no sean de escenas
+/// que desaparecen, de una escena que ya trae atajo ni de una tecla que ahora usa OBS.
+pub fn merge_hotkeys(old: &[Hotkey], imported: &Config) -> Vec<Hotkey> {
+    let mut out = imported.hotkeys.clone();
+    for h in old {
+        let keep = match &h.action {
+            HotkeyAction::Scene { scene } => imported.scene(scene).is_some(),
+            HotkeyAction::ToggleMute { input } => imported.audio.inputs.iter().any(|i| &i.name == input),
+            _ => true,
+        };
+        if keep && !out.iter().any(|o| o.keys == h.keys || o.action == h.action) {
+            out.push(h.clone());
+        }
+    }
+    out
+}
+
 pub struct Imported {
     pub config: Config,
     pub warnings: Vec<String>,
@@ -299,6 +366,8 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
             monitor: false,
         });
     }
+
+    cfg.hotkeys = scene_hotkeys(all, &cfg.scenes, &mut obs.warnings);
 
     let current = j["current_program_scene"].as_str().or(j["current_scene"].as_str()).unwrap_or("");
     cfg.current_scene = if cfg.scene(current).is_some() { current.to_owned() } else { cfg.scenes.first().map(|s| s.name.clone()).unwrap_or_default() };
@@ -404,6 +473,9 @@ pub fn run(args: &[String]) -> Result<()> {
         cfg.audio.inputs.len(),
         cfg.destinations.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ")
     );
+    for h in &cfg.hotkeys {
+        println!("  atajo {} → {}", h.keys, h.action.describe());
+    }
     for w in &imported.warnings {
         println!("  aviso: {w}");
     }
@@ -455,5 +527,39 @@ mod tests {
         assert_eq!((items[0].x, items[0].y, items[0].w, items[0].h), (1490.0, 220.0, 400.0, 200.0));
         // La cámara (14,14 400x225 dentro de una escena de 428 de ancho) escalada ×2 y desplazada 100.
         assert_eq!((items[1].x, items[1].y, items[1].w, items[1].h), (128.0, 128.0, 800.0, 450.0));
+    }
+
+    #[test]
+    fn atajos_de_escena() {
+        let all = vec![
+            serde_json::json!({"id":"scene","name":"Juego","hotkeys":{"OBSBasic.SelectScene":[
+                {"key":"OBS_KEY_1","control":true,"alt":true},
+                {"key":"OBS_KEY_F1","shift":true}]}}),
+            serde_json::json!({"id":"scene","name":"Charla","hotkeys":{"OBSBasic.SelectScene":[{"key":"OBS_KEY_NUM2","alt":true}]}}),
+            serde_json::json!({"id":"scene","name":"Pausa","hotkeys":{"OBSBasic.SelectScene":[{"key":"OBS_KEY_P"}]}}),
+            serde_json::json!({"id":"scene","name":"Final","hotkeys":{"OBSBasic.SelectScene":[{"key":"OBS_KEY_PAGEUP","control":true}]}}),
+            serde_json::json!({"id":"scene","name":"Anidada","hotkeys":{"OBSBasic.SelectScene":[{"key":"OBS_KEY_9","control":true}]}}),
+        ];
+        let scene = |n: &str| Scene { name: n.into(), items: vec![] };
+        let scenes = vec![scene("Juego"), scene("Charla"), scene("Pausa"), scene("Final")];
+        let mut warnings = Vec::new();
+        let hk = scene_hotkeys(&all, &scenes, &mut warnings);
+        let got: Vec<(&str, String)> = hk.iter().map(|h| (h.keys.as_str(), h.action.describe())).collect();
+        assert_eq!(got, vec![("Ctrl+Alt+1", "escena «Juego»".into()), ("Alt+NumPad2", "escena «Charla»".into()), ("Ctrl+Pageup", "escena «Final»".into())]);
+        // El segundo atajo de «Juego» y la P sola de «Pausa» no se pueden usar.
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+
+        let mut cfg = Config { scenes, hotkeys: hk, ..Config::default() };
+        cfg.audio.inputs.clear();
+        let old = vec![
+            Hotkey { keys: "Ctrl+Alt+R".into(), action: HotkeyAction::SaveReplay },
+            Hotkey { keys: "Ctrl+Alt+1".into(), action: HotkeyAction::ToggleRecord },
+            Hotkey { keys: "Ctrl+Alt+5".into(), action: HotkeyAction::Scene { scene: "Ya no existe".into() } },
+            Hotkey { keys: "Ctrl+Alt+6".into(), action: HotkeyAction::Scene { scene: "Pausa".into() } },
+            Hotkey { keys: "Ctrl+Alt+7".into(), action: HotkeyAction::Scene { scene: "Juego".into() } },
+        ];
+        cfg.hotkeys = merge_hotkeys(&old, &cfg);
+        let keys: Vec<&str> = cfg.hotkeys.iter().map(|h| h.keys.as_str()).collect();
+        assert_eq!(keys, vec!["Ctrl+Alt+1", "Alt+NumPad2", "Ctrl+Pageup", "Ctrl+Alt+R", "Ctrl+Alt+6"]);
     }
 }

@@ -46,7 +46,7 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
   configuración en `%APPDATA%\NoOBS\copias` (si `config.json` se estropea, se recupera solo) y los fallos inesperados
   quedan en el registro con su traza.
 - **Compatible con obs-websocket v5**: el deck del móvil, `server.js` y `herramientas/obs.js` del kit funcionan sin cambios.
-- **Importa tu colección de OBS** con escenas, fuentes, audio, supervisión de audio y destinos: la primera vez que
+- **Importa tu colección de OBS** con escenas, fuentes, audio, supervisión de audio, destinos y atajos de escena: la primera vez que
   se abre NoOBS lo ofrece, y después está en el menú de Escenas (**Importar de OBS…**).
 - **Chat de Twitch y Kick** en un panel, solo lectura y sin cuentas. Clic derecho en el chat para poner tus canales.
 - **Barra de estado** con fps, CPU de NoOBS y, en directo, el estado de cada destino y el bitrate.
