@@ -226,6 +226,9 @@ fn host(gpu: &Gpu, url: &str, width: u32, height: u32, css: Option<&str>, captur
         composition.SetRootVisualTarget(&root62)?;
 
         let webview = controller.CoreWebView2()?;
+        // Sin la página de error de Edge: si el servidor no responde, el fallo se ve un
+        // instante en el directo antes de pasar a about:blank (y se repite cada 5 s).
+        webview.Settings()?.SetIsBuiltInErrorPageEnabled(false)?;
         // El "CSS personalizado" de OBS: se inyecta en cada documento antes de que cargue.
         if let Some(css) = css {
             let js = format!(

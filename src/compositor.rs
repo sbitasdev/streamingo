@@ -266,6 +266,10 @@ impl Compositor {
     /// Los rectángulos de `items` están en píxeles de ese destino.
     pub fn render_to(&mut self, rtv: &ID3D11RenderTargetView, width: u32, height: u32, items: &[DrawItem], background: [f32; 4]) -> Result<()> {
         let ctx = self.gpu.context.clone();
+        // Todo el dibujo bajo el candado: el compositor del directo y el de la vista
+        // previa comparten contexto desde hilos distintos (ver Gpu::draw_lock).
+        let draw_lock = self.gpu.draw_lock.clone();
+        let _guard = draw_lock.lock();
         unsafe {
             ctx.ClearRenderTargetView(rtv, &background);
             ctx.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);

@@ -1,6 +1,8 @@
 //! Dispositivo D3D11 compartido por captura, compositor y codificador.
 
 use anyhow::{Context, Result};
+use parking_lot::Mutex;
+use std::sync::Arc;
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_1};
@@ -16,6 +18,11 @@ pub struct Gpu {
     pub context: ID3D11DeviceContext,
     /// El mismo dispositivo visto desde WinRT (lo pide Windows.Graphics.Capture).
     pub winrt_device: IDirect3DDevice,
+    /// SetMultithreadProtected solo protege cada llamada suelta al contexto: una
+    /// secuencia de dibujo (render targets, shaders, constantes, Draw) puede mezclarse
+    /// con la de otro hilo (directo y vista previa) y salir un fotograma roto. Quien
+    /// dibuja con el contexto compartido toma este candado durante toda la secuencia.
+    pub draw_lock: Arc<Mutex<()>>,
 }
 
 // Los dispositivos D3D11 son libres de hilos y el contexto queda protegido con
@@ -49,7 +56,7 @@ impl Gpu {
         }
         let dxgi: IDXGIDevice = device.cast()?;
         let winrt_device: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)? }.cast()?;
-        Ok(Self { device, context, winrt_device })
+        Ok(Self { device, context, winrt_device, draw_lock: Arc::new(Mutex::new(())) })
     }
 
     pub fn texture(&self, width: u32, height: u32, format: DXGI_FORMAT, bind: D3D11_BIND_FLAG) -> Result<ID3D11Texture2D> {
