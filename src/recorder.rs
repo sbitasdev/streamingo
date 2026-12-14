@@ -34,11 +34,13 @@ pub struct PauseGate {
     /// Última marca de vídeo que salió (ya corrida).
     last_video: Option<u32>,
     frame_ms: u32,
+    /// Cuándo se reanudó (para medir la espera al keyframe).
+    resumed_at: Option<std::time::Instant>,
 }
 
 impl PauseGate {
     pub fn new(fps: u32) -> Self {
-        Self { paused: false, waiting_key: false, offset: 0, last_video: None, frame_ms: (1000 / fps.max(1)).max(1) }
+        Self { paused: false, waiting_key: false, offset: 0, last_video: None, frame_ms: (1000 / fps.max(1)).max(1), resumed_at: None }
     }
 
     pub fn set_paused(&mut self, paused: bool) {
@@ -48,6 +50,7 @@ impl PauseGate {
         self.paused = paused;
         if !paused {
             self.waiting_key = true;
+            self.resumed_at = Some(std::time::Instant::now());
         }
     }
 
@@ -68,6 +71,9 @@ impl PauseGate {
                 self.offset = p.timestamp_ms.saturating_sub(last + self.frame_ms);
             }
             self.waiting_key = false;
+            if let Some(t) = self.resumed_at.take() {
+                log::info!("tiempos: primer keyframe tras reanudar a {} ms", t.elapsed().as_millis());
+            }
         }
         if p.timestamp_ms < self.offset {
             return None; // audio de antes de reanudar que llega tarde
@@ -82,14 +88,19 @@ impl PauseGate {
 }
 
 impl Recorder {
-    pub fn create(path: &Path, width: u32, height: u32, fps: u32, sample_rate: u32, channels: u16) -> Result<Self> {
+    /// `pressed`: cuándo se pidió grabar, para medir cuánto tarda en entrar el primer frame.
+    pub fn create(path: &Path, width: u32, height: u32, fps: u32, sample_rate: u32, channels: u16, pressed: std::time::Instant) -> Result<Self> {
         let file = std::fs::File::create(path).with_context(|| format!("no se pudo crear {}", path.display()))?;
         let (tx, rx) = unbounded::<MediaPacket>();
         let path = path.to_owned();
         let thread = std::thread::Builder::new().name("grabación".into()).spawn(move || -> Result<PathBuf> {
             let mut m = Muxer::new(std::io::BufWriter::new(file), width, height, fps, sample_rate, channels);
             for p in rx {
+                let before = m.t0.is_some();
                 m.push(&p)?;
+                if !before && m.t0.is_some() {
+                    log::info!("tiempos: primer frame en el MP4 a {} ms de pulsar Grabar", pressed.elapsed().as_millis());
+                }
             }
             m.finish()?;
             Ok(path)

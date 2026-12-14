@@ -9,7 +9,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 use std::mem::ManuallyDrop;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Media::MediaFoundation::*;
@@ -47,6 +47,8 @@ pub struct VideoEncoder {
     tx: Sender<Input>,
     /// Bitrate pedido (kbps); el hilo lo aplica en el siguiente frame si cambió.
     kbps: Arc<AtomicU32>,
+    /// Keyframe pedido; el hilo lo fuerza en el siguiente frame.
+    force_key: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     pub name: String,
 }
@@ -234,6 +236,8 @@ impl VideoEncoder {
         let gpu = gpu.clone();
         let kbps = Arc::new(AtomicU32::new(cfg.kbps));
         let wanted = kbps.clone();
+        let force_key = Arc::new(AtomicBool::new(false));
+        let key_wanted = force_key.clone();
         let thread = std::thread::Builder::new().name("codificador".into()).spawn(move || {
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
             let mft = match create_mft(&gpu, &cfg) {
@@ -246,7 +250,7 @@ impl VideoEncoder {
                     return;
                 }
             };
-            if let Err(e) = run(&mft, &cfg, &rx, &wanted, &mut on_frame) {
+            if let Err(e) = run(&mft, &cfg, &rx, &wanted, &key_wanted, &mut on_frame) {
                 log::error!("codificador: {e:#}");
             }
             unsafe {
@@ -255,7 +259,7 @@ impl VideoEncoder {
         })?;
         let name = ready_rx.recv().map_err(|_| anyhow!("el hilo del codificador terminó"))??;
         log::info!("codificador: {name} ({}x{}@{} {} kbps)", log_cfg.width, log_cfg.height, log_cfg.fps, log_cfg.kbps);
-        Ok(Self { tx, kbps, thread: Some(thread), name })
+        Ok(Self { tx, kbps, force_key, thread: Some(thread), name })
     }
 
     /// Entrega un frame NV12. Si el codificador va atrasado, el frame se descarta.
@@ -272,6 +276,12 @@ impl VideoEncoder {
         self.kbps.store(kbps, Ordering::Relaxed);
     }
 
+    /// Pide que el siguiente frame sea un keyframe (al empezar a grabar o al reanudar, para
+    /// que el archivo no espere hasta el siguiente del GOP y no se pierda el principio).
+    pub fn force_keyframe(&self) {
+        self.force_key.store(true, Ordering::Relaxed);
+    }
+
     pub fn stop(mut self) {
         let _ = self.tx.send(Input::Stop);
         if let Some(t) = self.thread.take() {
@@ -280,7 +290,7 @@ impl VideoEncoder {
     }
 }
 
-fn run(mft: &Mft, cfg: &VideoConfig, rx: &Receiver<Input>, wanted: &AtomicU32, on_frame: &mut dyn FnMut(EncodedFrame)) -> Result<()> {
+fn run(mft: &Mft, cfg: &VideoConfig, rx: &Receiver<Input>, wanted: &AtomicU32, key_wanted: &AtomicBool, on_frame: &mut dyn FnMut(EncodedFrame)) -> Result<()> {
     let duration = 10_000_000 / cfg.fps as i64;
     let mut applied = cfg.kbps;
     let mut draining = false;
@@ -304,6 +314,12 @@ fn run(mft: &Mft, cfg: &VideoConfig, rx: &Receiver<Input>, wanted: &AtomicU32, o
             }
             match rx.recv() {
                 Ok(Input::Frame { texture, pts_100ns }) => unsafe {
+                    if key_wanted.swap(false, Ordering::Relaxed)
+                        && let Some(codec) = &mft.codec
+                        && let Err(e) = codec.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &variant_u32(1))
+                    {
+                        log::warn!("el codificador no deja forzar un keyframe: {e}");
+                    }
                     let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &texture, 0, false)?;
                     let sample = MFCreateSample()?;
                     sample.AddBuffer(&buffer)?;

@@ -3,6 +3,7 @@
 //!   noobs run --config escena.json --secs 10 --snapshot lienzo.png --record
 //!   noobs run --secs 30 --rtmp rtmp://127.0.0.1:1935/app        (clave en NOOBS_STREAM_KEY)
 //!   noobs run --chat-demo           (chat en pantalla con mensajes de ejemplo, para ver el estilo)
+//!   noobs run --record-cycles 5 --record-dir carpeta   (graba, pausa, reanuda y para N veces, midiendo)
 
 use crate::config::Config;
 use crate::engine::Engine;
@@ -20,6 +21,8 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut ws = false;
     let mut chat_demo = false;
     let mut replay = false;
+    let mut cycles = 0u32;
+    let mut record_dir = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().cloned().with_context(|| format!("falta el valor de {a}"));
@@ -35,13 +38,19 @@ pub fn run(args: &[String]) -> Result<()> {
             "--chat-demo" => chat_demo = true,
             // Activa la repetición instantánea y la guarda al final.
             "--replay" => replay = true,
+            // Mide cuánto tardan Grabar/Pausa/Reanudar/Parar (los tiempos van al registro).
+            "--record-cycles" => cycles = val()?.parse()?,
+            "--record-dir" => record_dir = Some(val()?),
             other => anyhow::bail!("opción desconocida: {other}"),
         }
     }
-    let cfg = match &config {
+    let mut cfg = match &config {
         Some(p) => Config::load_from(std::path::Path::new(p))?,
         None => Config::load()?,
     };
+    if let Some(d) = record_dir {
+        cfg.recording.folder = d;
+    }
     // En pruebas no se toca la configuración guardada del usuario.
     unsafe { std::env::set_var("NOOBS_NO_SAVE", "1") };
     // El chat en pantalla tiene que estar escuchando antes de que las fuentes web lo abran.
@@ -82,6 +91,23 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     if replay {
         engine.start_replay()?;
+    }
+    for i in 0..cycles {
+        // Un poco de margen para que el motor (y el directo, si lo hay) esté en marcha.
+        std::thread::sleep(Duration::from_secs(1));
+        let t = Instant::now();
+        engine.start_recording()?;
+        let start_ms = t.elapsed().as_millis();
+        std::thread::sleep(Duration::from_millis(2500));
+        engine.set_recording_paused(true)?;
+        std::thread::sleep(Duration::from_millis(1000));
+        let t = Instant::now();
+        engine.set_recording_paused(false)?;
+        let resume_ms = t.elapsed().as_millis();
+        std::thread::sleep(Duration::from_millis(2500));
+        let t = Instant::now();
+        let p = engine.stop_recording();
+        println!("Ciclo {}: grabar {start_ms} ms, reanudar {resume_ms} ms, parar {} ms → {}", i + 1, t.elapsed().as_millis(), p.unwrap_or_default());
     }
     let start = Instant::now();
     let mut switched = false;

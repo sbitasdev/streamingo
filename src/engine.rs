@@ -450,6 +450,9 @@ impl Engine {
         let rec = session.as_ref().map(|s| s.outputs.recorder.lock());
         let Some(Some(r)) = rec.as_deref() else { bail!("no se está grabando") };
         r.set_paused(paused);
+        if !paused && let Some(e) = session.as_ref().and_then(|s| s.encoder.as_ref()) {
+            e.force_keyframe();
+        }
         let mut p = self.inner.record_pause.lock();
         match (paused, p.0) {
             (true, None) => p.0 = Some(Instant::now()),
@@ -534,31 +537,42 @@ impl Engine {
         std::fs::create_dir_all(&cfg.recording.folder).ok();
         let name = chrono_like_now();
         let path = std::path::Path::new(&cfg.recording.folder).join(format!("NoOBS {name}.mp4"));
+        let pressed = Instant::now();
         let outputs = self.inner.ensure_session()?;
-        let rec = Recorder::create(&path, cfg.video.width, cfg.video.height, cfg.video.fps, SAMPLE_RATE, CHANNELS as u16)?;
+        let t = Instant::now();
+        let rec = Recorder::create(&path, cfg.video.width, cfg.video.height, cfg.video.fps, SAMPLE_RATE, CHANNELS as u16, pressed)?;
+        log::info!("tiempos: Recorder::create {} ms", t.elapsed().as_millis());
         for h in outputs.headers.lock().iter() {
             rec.push(h);
         }
         *outputs.recorder.lock() = Some(rec);
+        // Si ya se estaba emitiendo, el siguiente keyframe del GOP podría tardar hasta 2 s.
+        if let Some(e) = self.inner.session.lock().as_ref().and_then(|s| s.encoder.as_ref()) {
+            e.force_keyframe();
+        }
         let p = path.display().to_string();
         *self.inner.record_since.lock() = Some((Instant::now(), p.clone()));
         *self.inner.record_pause.lock() = (None, Duration::ZERO);
-        log::info!("grabando en {p}");
+        log::info!("grabando en {p} (start_recording {} ms)", pressed.elapsed().as_millis());
         self.emit(Event::RecordStarted(p.clone()));
         Ok(p)
     }
 
     pub fn stop_recording(&self) -> Option<String> {
+        let pressed = Instant::now();
         let rec = self.inner.session.lock().as_ref().and_then(|s| s.outputs.recorder.lock().take());
         if rec.is_some() {
             *self.inner.record_since.lock() = None;
             *self.inner.record_pause.lock() = (None, Duration::ZERO);
         }
+        let t = Instant::now();
         let path = rec.map(|r| r.finish());
+        log::info!("tiempos: Recorder::finish {} ms", t.elapsed().as_millis());
         if let Some(Ok(p)) = &path {
             self.emit(Event::RecordStopped(p.clone()));
         }
         self.inner.end_session_if_idle();
+        log::info!("tiempos: stop_recording {} ms", pressed.elapsed().as_millis());
         path.and_then(|r| r.map_err(|e| log::error!("grabación: {e:#}")).ok())
     }
 
@@ -1059,6 +1073,7 @@ impl Inner {
         if let Some(s) = guard.as_ref() {
             return Ok(s.outputs.clone());
         }
+        let t_session = Instant::now();
         let cfg = self.config.read().clone();
         let v = &cfg.video;
         let mut converter = Converter::new(&self.gpu, (v.width, v.height), (v.width, v.height), v.fps)?;
@@ -1080,6 +1095,7 @@ impl Inner {
         let (tx, rx) = unbounded::<MediaPacket>();
         let started = Instant::now();
         let video_tx = tx.clone();
+        let t_encoder = Instant::now();
         let encoder = VideoEncoder::start(&self.gpu, VideoConfig { width: v.width, height: v.height, fps: v.fps, kbps: v.kbps, keyframe_secs: 2 }, move |frame| {
             let ts = (frame.pts_100ns / 10_000) as u32;
             let avc = flv::avc_frame(&frame.data, 0);
@@ -1092,6 +1108,7 @@ impl Inner {
             }
         })
         .context("codificador de vídeo")?;
+        log::info!("tiempos: VideoEncoder::start {} ms", t_encoder.elapsed().as_millis());
         let stop_audio = Arc::new(AtomicBool::new(false));
         // El mezclador corre siempre (silencio si no hay entradas): así se pueden añadir en directo.
         let mixer = {
@@ -1115,6 +1132,7 @@ impl Inner {
         let out2 = outputs.clone();
         let router = std::thread::Builder::new().name("reparto".into()).spawn(move || route(rx, &out2))?;
         *guard = Some(Session { encoder: Some(encoder), stop_audio, mixer, router: Some(router), started, ring, converter, frame: 0, last_slot: -1, outputs: outputs.clone() });
+        log::info!("tiempos: ensure_session {} ms", t_session.elapsed().as_millis());
         Ok(outputs)
     }
 
@@ -1127,15 +1145,21 @@ impl Inner {
         let mut s = guard.take().unwrap();
         drop(guard);
         s.stop_audio.store(true, Ordering::Relaxed);
+        let t = Instant::now();
         if let Some(m) = s.mixer.take() {
             let _ = m.join();
         }
+        let mixer_ms = t.elapsed().as_millis();
+        let t = Instant::now();
         if let Some(e) = s.encoder.take() {
             e.stop();
         }
+        let encoder_ms = t.elapsed().as_millis();
+        let t = Instant::now();
         if let Some(r) = s.router.take() {
             let _ = r.join();
         }
+        log::info!("tiempos: end_session_if_idle: mezclador {mixer_ms} ms, encoder.stop {encoder_ms} ms, reparto {} ms", t.elapsed().as_millis());
     }
 }
 
