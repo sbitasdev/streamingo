@@ -1,6 +1,6 @@
 [package]
 name = "noobs"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 description = "App de directo nativa para Windows: captura, composición y multistream en la GPU."
 publish = false
