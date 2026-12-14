@@ -28,6 +28,7 @@ mod obsws;
 mod output;
 mod overlay;
 mod recorder;
+mod resample;
 mod rtmp;
 mod secrets;
 mod selftest;

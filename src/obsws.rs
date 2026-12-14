@@ -213,9 +213,11 @@ fn str_field<'a>(data: &'a Value, name: &str) -> std::result::Result<&'a str, (u
     field(data, name)?.as_str().ok_or((MISSING_FIELD, format!("{name} debe ser texto")))
 }
 
+/// Fuente cambiada y su tamaño antes y después (un texto más largo crece).
+type Changed = (SourceKind, (u32, u32), (u32, u32));
+
 /// SetInputSettings con los nombres de ajustes de OBS (texto, archivo, URL, color…).
-/// Devuelve la fuente nueva y su tamaño antes y después (un texto más largo crece).
-fn apply_input_settings(kind: &SourceKind, st: &Value) -> anyhow::Result<(SourceKind, (u32, u32), (u32, u32))> {
+fn apply_input_settings(kind: &SourceKind, st: &Value) -> anyhow::Result<Changed> {
     let s = |k: &str| st[k].as_str().map(str::to_owned);
     Ok(match kind.clone() {
         SourceKind::Text { mut text, mut file, style, width, height } => {
@@ -242,6 +244,10 @@ fn apply_input_settings(kind: &SourceKind, st: &Value) -> anyhow::Result<(Source
             (SourceKind::Color { bgra: c.map_or(bgra, |c| [(c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8]) }, (1, 1), (1, 1))
         }
         SourceKind::Window { matches } => (SourceKind::Window { matches: s("window").unwrap_or(matches) }, (1, 1), (1, 1)),
+        SourceKind::Media { path, looping } => {
+            let path = s("local_file").or_else(|| s("input")).map(|f| f.replace('/', "\\")).unwrap_or(path);
+            (SourceKind::Media { path, looping: st["looping"].as_bool().unwrap_or(looping) }, (1, 1), (1, 1))
+        }
         other => anyhow::bail!("NoOBS no cambia ajustes de {} desde obs-websocket", input_kind(&other)),
     })
 }
@@ -255,6 +261,7 @@ fn input_kind(kind: &SourceKind) -> &'static str {
         SourceKind::Color { .. } => "color_source_v3",
         SourceKind::Web { .. } => "browser_source",
         SourceKind::Text { .. } => "text_gdiplus_v3",
+        SourceKind::Media { .. } => "ffmpeg_source",
     }
 }
 
@@ -264,6 +271,7 @@ fn audio_kind(kind: &AudioKind) -> &'static str {
         AudioKind::Desktop => "wasapi_output_capture",
         AudioKind::App { .. } => "wasapi_process_output_capture",
         AudioKind::Web => "browser_source_audio",
+        AudioKind::Media { .. } => "ffmpeg_source",
     }
 }
 
@@ -410,6 +418,17 @@ fn request(engine: &Engine, kind: &str, data: &Value) -> ReqResult {
                     let _ = crate::editor::replace_source_kind(c, name, kind, old, new);
                 })
                 .map_err(fail)?;
+            Ok(Value::Null)
+        }
+        "TriggerMediaInputAction" => {
+            let name = str_field(data, "inputName").or_else(|_| str_field(data, "inputUuid"))?;
+            if !cfg.sources.iter().any(|s| s.name == name && matches!(s.kind, SourceKind::Media { .. })) {
+                return Err((NOT_FOUND, format!("«{name}» no es una fuente multimedia")));
+            }
+            match str_field(data, "mediaAction")? {
+                "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_RESTART" | "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PLAY" => engine.restart_source(name),
+                other => return Err((INVALID_FIELD, format!("NoOBS solo sabe reiniciar las fuentes multimedia, no {other}"))),
+            }
             Ok(Value::Null)
         }
         "GetInputMute" | "SetInputMute" | "ToggleInputMute" | "GetInputVolume" | "SetInputVolume" | "GetInputAudioSyncOffset" | "SetInputAudioSyncOffset" => {

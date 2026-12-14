@@ -258,6 +258,225 @@ pub fn text_source(gpu: &Gpu, text: &str, file: Option<&str>, style: &crate::tex
     Ok(TextSource { latest, stop, thread })
 }
 
+// ---------------------------------------------------------------- multimedia
+
+/// Vídeo o audio de un archivo, decodificado con Media Foundation (en la GPU si se puede)
+/// al ritmo de sus marcas de tiempo. El sonido va a `audio` (una entrada del mezclador).
+pub struct MediaSource {
+    latest: Arc<Mutex<Latest>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+unsafe impl Sync for MediaSource {}
+
+impl VideoSource for MediaSource {
+    fn frame(&self) -> Option<(ID3D11Texture2D, u64)> {
+        let l = self.latest.lock();
+        l.texture.clone().map(|t| (t, l.frame_id))
+    }
+}
+
+impl Drop for MediaSource {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+pub fn media_source(gpu: &Gpu, path: &str, looping: bool, audio: Arc<crate::audio::SourceBuffer>) -> Result<MediaSource> {
+    if !std::path::Path::new(path).is_file() && !path.contains("://") {
+        bail!("no existe el archivo {path}");
+    }
+    let latest = Arc::new(Mutex::new(Latest { texture: None, frame_id: 0 }));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (l, s, g, p) = (latest.clone(), stop.clone(), gpu.clone(), path.to_owned());
+    let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let thread = std::thread::Builder::new()
+        .name(format!("multimedia {name}"))
+        .spawn(move || {
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            if let Err(e) = media_loop(&g, &p, looping, &l, &s, &audio) {
+                log::warn!("multimedia {p}: {e:#}");
+            }
+        })
+        .context("no se pudo crear el hilo de multimedia")?;
+    Ok(MediaSource { latest, stop, thread: Some(thread) })
+}
+
+/// Espera hasta `due` (o a que pidan parar). Devuelve false si hay que parar.
+fn wait_until(due: std::time::Instant, stop: &AtomicBool) -> bool {
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return false;
+        }
+        let now = std::time::Instant::now();
+        if now >= due {
+            return true;
+        }
+        std::thread::sleep((due - now).min(Duration::from_millis(20)));
+    }
+}
+
+fn media_reader(gpu: &Gpu, path: &str) -> Result<(IMFSourceReader, IMFDXGIDeviceManager)> {
+    unsafe {
+        let mut token = 0u32;
+        let mut manager = None;
+        MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
+        let manager = manager.unwrap();
+        manager.ResetDevice(&gpu.device, token)?;
+        let mut attrs = None;
+        MFCreateAttributes(&mut attrs, 3)?;
+        let attrs = attrs.unwrap();
+        attrs.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, &manager)?;
+        attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
+        attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path), &attrs).with_context(|| format!("no se pudo abrir {path}"))?;
+        Ok((reader, manager))
+    }
+}
+
+/// Tamaño del vídeo de un archivo (None si no tiene vídeo o no se puede abrir).
+pub fn media_size(path: &str) -> Option<(u32, u32)> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path), None).ok()?;
+        let native = reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0).ok()?;
+        let size = native.GetUINT64(&MF_MT_FRAME_SIZE).ok()?;
+        Some(((size >> 32) as u32, size as u32)).filter(|(w, h)| *w > 0 && *h > 0)
+    }
+}
+
+fn media_loop(gpu: &Gpu, path: &str, looping: bool, latest: &Mutex<Latest>, stop: &AtomicBool, audio: &crate::audio::SourceBuffer) -> Result<()> {
+    use crate::audio::{CHANNELS, SAMPLE_RATE};
+    unsafe {
+        let (reader, _manager) = media_reader(gpu, path)?;
+        let all = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
+        let first_video = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+        let first_audio = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+        reader.SetStreamSelection(all, false)?;
+        // Vídeo: BGRA (el procesador de vídeo convierte desde lo que sea).
+        let video = (|| -> Result<(u32, u32)> {
+            reader.SetStreamSelection(first_video, true)?;
+            let out = MFCreateMediaType()?;
+            out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            out.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_ARGB32)?;
+            reader.SetCurrentMediaType(first_video, None, &out)?;
+            let size = reader.GetCurrentMediaType(first_video)?.GetUINT64(&MF_MT_FRAME_SIZE)?;
+            Ok(((size >> 32) as u32, size as u32))
+        })();
+        if video.is_err() {
+            let _ = reader.SetStreamSelection(first_video, false);
+        }
+        // Audio: f32 a 48 kHz estéreo si Media Foundation lo convierte; si no, en su
+        // formato y se convierte aquí.
+        let audio_fmt = (|| -> Result<(u32, usize)> {
+            reader.SetStreamSelection(first_audio, true)?;
+            let want = MFCreateMediaType()?;
+            want.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+            want.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float)?;
+            want.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, SAMPLE_RATE)?;
+            want.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, CHANNELS as u32)?;
+            want.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 32)?;
+            want.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4 * CHANNELS as u32)?;
+            want.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 4 * CHANNELS as u32 * SAMPLE_RATE)?;
+            if reader.SetCurrentMediaType(first_audio, None, &want).is_err() {
+                let plain = MFCreateMediaType()?;
+                plain.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+                plain.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float)?;
+                reader.SetCurrentMediaType(first_audio, None, &plain)?;
+            }
+            let t = reader.GetCurrentMediaType(first_audio)?;
+            Ok((t.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)?, t.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)?.max(1) as usize))
+        })();
+        if audio_fmt.is_err() {
+            let _ = reader.SetStreamSelection(first_audio, false);
+        }
+        let ((w, h), (rate, channels)) = match (&video, &audio_fmt) {
+            (Err(_), Err(_)) => bail!("no tiene vídeo ni audio que Windows sepa leer"),
+            _ => (*video.as_ref().unwrap_or(&(0, 0)), *audio_fmt.as_ref().unwrap_or(&(SAMPLE_RATE, CHANNELS))),
+        };
+        let selected = video.is_ok() as u32 + audio_fmt.is_ok() as u32;
+        log::info!("multimedia {path}: vídeo {w}x{h}, audio {rate} Hz {channels} canales");
+        let mut resampler = ((rate, channels) != (SAMPLE_RATE, CHANNELS)).then(|| crate::resample::Resampler::new(rate, channels));
+        // Índices reales de los flujos (el lector los da al leer con ANY_STREAM).
+        let mut is_video: Vec<(u32, bool)> = Vec::new();
+        let mut t0 = std::time::Instant::now();
+        let mut first_ts: Option<i64> = None;
+        let mut ended = 0u32;
+        while !stop.load(Ordering::Relaxed) {
+            let (mut index, mut flags, mut ts) = (0u32, 0u32, 0i64);
+            let mut sample = None;
+            reader.ReadSample(MF_SOURCE_READER_ANY_STREAM.0 as u32, 0, Some(&mut index), Some(&mut flags), Some(&mut ts), Some(&mut sample))?;
+            if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
+                bail!("error al leer el archivo");
+            }
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                ended += 1;
+                if ended < selected {
+                    continue;
+                }
+                if !looping {
+                    return Ok(()); // se queda el último frame, como OBS
+                }
+                // Al principio otra vez.
+                use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0};
+                let start = PROPVARIANT {
+                    Anonymous: PROPVARIANT_0 {
+                        Anonymous: std::mem::ManuallyDrop::new(PROPVARIANT_0_0 {
+                            vt: windows::Win32::System::Variant::VT_I8,
+                            wReserved1: 0,
+                            wReserved2: 0,
+                            wReserved3: 0,
+                            Anonymous: PROPVARIANT_0_0_0 { hVal: 0 },
+                        }),
+                    },
+                };
+                reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &start)?;
+                (ended, first_ts, t0) = (0, None, std::time::Instant::now());
+                continue;
+            }
+            let Some(sample) = sample else { continue };
+            let video_stream = match is_video.iter().find(|(i, _)| *i == index) {
+                Some((_, v)) => *v,
+                None => {
+                    let v = reader.GetCurrentMediaType(index).and_then(|t| t.GetGUID(&MF_MT_MAJOR_TYPE)).is_ok_and(|g| g == MFMediaType_Video);
+                    is_video.push((index, v));
+                    v
+                }
+            };
+            let base = *first_ts.get_or_insert(ts);
+            let due = t0 + Duration::from_nanos(((ts - base).max(0) as u64) * 100);
+            if video_stream {
+                if !wait_until(due, stop) {
+                    break;
+                }
+                let buffer = sample.GetBufferByIndex(0)?;
+                store_frame(gpu, latest, &buffer, w, h)?;
+            } else {
+                // El audio un poco por delante, para que el mezclador no se quede sin nada
+                // (pero sin pasarse: lo que le sobra lo tira).
+                if !wait_until(due.checked_sub(Duration::from_millis(30)).unwrap_or(due), stop) {
+                    break;
+                }
+                let buffer = sample.ConvertToContiguousBuffer()?;
+                let mut ptr = std::ptr::null_mut();
+                let mut len = 0u32;
+                buffer.Lock(&mut ptr, None, Some(&mut len))?;
+                let data = std::slice::from_raw_parts(ptr as *const f32, len as usize / 4);
+                match &mut resampler {
+                    Some(r) => audio.push(&r.process(data)),
+                    None => audio.push(data),
+                }
+                buffer.Unlock()?;
+            }
+        }
+        Ok(())
+    }
+}
+
 // ---------------------------------------------------------------- cámara
 
 struct Latest {
@@ -412,56 +631,64 @@ fn camera_loop(gpu: &Gpu, name: &str, latest: &Mutex<Latest>, stop: &AtomicBool)
                 }
                 let Some(sample) = sample else { continue };
                 let buffer = sample.GetBufferByIndex(0)?;
-                let mut l = latest.lock();
-                if let Ok(dxgi) = buffer.cast::<IMFDXGIBuffer>() {
-                    let mut raw = std::ptr::null_mut();
-                    dxgi.GetResource(&ID3D11Texture2D::IID, &mut raw)?;
-                    let src = ID3D11Texture2D::from_raw(raw);
-                    let index = dxgi.GetSubresourceIndex()?;
-                    let mut desc = D3D11_TEXTURE2D_DESC::default();
-                    src.GetDesc(&mut desc);
-                    if l.texture.as_ref().is_none_or(|t| crate::gpu::texture_size(t) != (desc.Width, desc.Height)) {
-                        let own = D3D11_TEXTURE2D_DESC {
-                            Width: desc.Width,
-                            Height: desc.Height,
-                            MipLevels: 1,
-                            ArraySize: 1,
-                            Format: desc.Format,
-                            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                            Usage: D3D11_USAGE_DEFAULT,
-                            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-                            CPUAccessFlags: 0,
-                            MiscFlags: 0,
-                        };
-                        let mut t = None;
-                        gpu.device.CreateTexture2D(&own, None, Some(&mut t))?;
-                        l.texture = t;
-                    }
-                    gpu.context.CopySubresourceRegion(l.texture.as_ref().unwrap(), 0, 0, 0, 0, &src, index, None);
-                } else {
-                    // Sin GPU en la cadena: copia desde memoria, con alfa opaco.
-                    let mut ptr = std::ptr::null_mut();
-                    let mut len = 0u32;
-                    buffer.Lock(&mut ptr, None, Some(&mut len))?;
-                    let mut px = std::slice::from_raw_parts(ptr, len as usize).to_vec();
-                    buffer.Unlock()?;
-                    for a in px.iter_mut().skip(3).step_by(4) {
-                        *a = 255;
-                    }
-                    if px.len() >= (w * h * 4) as usize {
-                        match &l.texture {
-                            Some(t) => gpu.context.UpdateSubresource(t, 0, None, px.as_ptr() as *const _, w * 4, 0),
-                            None => l.texture = Some(texture_from_pixels(gpu, w, h, &px)?),
-                        }
-                    }
-                }
-                l.frame_id += 1;
+                store_frame(gpu, latest, &buffer, w, h)?;
             }
             Ok(())
         })();
         let _ = source.Shutdown();
         result
     }
+}
+
+/// Copia un frame decodificado (BGRA, en la GPU si se puede) a la textura de la fuente.
+unsafe fn store_frame(gpu: &Gpu, latest: &Mutex<Latest>, buffer: &IMFMediaBuffer, w: u32, h: u32) -> Result<()> {
+    unsafe {
+        let mut l = latest.lock();
+        if let Ok(dxgi) = buffer.cast::<IMFDXGIBuffer>() {
+            let mut raw = std::ptr::null_mut();
+            dxgi.GetResource(&ID3D11Texture2D::IID, &mut raw)?;
+            let src = ID3D11Texture2D::from_raw(raw);
+            let index = dxgi.GetSubresourceIndex()?;
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            src.GetDesc(&mut desc);
+            if l.texture.as_ref().is_none_or(|t| crate::gpu::texture_size(t) != (desc.Width, desc.Height)) {
+                let own = D3D11_TEXTURE2D_DESC {
+                    Width: desc.Width,
+                    Height: desc.Height,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: desc.Format,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                    CPUAccessFlags: 0,
+                    MiscFlags: 0,
+                };
+                let mut t = None;
+                gpu.device.CreateTexture2D(&own, None, Some(&mut t))?;
+                l.texture = t;
+            }
+            gpu.context.CopySubresourceRegion(l.texture.as_ref().unwrap(), 0, 0, 0, 0, &src, index, None);
+        } else {
+            // Sin GPU en la cadena: copia desde memoria, con alfa opaco.
+            let mut ptr = std::ptr::null_mut();
+            let mut len = 0u32;
+            buffer.Lock(&mut ptr, None, Some(&mut len))?;
+            let mut px = std::slice::from_raw_parts(ptr, len as usize).to_vec();
+            buffer.Unlock()?;
+            for a in px.iter_mut().skip(3).step_by(4) {
+                *a = 255;
+            }
+            if px.len() >= (w * h * 4) as usize {
+                match &l.texture {
+                    Some(t) => gpu.context.UpdateSubresource(t, 0, None, px.as_ptr() as *const _, w * 4, 0),
+                    None => l.texture = Some(texture_from_pixels(gpu, w, h, &px)?),
+                }
+            }
+        }
+        l.frame_id += 1;
+    }
+    Ok(())
 }
 
 /// Guarda píxeles BGRA en PNG con WIC (capturas del lienzo, comprobaciones).

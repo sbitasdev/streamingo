@@ -19,6 +19,29 @@ pub fn unique_name<'a>(taken: impl Iterator<Item = &'a str> + Clone, base: &str)
     (2..).map(|i| format!("{base} {i}")).find(|n| free(n)).unwrap()
 }
 
+/// Cada fuente multimedia tiene su entrada en el mezclador (como en OBS): se añade la que
+/// falte y se quita la de las fuentes que ya no existen.
+pub fn sync_media_audio(cfg: &mut Config) {
+    use crate::config::{AudioInputConfig, AudioKind, SourceKind};
+    let media: Vec<String> = cfg.sources.iter().filter(|s| matches!(s.kind, SourceKind::Media { .. })).map(|s| s.name.clone()).collect();
+    cfg.audio.inputs.retain(|i| !matches!(&i.kind, AudioKind::Media { source } if !media.contains(source)));
+    for name in media {
+        if cfg.audio.inputs.iter().any(|i| i.kind == AudioKind::Media { source: name.clone() }) {
+            continue;
+        }
+        let input_name = unique_name(cfg.audio.inputs.iter().map(|i| i.name.as_str()), &name);
+        cfg.audio.inputs.push(AudioInputConfig {
+            name: input_name,
+            kind: AudioKind::Media { source: name },
+            gain_db: 0.0,
+            muted: false,
+            delay_ms: 0,
+            filters: Default::default(),
+            monitor: false,
+        });
+    }
+}
+
 fn scene_mut<'a>(cfg: &'a mut Config, scene: &str) -> Result<&'a mut Scene> {
     cfg.scene_mut(scene).ok_or_else(|| anyhow!("no existe la escena «{scene}»"))
 }
@@ -57,6 +80,7 @@ pub fn add_source(cfg: &mut Config, scene: &str, mut source: SourceConfig, rect:
     let name = source.name.clone();
     cfg.sources.push(source);
     scene_mut(cfg, scene)?.items.push(new_item(&name, rect));
+    sync_media_audio(cfg);
     Ok(name)
 }
 
@@ -79,6 +103,7 @@ pub fn remove_item(cfg: &mut Config, scene: &str, index: usize) -> Result<()> {
     let removed = s.items.remove(index);
     if !cfg.scenes.iter().any(|sc| sc.items.iter().any(|i| i.source == removed.source)) {
         cfg.sources.retain(|src| src.name != removed.source);
+        sync_media_audio(cfg);
     }
     Ok(())
 }
@@ -111,6 +136,18 @@ pub fn rename_source(cfg: &mut Config, old: &str, new: &str) -> Result<()> {
     src.name = new.to_owned();
     for it in cfg.scenes.iter_mut().flat_map(|s| s.items.iter_mut()).filter(|i| i.source == old) {
         it.source = new.to_owned();
+    }
+    // Su entrada de audio (multimedia) va con ella; y se renombra si se llamaba igual.
+    let free = !cfg.audio.inputs.iter().any(|i| i.name == new);
+    for i in &mut cfg.audio.inputs {
+        if let crate::config::AudioKind::Media { source } = &mut i.kind
+            && source == old
+        {
+            *source = new.to_owned();
+            if i.name == old && free {
+                i.name = new.to_owned();
+            }
+        }
     }
     Ok(())
 }
@@ -162,6 +199,7 @@ pub fn delete_scene(cfg: &mut Config, name: &str) -> Result<()> {
     let used = |n: &str| cfg.scenes.iter().any(|s| s.items.iter().any(|i| i.source == n));
     let orphans: Vec<String> = removed.items.iter().map(|i| i.source.clone()).filter(|n| !used(n)).collect();
     cfg.sources.retain(|s| !orphans.contains(&s.name));
+    sync_media_audio(cfg);
     if cfg.current_scene == name {
         cfg.current_scene = cfg.scenes[pos.min(cfg.scenes.len() - 1)].name.clone();
     }
@@ -259,6 +297,7 @@ impl Layout {
     pub fn apply(self, c: &mut Config) {
         c.scenes = self.scenes;
         c.sources = self.sources;
+        sync_media_audio(c);
         if c.scene(&c.current_scene).is_none()
             && let Some(first) = c.scenes.first()
         {
@@ -455,5 +494,20 @@ mod tests {
         later.scenes.retain(|s| s.name != "Otra");
         later.apply(&mut c);
         assert_eq!(c.current_scene, c.scenes[0].name);
+    }
+
+    #[test]
+    fn multimedia_con_su_audio() {
+        use crate::config::{AudioKind, SourceKind};
+        let mut c = cfg();
+        let n =
+            add_source(&mut c, "Escena", SourceConfig { name: "Intro".into(), kind: SourceKind::Media { path: "C:\\intro.mp4".into(), looping: false } }, (0.0, 0.0, 10.0, 10.0))
+                .unwrap();
+        assert!(c.audio.inputs.iter().any(|i| i.name == "Intro" && i.kind == AudioKind::Media { source: n.clone() }));
+        rename_source(&mut c, "Intro", "Alerta").unwrap();
+        assert!(c.audio.inputs.iter().any(|i| i.name == "Alerta" && i.kind == AudioKind::Media { source: "Alerta".into() }));
+        let i = c.scene("Escena").unwrap().items.len() - 1;
+        remove_item(&mut c, "Escena", i).unwrap();
+        assert!(!c.audio.inputs.iter().any(|i| matches!(i.kind, AudioKind::Media { .. })));
     }
 }

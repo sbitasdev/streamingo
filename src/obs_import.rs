@@ -83,6 +83,7 @@ impl<'a> Obs<'a> {
             }
             "dshow_input" => st["resolution"].as_str().and_then(|r| r.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((1920.0, 1080.0)),
             "scene" => self.scene_size(name),
+            "ffmpeg_source" => obs_media_path(st).and_then(|p| crate::sources::media_size(&p)).map_or(self.canvas, |(w, h)| (w as f32, h as f32)),
             id if is_text(id) => {
                 let (text, file, style, extents) = obs_text(id, st);
                 extents
@@ -254,6 +255,13 @@ impl<'a> Obs<'a> {
                 let c = st["color"].as_u64().unwrap_or(0xFFFFFFFF) as u32; // ABGR
                 SourceKind::Color { bgra: [(c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8] }
             }
+            "ffmpeg_source" => match obs_media_path(st) {
+                Some(path) => SourceKind::Media { path, looping: st["looping"].as_bool().unwrap_or(false) },
+                None => {
+                    self.warnings.push(format!("«{name}»: multimedia sin archivo; se omite"));
+                    return None;
+                }
+            },
             id if is_text(id) => {
                 let (text, file, style, extents) = obs_text(id, st);
                 let (width, height) = match extents {
@@ -323,6 +331,15 @@ fn obs_text(id: &str, st: &Value) -> (String, Option<String>, crate::text::TextS
     (st["text"].as_str().unwrap_or("").to_owned(), file, style, extents)
 }
 
+/// Archivo (o dirección de red) de una fuente multimedia de OBS.
+fn obs_media_path(st: &Value) -> Option<String> {
+    if st["is_local_file"].as_bool() == Some(false) {
+        st["input"].as_str().filter(|s| !s.is_empty()).map(str::to_owned)
+    } else {
+        st["local_file"].as_str().filter(|s| !s.is_empty()).map(|f| f.replace('/', "\\"))
+    }
+}
+
 fn is_text(id: &str) -> bool {
     id.starts_with("text_gdiplus") || id.starts_with("text_ft2_source")
 }
@@ -337,6 +354,11 @@ fn obs_filters(src: &Value) -> Vec<(&str, &Value, &str)> {
         .map(|f| (f["id"].as_str().unwrap_or(""), &f["settings"], f["name"].as_str().unwrap_or("")))
         .collect()
 }
+
+/// Filtros de audio y de vídeo que NoOBS entiende: una fuente multimedia tiene de los dos
+/// y cada lado no avisa de los del otro.
+const AUDIO_FILTERS: [&str; 6] = ["noise_suppress_filter", "noise_suppress_filter_v2", "noise_gate_filter", "compressor_filter", "gain_filter", "limiter_filter"];
+const VIDEO_FILTERS: [&str; 4] = ["chroma_key_filter", "chroma_key_filter_v2", "color_filter", "color_filter_v2"];
 
 fn warn_once(warnings: &mut Vec<String>, w: String) {
     if !warnings.contains(&w) {
@@ -379,6 +401,7 @@ fn video_filters(src: &Value, warnings: &mut Vec<String>) -> (crate::compositor:
                     warn_once(warnings, format!("«{name}»: el giro de tono de «{fname}» aún no está en NoOBS"));
                 }
             }
+            _ if AUDIO_FILTERS.contains(&id) => {}
             _ => warn_once(warnings, format!("«{name}»: el filtro «{fname}» ({id}) aún no está en NoOBS; se omite")),
         }
     }
@@ -400,6 +423,9 @@ fn audio_filters(src: &Value, warnings: &mut Vec<String>) -> (crate::audio_fx::A
             "gain_filter" => gain += num("db", 0.0),
             // NoOBS ya limita la mezcla final.
             "limiter_filter" => {}
+            _ if VIDEO_FILTERS.contains(&id) => {}
+            // Los de vídeo que no conoce ya avisan desde la imagen; aquí solo los de audio.
+            _ if !id.contains("audio") && !id.contains("noise") && !id.contains("vst") && !id.contains("expander") => {}
             _ => warn_once(warnings, format!("«{name}»: el filtro de audio «{fname}» ({id}) aún no está en NoOBS; se omite")),
         }
     }
@@ -596,6 +622,8 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
                 Some(exe) => AudioKind::App { exe },
                 None => continue,
             },
+            // El sonido de los vídeos que se importaron (las que no se usan no están).
+            "ffmpeg_source" if cfg.sources.iter().any(|s| s.name == name) => AudioKind::Media { source: name.to_owned() },
             _ => continue,
         };
         let vol = src["volume"].as_f64().unwrap_or(1.0).max(1e-5);
@@ -612,6 +640,7 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
             monitor: matches!(src["monitoring_type"].as_i64(), Some(1 | 2)) && !kind_is_desktop,
         });
     }
+    crate::editor::sync_media_audio(&mut cfg);
     if all.iter().any(|s| s["id"] == "browser_source" && s["settings"]["reroute_audio"].as_bool() == Some(true)) {
         cfg.audio.inputs.push(AudioInputConfig {
             name: "Fuentes web".into(),
@@ -936,5 +965,68 @@ mod tests {
         let st = serde_json::json!({"from_file":true,"text_file":"C:/musica/ahora.txt","color1":0xFFFFFFFFu32,"font":{"face":"Arial","size":40}});
         let (_, file, s, ext) = obs_text("text_ft2_source_v2", &st);
         assert_eq!((file.as_deref(), s.color, ext), (Some("C:\\musica\\ahora.txt"), [255, 255, 255, 255], None));
+    }
+
+    #[test]
+    fn multimedia_de_obs() {
+        assert_eq!(obs_media_path(&serde_json::json!({"local_file":"C:/clips/intro.mp4","is_local_file":true})).as_deref(), Some("C:\\clips\\intro.mp4"));
+        assert_eq!(obs_media_path(&serde_json::json!({"input":"https://x/y.m3u8","is_local_file":false})).as_deref(), Some("https://x/y.m3u8"));
+        assert_eq!(obs_media_path(&serde_json::json!({"local_file":""})), None);
+    }
+
+    /// Importación completa desde una carpeta de OBS de mentira: escenas, texto, multimedia
+    /// con su audio y filtros, micro, transición, atajos y destino.
+    #[test]
+    fn importa_una_coleccion_entera() {
+        let dir = std::env::temp_dir().join(format!("noobs-obs-{}", std::process::id()));
+        let obs = dir.join("obs-studio");
+        std::fs::create_dir_all(obs.join("basic/scenes")).unwrap();
+        std::fs::create_dir_all(obs.join("basic/profiles/Directo")).unwrap();
+        let collection = serde_json::json!({
+            "current_scene": "Juego", "current_program_scene": "Juego",
+            "current_transition": "Fade", "transition_duration": 400,
+            "scene_order": [{"name": "Juego"}, {"name": "Pausa"}],
+            "sources": [
+                {"id": "scene", "name": "Juego", "hotkeys": {"OBSBasic.SelectScene": [{"key": "OBS_KEY_1", "control": true}]},
+                 "settings": {"items": [
+                    {"name": "Título", "visible": true, "pos": {"x": 10, "y": 20}, "scale": {"x": 1, "y": 1}, "bounds_type": 0, "rot": 0.0},
+                    {"name": "Intro", "visible": true, "pos": {"x": 0, "y": 0}, "scale": {"x": 1, "y": 1}, "bounds_type": 2, "bounds": {"x": 1920, "y": 1080}}]}},
+                {"id": "scene", "name": "Pausa", "settings": {"items": [{"name": "Título", "visible": true, "pos": {"x": 0, "y": 0}}]}},
+                {"id": "text_gdiplus_v3", "name": "Título", "settings": {"text": "Hola", "extents": true, "extents_cx": 400, "extents_cy": 80, "font": {"face": "Arial", "size": 48}}},
+                {"id": "ffmpeg_source", "name": "Intro", "volume": 0.5, "settings": {"local_file": "C:/v/intro.mp4", "looping": true},
+                 "filters": [{"id": "gain_filter", "name": "Ganancia", "settings": {"db": 3.0}}, {"id": "chroma_key_filter_v2", "name": "Croma", "settings": {}}]},
+                {"id": "wasapi_input_capture", "name": "Mic", "settings": {"device_id": "default"},
+                 "filters": [{"id": "noise_suppress_filter_v2", "name": "Ruido", "settings": {}}]}
+            ]
+        });
+        std::fs::write(obs.join("basic/scenes/Mi colección.json"), collection.to_string()).unwrap();
+        std::fs::write(
+            obs.join("basic/profiles/Directo/basic.ini"),
+            "[Video]\nBaseCX=1920\nBaseCY=1080\nFPSCommon=60\n[Hotkeys]\nOBSBasic.StartStreaming={\"bindings\":[{\"control\":true,\"key\":\"OBS_KEY_F9\"}]}\n",
+        )
+        .unwrap();
+        std::fs::write(obs.join("basic/profiles/Directo/service.json"), r#"{"settings":{"service":"Twitch","server":"auto","key":"live_123"}}"#).unwrap();
+        // SAFETY: solo este test lee APPDATA.
+        unsafe { std::env::set_var("APPDATA", &dir) };
+        let imp = import("Mi colección", "Directo").unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let c = &imp.config;
+        assert_eq!(c.scenes.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Juego", "Pausa"]);
+        assert_eq!((c.video.transition, c.video.transition_ms), (crate::transition::TransitionKind::Fade, 400));
+        let title = c.sources.iter().find(|s| s.name == "Título").unwrap();
+        assert!(matches!(&title.kind, SourceKind::Text { text, width: 400, height: 80, .. } if text == "Hola"));
+        assert!(matches!(&c.sources.iter().find(|s| s.name == "Intro").unwrap().kind, SourceKind::Media { path, looping: true } if path == "C:\\v\\intro.mp4"));
+        let juego = c.scene("Juego").unwrap();
+        assert_eq!((juego.items[0].x, juego.items[0].y, juego.items[0].w), (10.0, 20.0, 400.0));
+        assert!(juego.items[1].filters.chroma.is_some(), "el croma del vídeo va al elemento");
+        let intro = c.audio.inputs.iter().find(|i| i.name == "Intro").unwrap();
+        assert_eq!(intro.kind, AudioKind::Media { source: "Intro".into() });
+        assert!((intro.gain_db - (-6.0206 + 3.0)).abs() < 0.01, "{}", intro.gain_db);
+        assert!(c.audio.inputs.iter().find(|i| i.name == "Mic").unwrap().filters.denoise);
+        let keys: Vec<&str> = c.hotkeys.iter().map(|h| h.keys.as_str()).collect();
+        assert_eq!(keys, ["Ctrl+1", "Ctrl+F9"]);
+        assert_eq!(c.destinations.len(), 1);
+        assert_eq!(imp.keys.len(), 1);
+        assert!(imp.warnings.is_empty(), "{:?}", imp.warnings);
     }
 }

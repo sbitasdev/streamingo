@@ -106,6 +106,9 @@ struct Inner {
     source_errors: Mutex<HashMap<String, String>>,
     /// Con qué ajustes se abrió cada fuente: si cambian (otra URL, otra ventana), se reabre.
     opened_kinds: Mutex<HashMap<String, SourceKind>>,
+    /// Búfer de audio de cada fuente multimedia (por nombre): lo llena la fuente y lo lee el
+    /// mezclador como una entrada más. Existe aunque la fuente esté cerrada.
+    media_audio: Mutex<HashMap<String, Arc<audio::SourceBuffer>>>,
     /// La repetición la encendió el directo (y la apagará al terminar).
     replay_auto: AtomicBool,
     transition: Mutex<TransitionState>,
@@ -155,6 +158,7 @@ impl Engine {
             record_since: Mutex::new(None),
             source_errors: Mutex::new(HashMap::new()),
             opened_kinds: Mutex::new(HashMap::new()),
+            media_audio: Mutex::new(HashMap::new()),
             replay_auto: AtomicBool::new(false),
             transition: Mutex::new(TransitionState::default()),
         });
@@ -232,6 +236,11 @@ impl Engine {
     pub fn source_size(&self, name: &str) -> Option<(u32, u32)> {
         let src = self.inner.sources.read().get(name).cloned()?;
         src.frame().map(|(t, _)| crate::gpu::texture_size(&t))
+    }
+
+    /// Vuelve a abrir una fuente: una multimedia empieza desde el principio.
+    pub fn restart_source(&self, name: &str) {
+        self.inner.restart_source(name);
     }
 
     /// Por qué no se ve una fuente, si falla al abrir.
@@ -518,6 +527,12 @@ impl Inner {
                 continue;
             }
             let kind = match &input.kind {
+                AudioKind::Media { source } => {
+                    let src = AudioSource::external(input_label(&input.kind), self.media_buffer(source));
+                    apply_input(&src.buffer, input);
+                    list.push((input.name.clone(), src));
+                    continue;
+                }
                 AudioKind::Mic { device } => audio::Input::Mic(device.clone()),
                 AudioKind::Desktop => audio::Input::Desktop,
                 AudioKind::App { exe } => audio::Input::App(exe.clone()),
@@ -564,11 +579,23 @@ impl Inner {
         }
     }
 
+    fn media_buffer(&self, source: &str) -> Arc<audio::SourceBuffer> {
+        self.media_audio.lock().entry(source.to_owned()).or_default().clone()
+    }
+
+    /// Vuelve a abrir una fuente (una multimedia empieza desde el principio).
+    fn restart_source(&self, name: &str) {
+        let old = self.sources.write().remove(name);
+        drop(old);
+        self.open_missing_sources();
+    }
+
     fn open_missing_sources(&self) {
         let cfg = self.config.read().clone();
         // Lo que se ve ahora mismo: las fuentes web con «shutdown» solo viven mientras tanto.
         let on_screen: Vec<&str> = cfg.scene(&cfg.current_scene).map(|s| s.items.iter().filter(|i| i.visible).map(|i| i.source.as_str()).collect()).unwrap_or_default();
-        let lazy = |s: &crate::config::SourceConfig| matches!(s.kind, SourceKind::Web { shutdown: true, .. }) && !on_screen.contains(&s.name.as_str());
+        // Las multimedia también: solo suenan mientras se ven y empiezan de cero al aparecer.
+        let lazy = |s: &crate::config::SourceConfig| matches!(s.kind, SourceKind::Web { shutdown: true, .. } | SourceKind::Media { .. }) && !on_screen.contains(&s.name.as_str());
         self.sources.write().retain(|name, _| !cfg.sources.iter().any(|s| &s.name == name && lazy(s)));
         {
             let kinds = self.opened_kinds.lock();
@@ -592,6 +619,7 @@ impl Inner {
                     SourceKind::Image { path } => Arc::from(sources::image_source(&self.gpu, path)?),
                     SourceKind::Color { bgra } => Arc::from(sources::color_source(&self.gpu, *bgra)?),
                     SourceKind::Web { url, width, height, css, .. } => Arc::new(crate::web::WebSource::open(&self.gpu, url, *width, *height, css.as_deref())?),
+                    SourceKind::Media { path, looping } => Arc::new(sources::media_source(&self.gpu, path, *looping, self.media_buffer(&s.name))?),
                     SourceKind::Text { text, file, style, width, height } => Arc::new(sources::text_source(&self.gpu, text, file.as_deref(), style, *width, *height)?),
                 })
             })();
@@ -906,6 +934,7 @@ fn input_label(kind: &AudioKind) -> String {
         AudioKind::Desktop => audio::Input::Desktop.label(),
         AudioKind::App { exe } => audio::Input::App(exe.clone()).label(),
         AudioKind::Web => audio::Input::Process(0).label(),
+        AudioKind::Media { source } => format!("multimedia {source}"),
     }
 }
 

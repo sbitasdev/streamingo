@@ -78,6 +78,10 @@ pub enum AudioKind {
     },
     /// El sonido de las fuentes web (alertas, música de los overlays).
     Web,
+    /// El sonido de una fuente multimedia (vídeo o audio de un archivo).
+    Media {
+        source: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -140,6 +144,15 @@ pub enum SourceKind {
         /// se ve en la escena activa (ahorra memoria y conexiones).
         #[serde(default)]
         shutdown: bool,
+    },
+    /// Vídeo o audio de un archivo (mp4, mkv, mov, webm, mp3…). Solo suena y se mueve
+    /// mientras se ve en la escena activa, y empieza desde el principio cada vez que
+    /// aparece (como «Reiniciar cuando se active» de OBS). Su sonido es la entrada de
+    /// audio `AudioKind::Media` con su nombre.
+    Media {
+        path: String,
+        #[serde(default = "yes")]
+        looping: bool,
     },
     /// Texto escrito o leído de un archivo (se vuelve a leer cuando cambia), dentro de
     /// una caja fija de `width`×`height`: si el texto crece no se estira, se parte en líneas.

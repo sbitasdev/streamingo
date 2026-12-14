@@ -82,6 +82,20 @@ impl SourceBuffer {
         }
     }
 
+    /// Deja muestras (estéreo intercalado a 48 kHz) desde fuera de WASAPI: el audio de un
+    /// archivo multimedia. Igual que la captura: nivel, copia para los cascos y tope.
+    pub fn push(&self, s: &[f32]) {
+        let peak = s.iter().fold(0f32, |m, v| m.max(v.abs()));
+        let mut q = self.samples.lock();
+        q.extend(s);
+        self.feed_monitor(s.iter().copied());
+        let keep = MAX_BUFFERED_FRAMES + self.delay_frames.load(Ordering::Relaxed) as usize;
+        let excess = q.len().saturating_sub(keep * CHANNELS);
+        q.drain(..excess);
+        drop(q);
+        self.peak.store(peak.to_bits(), Ordering::Relaxed);
+    }
+
     /// Copia para el monitor (solo si se está escuchando esta entrada).
     fn feed_monitor(&self, s: impl Iterator<Item = f32>) {
         if !self.monitor.load(Ordering::Relaxed) {
@@ -146,6 +160,13 @@ impl AudioSource {
             })
             .expect("hilo de audio");
         Self { label, buffer, stop, thread: Some(thread) }
+    }
+}
+
+impl AudioSource {
+    /// Entrada sin captura propia: otro (una fuente multimedia) llena `buffer`.
+    pub fn external(label: String, buffer: Arc<SourceBuffer>) -> Self {
+        Self { label, buffer, stop: Arc::new(AtomicBool::new(false)), thread: None }
     }
 }
 

@@ -2129,6 +2129,10 @@ const MENU_CSS: u32 = 1510;
 const MENU_SHUTDOWN: u32 = 1511;
 const MENU_CHAT_OVERLAY: u32 = 1303;
 const MENU_TEXT: u32 = 1304;
+const MENU_MEDIA: u32 = 1305;
+const MENU_MEDIA_LOOP: u32 = 1540;
+const MENU_MEDIA_RESTART: u32 = 1541;
+const MEDIA_FILTER: &str = "Vídeo y audio\0*.mp4;*.mkv;*.mov;*.webm;*.avi;*.wmv;*.m4v;*.mp3;*.wav;*.m4a;*.aac;*.flac;*.ogg;*.wma\0Todos\0*.*\0\0";
 const MENU_TEXT_FONT: u32 = 1512;
 const MENU_TEXT_COLOR: u32 = 1513;
 const MENU_TEXT_OUTLINE: u32 = 1514;
@@ -2561,6 +2565,7 @@ impl App {
             menu_add(add, MENU_IMAGE, "Imagen…", true);
             menu_add(add, MENU_COLOR, "Color…", true);
             menu_add(add, MENU_TEXT, "Texto…", true);
+            menu_add(add, MENU_MEDIA, "Vídeo o audio (archivo)…", true);
             menu_add(add, MENU_WEB, "Página web (overlay)…", true);
             menu_add(add, MENU_CHAT_OVERLAY, "Chat en pantalla (Twitch + Kick)", self.overlay.is_some());
             if !existing.is_empty() {
@@ -2574,9 +2579,19 @@ impl App {
             menu_sub(menu, add, "Añadir");
             let has = current.is_some();
             menu_sep(menu);
-            let props = matches!(kind, Some(SourceKind::Web { .. } | SourceKind::Window { .. } | SourceKind::Image { .. } | SourceKind::Color { .. } | SourceKind::Text { .. }));
+            let props = matches!(
+                kind,
+                Some(SourceKind::Web { .. } | SourceKind::Window { .. } | SourceKind::Image { .. } | SourceKind::Color { .. } | SourceKind::Text { .. } | SourceKind::Media { .. })
+            );
             let is_text = matches!(kind, Some(SourceKind::Text { .. }));
             menu_add(menu, MENU_PROPS, if is_text { "Cambiar el texto…" } else { "Propiedades…" }, props);
+            if let Some(SourceKind::Media { looping, .. }) = &kind {
+                menu_add(menu, MENU_MEDIA_RESTART, "Reiniciar", true);
+                menu_add(menu, MENU_MEDIA_LOOP, "Repetir en bucle", true);
+                if *looping {
+                    let _ = CheckMenuItem(menu, MENU_MEDIA_LOOP, MF_CHECKED.0);
+                }
+            }
             if let Some(SourceKind::Text { file, style, .. }) = &kind {
                 let tm = CreatePopupMenu().unwrap_or_default();
                 menu_add(tm, MENU_TEXT_FONT, &format!("Letra… ({}, {} px)", style.font, style.size), true);
@@ -2705,6 +2720,27 @@ impl App {
                     let rect = ((canvas.0 as f32 - w as f32) / 2.0, (canvas.1 as f32 - h as f32) / 2.0, w as f32, h as f32);
                     let name = short(text.lines().next().unwrap_or("Texto"), 24);
                     add_new(self, SourceConfig { name, kind: SourceKind::Text { text, file: None, style, width: w, height: h } }, rect)?;
+                }
+                MENU_MEDIA => {
+                    let Some(path) = pick_file(self.hwnd, MEDIA_FILTER) else { return Ok(()) };
+                    // Solo audio (mp3…): no se ve nada, pero tiene que estar en la escena para sonar.
+                    let rect = match crate::sources::media_size(&path) {
+                        Some((w, h)) if w <= canvas.0 && h <= canvas.1 => (((canvas.0 - w) / 2) as f32, ((canvas.1 - h) / 2) as f32, w as f32, h as f32),
+                        Some(size) => editor::fit(canvas, size),
+                        None => (0.0, 0.0, canvas.0 as f32, canvas.1 as f32),
+                    };
+                    let stem = std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Multimedia".into());
+                    add_new(self, SourceConfig { name: stem, kind: SourceKind::Media { path, looping: true } }, rect)?;
+                }
+                MENU_MEDIA_RESTART => self.engine.restart_source(&current.clone().unwrap().source),
+                MENU_MEDIA_LOOP => {
+                    let name = current.clone().unwrap().source;
+                    self.edit(|c| {
+                        if let Some(SourceKind::Media { looping, .. }) = c.sources.iter_mut().find(|s| s.name == name).map(|s| &mut s.kind) {
+                            *looping = !*looping;
+                        }
+                        Ok(())
+                    })?;
                 }
                 MENU_TEXT_FONT | MENU_TEXT_COLOR | MENU_TEXT_OUTLINE | MENU_TEXT_FILE | MENU_TEXT_BOX | MENU_TEXT_ALIGN..=1519 => {
                     self.text_menu(&current.clone().unwrap().source, cmd)?;
@@ -2957,6 +2993,10 @@ impl App {
             SourceKind::Color { bgra } => {
                 let Some(bgra) = pick_color(self.hwnd, bgra) else { return Ok(()) };
                 SourceKind::Color { bgra }
+            }
+            SourceKind::Media { looping, .. } => {
+                let Some(path) = pick_file(self.hwnd, MEDIA_FILTER) else { return Ok(()) };
+                SourceKind::Media { path, looping }
             }
             SourceKind::Text { file: Some(_), .. } => return self.text_menu(name, MENU_TEXT_FILE),
             SourceKind::Text { text, file: None, style, width, height } => {
