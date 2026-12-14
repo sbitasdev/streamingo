@@ -1124,9 +1124,10 @@ impl App {
         if e.is_replay_active() {
             parts.push("REPETICIÓN lista".into());
         }
-        if let Some((since, _)) = e.record_since() {
-            let s = since.elapsed().as_secs();
-            parts.push(format!("GRABANDO {:02}:{:02}", s / 60, s % 60));
+        if let Some(d) = e.record_duration() {
+            let s = d.as_secs();
+            let what = if e.is_recording_paused() { "GRABACIÓN EN PAUSA" } else { "GRABANDO" };
+            parts.push(format!("{what} {:02}:{:02}", s / 60, s % 60));
         }
         if let Some(sel) = self.preview.as_ref().and_then(|p| p.selected) {
             let cfg = e.config();
@@ -2223,6 +2224,8 @@ const MENU_HOTKEY: u32 = 2100;
 const MENU_REPLAY_TOGGLE: u32 = 2101;
 const MENU_REPLAY_SAVE: u32 = 2102;
 const MENU_REPLAY_HOTKEY: u32 = 2103;
+const MENU_RECORD_PAUSE: u32 = 2104;
+const MENU_RECORD_PAUSE_HOTKEY: u32 = 2105;
 const MAX_MENU_ITEMS: usize = 40;
 
 /// Texto de la fila `i` de un LISTBOX.
@@ -3812,6 +3815,11 @@ impl App {
             let menu = CreatePopupMenu().unwrap_or_default();
             menu_add(menu, MENU_HOTKEY, &format!("Atajo de teclado…{}", keys.map(|k| format!(" ({k})")).unwrap_or_default()), true);
             if is_record {
+                let recording = self.engine.is_recording();
+                let paused = self.engine.is_recording_paused();
+                menu_add(menu, MENU_RECORD_PAUSE, if paused { "Reanudar la grabación" } else { "Pausar la grabación" }, recording);
+                let pause_keys = self.hotkey_for(&HotkeyAction::ToggleRecordPause);
+                menu_add(menu, MENU_RECORD_PAUSE_HOTKEY, &format!("Atajo para pausar…{}", pause_keys.map(|k| format!(" ({k})")).unwrap_or_default()), true);
                 menu_sep(menu);
                 let secs = self.engine.config().recording.replay_secs;
                 menu_add(menu, MENU_REPLAY_TOGGLE, &format!("Repetición instantánea ({secs} s en memoria)"), true);
@@ -3835,6 +3843,8 @@ impl App {
                 Ok(())
             }
             MENU_REPLAY_HOTKEY => self.ask_hotkey(HotkeyAction::SaveReplay),
+            MENU_RECORD_PAUSE => self.engine.set_recording_paused(!self.engine.is_recording_paused()),
+            MENU_RECORD_PAUSE_HOTKEY => self.ask_hotkey(HotkeyAction::ToggleRecordPause),
             _ => Ok(()),
         };
         if let Err(e) = result {
@@ -3897,6 +3907,11 @@ impl App {
                     } else {
                         engine.start_recording()?;
                     }
+                }
+                HotkeyAction::ToggleRecordPause => {
+                    let paused = !engine.is_recording_paused();
+                    engine.set_recording_paused(paused)?;
+                    self.flash(if paused { "Grabación en pausa" } else { "Grabación reanudada" });
                 }
                 HotkeyAction::SaveReplay => self.save_replay(),
             }

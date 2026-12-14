@@ -14,10 +14,16 @@ pub struct Hotkey {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum HotkeyAction {
-    Scene { scene: String },
-    ToggleMute { input: String },
+    Scene {
+        scene: String,
+    },
+    ToggleMute {
+        input: String,
+    },
     ToggleStream,
     ToggleRecord,
+    /// Pausar o reanudar la grabación.
+    ToggleRecordPause,
     SaveReplay,
 }
 
@@ -28,6 +34,7 @@ impl HotkeyAction {
             Self::ToggleMute { input } => format!("silenciar «{input}»"),
             Self::ToggleStream => "emitir / terminar".into(),
             Self::ToggleRecord => "grabar / parar".into(),
+            Self::ToggleRecordPause => "pausar / reanudar la grabación".into(),
             Self::SaveReplay => "guardar repetición".into(),
         }
     }

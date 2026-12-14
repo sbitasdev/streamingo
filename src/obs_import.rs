@@ -540,6 +540,7 @@ fn obs_hotkeys(all: &[Value], cfg: &Config, ini: &str, warnings: &mut Vec<String
     let profile = [
         (HotkeyAction::ToggleStream, ["OBSBasic.StartStreaming", "OBSBasic.StopStreaming"]),
         (HotkeyAction::ToggleRecord, ["OBSBasic.StartRecording", "OBSBasic.StopRecording"]),
+        (HotkeyAction::ToggleRecordPause, ["OBSBasic.PauseRecording", "OBSBasic.UnpauseRecording"]),
         (HotkeyAction::SaveReplay, ["ReplayBuffer.Save", ""]),
     ];
     for (action, keys) in profile {

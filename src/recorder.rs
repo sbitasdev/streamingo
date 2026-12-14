@@ -18,6 +18,67 @@ const AUDIO_TRACK: u32 = 2;
 pub struct Recorder {
     tx: Option<Sender<MediaPacket>>,
     thread: Option<JoinHandle<Result<PathBuf>>>,
+    gate: parking_lot::Mutex<PauseGate>,
+}
+
+/// Pausa de la grabación sin cortar el archivo: mientras dura no pasa ningún paquete; al
+/// reanudar se espera al siguiente keyframe y las marcas de tiempo se corren lo que duró
+/// la pausa, así el archivo sigue sin huecos (como «Pausar grabación» de OBS).
+#[derive(Debug)]
+pub struct PauseGate {
+    paused: bool,
+    /// Reanudada, a la espera de un keyframe para seguir.
+    waiting_key: bool,
+    /// Lo que se resta a las marcas de tiempo (lo que han durado las pausas).
+    offset: u32,
+    /// Última marca de vídeo que salió (ya corrida).
+    last_video: Option<u32>,
+    frame_ms: u32,
+}
+
+impl PauseGate {
+    pub fn new(fps: u32) -> Self {
+        Self { paused: false, waiting_key: false, offset: 0, last_video: None, frame_ms: (1000 / fps.max(1)).max(1) }
+    }
+
+    pub fn set_paused(&mut self, paused: bool) {
+        if paused == self.paused {
+            return;
+        }
+        self.paused = paused;
+        if !paused {
+            self.waiting_key = true;
+        }
+    }
+
+    /// El paquete tal como debe ir al archivo, o None si no va.
+    pub fn filter(&mut self, p: &MediaPacket) -> Option<MediaPacket> {
+        if p.is_header {
+            return Some(p.clone());
+        }
+        if self.paused {
+            return None;
+        }
+        if self.waiting_key {
+            if p.kind != PacketKind::Video || !p.keyframe {
+                return None;
+            }
+            // El keyframe va justo un frame después del último que salió.
+            if let Some(last) = self.last_video {
+                self.offset = p.timestamp_ms.saturating_sub(last + self.frame_ms);
+            }
+            self.waiting_key = false;
+        }
+        if p.timestamp_ms < self.offset {
+            return None; // audio de antes de reanudar que llega tarde
+        }
+        let mut out = p.clone();
+        out.timestamp_ms -= self.offset;
+        if p.kind == PacketKind::Video {
+            self.last_video = Some(out.timestamp_ms);
+        }
+        Some(out)
+    }
 }
 
 impl Recorder {
@@ -33,13 +94,19 @@ impl Recorder {
             m.finish()?;
             Ok(path)
         })?;
-        Ok(Self { tx: Some(tx), thread: Some(thread) })
+        Ok(Self { tx: Some(tx), thread: Some(thread), gate: parking_lot::Mutex::new(PauseGate::new(fps)) })
     }
 
     pub fn push(&self, p: &MediaPacket) {
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(p.clone());
+        if let Some(tx) = &self.tx
+            && let Some(p) = self.gate.lock().filter(p)
+        {
+            let _ = tx.send(p);
         }
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.gate.lock().set_paused(paused);
     }
 
     /// Cierra el archivo y devuelve su ruta.
@@ -468,5 +535,30 @@ mod tests {
         // El primer tfdt de vídeo empieza en 0 (relativo al primer keyframe).
         let tfdt = find(&out, b"tfdt")[0];
         assert_eq!(&out[tfdt + 12..tfdt + 20], &0u64.to_be_bytes());
+    }
+
+    #[test]
+    fn pausa_sin_huecos() {
+        let pkt = |kind, ts, key| MediaPacket { kind, timestamp_ms: ts, keyframe: key, is_header: false, data: Bytes::from_static(b"x") };
+        let mut g = PauseGate::new(50); // 20 ms por frame
+        assert_eq!(g.filter(&pkt(PacketKind::Video, 0, true)).unwrap().timestamp_ms, 0);
+        assert_eq!(g.filter(&pkt(PacketKind::Video, 20, false)).unwrap().timestamp_ms, 20);
+        assert!(g.filter(&pkt(PacketKind::Audio, 21, false)).is_some());
+        g.set_paused(true);
+        assert!(g.filter(&pkt(PacketKind::Video, 40, true)).is_none());
+        assert!(g.filter(&pkt(PacketKind::Audio, 41, false)).is_none());
+        g.set_paused(false);
+        // Tras reanudar: nada hasta un keyframe.
+        assert!(g.filter(&pkt(PacketKind::Video, 5000, false)).is_none());
+        assert!(g.filter(&pkt(PacketKind::Audio, 5001, false)).is_none());
+        // El keyframe sale justo después del último frame (20 + 20).
+        assert_eq!(g.filter(&pkt(PacketKind::Video, 5020, true)).unwrap().timestamp_ms, 40);
+        assert_eq!(g.filter(&pkt(PacketKind::Audio, 5021, false)).unwrap().timestamp_ms, 41);
+        assert_eq!(g.filter(&pkt(PacketKind::Video, 5040, false)).unwrap().timestamp_ms, 60);
+        // Las cabeceras pasan siempre.
+        g.set_paused(true);
+        let mut h = pkt(PacketKind::Video, 0, false);
+        h.is_header = true;
+        assert!(g.filter(&h).is_some());
     }
 }

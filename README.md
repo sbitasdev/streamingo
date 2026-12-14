@@ -41,7 +41,8 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
 - **Bitrate adaptativo**: si tu subida no da abasto, baja la calidad en vez de cortarse y la recupera sola cuando la
   conexión se despeja. Probado contra un receptor limitado a 3000 kbps: de 6000 baja a unos 3000 sin perder frames.
   Afecta también a la grabación mientras dure; se apaga en **Ajustes**.
-- **Grabación** a MP4 sin recodificar, que sigue siendo reproducible si se corta la luz.
+- **Grabación** a MP4 sin recodificar, que sigue siendo reproducible si se corta la luz. Se puede **pausar** (clic
+  derecho en **Grabar**, con atajo o desde obs-websocket) sin cortar el archivo ni dejar huecos.
 - **Repetición instantánea**: los últimos 30 s del directo en memoria (se activa sola al emitir) y un atajo para
   guardarlos como clip MP4. Clic derecho en **Grabar** para activarla, guardarla o ponerle atajo.
 - **Atajos de teclado globales**, que funcionan con el juego delante: escena, silenciar, emitir, grabar y guardar

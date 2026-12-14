@@ -519,9 +519,18 @@ fn request(engine: &Engine, kind: &str, data: &Value) -> ReqResult {
         }
         "GetRecordStatus" => {
             let rec = engine.record_since();
-            let ms = duration_ms(rec.as_ref().map(|r| r.0));
+            let ms = engine.record_duration().map_or(0, |d| d.as_millis() as u64);
             let bytes = rec.as_ref().and_then(|r| std::fs::metadata(&r.1).ok()).map(|m| m.len()).unwrap_or(0);
-            Ok(json!({ "outputActive": rec.is_some(), "outputPaused": false, "outputTimecode": timecode(ms), "outputDuration": ms, "outputBytes": bytes }))
+            Ok(json!({ "outputActive": rec.is_some(), "outputPaused": engine.is_recording_paused(), "outputTimecode": timecode(ms), "outputDuration": ms, "outputBytes": bytes }))
+        }
+        "PauseRecord" | "ResumeRecord" | "ToggleRecordPause" => {
+            let paused = match kind {
+                "PauseRecord" => true,
+                "ResumeRecord" => false,
+                _ => !engine.is_recording_paused(),
+            };
+            engine.set_recording_paused(paused).map_err(|e| (INVALID_STATE, format!("{e:#}")))?;
+            Ok(Value::Null)
         }
         "StartRecord" => {
             engine.start_recording().map_err(|e| (INVALID_STATE, format!("{e:#}")))?;
@@ -575,6 +584,10 @@ fn event_json(engine: &Engine, ev: &Event) -> Option<(u32, &'static str, Value)>
         Event::StreamStopped => (SUB_OUTPUTS, "StreamStateChanged", json!({ "outputActive": false, "outputState": "OBS_WEBSOCKET_OUTPUT_STOPPED" })),
         Event::RecordStarted(p) => (SUB_OUTPUTS, "RecordStateChanged", json!({ "outputActive": true, "outputState": "OBS_WEBSOCKET_OUTPUT_STARTED", "outputPath": p })),
         Event::RecordStopped(p) => (SUB_OUTPUTS, "RecordStateChanged", json!({ "outputActive": false, "outputState": "OBS_WEBSOCKET_OUTPUT_STOPPED", "outputPath": p })),
+        Event::RecordPaused(paused) => {
+            let state = if *paused { "OBS_WEBSOCKET_OUTPUT_PAUSED" } else { "OBS_WEBSOCKET_OUTPUT_RESUMED" };
+            (SUB_OUTPUTS, "RecordStateChanged", json!({ "outputActive": true, "outputState": state }))
+        }
         Event::ReplayStarted => (SUB_OUTPUTS, "ReplayBufferStateChanged", json!({ "outputActive": true, "outputState": "OBS_WEBSOCKET_OUTPUT_STARTED" })),
         Event::ReplayStopped => (SUB_OUTPUTS, "ReplayBufferStateChanged", json!({ "outputActive": false, "outputState": "OBS_WEBSOCKET_OUTPUT_STOPPED" })),
         Event::ReplaySaved(p) => (SUB_OUTPUTS, "ReplayBufferSaved", json!({ "savedReplayPath": p })),

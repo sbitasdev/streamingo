@@ -40,6 +40,7 @@ pub enum Event {
     StreamStopped,
     RecordStarted(String),
     RecordStopped(String),
+    RecordPaused(bool),
     ReplayStarted,
     ReplayStopped,
     ReplaySaved(String),
@@ -102,6 +103,8 @@ struct Inner {
     stop: AtomicBool,
     stream_since: Mutex<Option<Instant>>,
     record_since: Mutex<Option<(Instant, String)>>,
+    /// Pausa de la grabación: desde cuándo (si está en pausa) y lo que suman las anteriores.
+    record_pause: Mutex<(Option<Instant>, Duration)>,
     /// Último error de cada fuente que no abre: solo se registra cuando cambia.
     source_errors: Mutex<HashMap<String, String>>,
     /// Con qué ajustes se abrió cada fuente: si cambian (otra URL, otra ventana), se reabre.
@@ -160,6 +163,7 @@ impl Engine {
             stop: AtomicBool::new(false),
             stream_since: Mutex::new(None),
             record_since: Mutex::new(None),
+            record_pause: Mutex::new((None, Duration::ZERO)),
             source_errors: Mutex::new(HashMap::new()),
             opened_kinds: Mutex::new(HashMap::new()),
             media_audio: Mutex::new(HashMap::new()),
@@ -341,6 +345,36 @@ impl Engine {
         self.inner.record_since.lock().clone()
     }
 
+    /// Lo grabado hasta ahora, sin contar las pausas.
+    pub fn record_duration(&self) -> Option<Duration> {
+        let since = self.inner.record_since.lock().as_ref()?.0;
+        let (now_paused, before) = *self.inner.record_pause.lock();
+        let paused = before + now_paused.map_or(Duration::ZERO, |p| p.elapsed());
+        Some(since.elapsed().saturating_sub(paused))
+    }
+
+    pub fn is_recording_paused(&self) -> bool {
+        self.inner.record_pause.lock().0.is_some()
+    }
+
+    /// Pausa o reanuda la grabación (el archivo sigue siendo uno, sin huecos).
+    pub fn set_recording_paused(&self, paused: bool) -> Result<()> {
+        let session = self.inner.session.lock();
+        let rec = session.as_ref().map(|s| s.outputs.recorder.lock());
+        let Some(Some(r)) = rec.as_deref() else { bail!("no se está grabando") };
+        r.set_paused(paused);
+        let mut p = self.inner.record_pause.lock();
+        match (paused, p.0) {
+            (true, None) => p.0 = Some(Instant::now()),
+            (false, Some(since)) => *p = (None, p.1 + since.elapsed()),
+            _ => return Ok(()),
+        }
+        drop(p);
+        log::info!("grabación {}", if paused { "en pausa" } else { "reanudada" });
+        self.emit(Event::RecordPaused(paused));
+        Ok(())
+    }
+
     pub fn is_streaming(&self) -> bool {
         self.inner.session.lock().as_ref().is_some_and(|s| s.outputs.broadcaster.read().is_some())
     }
@@ -421,6 +455,7 @@ impl Engine {
         *outputs.recorder.lock() = Some(rec);
         let p = path.display().to_string();
         *self.inner.record_since.lock() = Some((Instant::now(), p.clone()));
+        *self.inner.record_pause.lock() = (None, Duration::ZERO);
         log::info!("grabando en {p}");
         self.emit(Event::RecordStarted(p.clone()));
         Ok(p)
@@ -430,6 +465,7 @@ impl Engine {
         let rec = self.inner.session.lock().as_ref().and_then(|s| s.outputs.recorder.lock().take());
         if rec.is_some() {
             *self.inner.record_since.lock() = None;
+            *self.inner.record_pause.lock() = (None, Duration::ZERO);
         }
         let path = rec.map(|r| r.finish());
         if let Some(Ok(p)) = &path {
