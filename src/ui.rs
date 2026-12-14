@@ -538,7 +538,9 @@ fn child(parent: HWND, class: PCWSTR, text: &str, style: WINDOW_STYLE, id: i32) 
             WINDOW_EX_STYLE(0),
             class,
             &wide(text),
-            WS_CHILD | WS_VISIBLE | style,
+            // Sin WS_CLIPSIBLINGS, dos controles que se solapan un instante al recolocar los
+            // paneles se pintan uno encima de otro.
+            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | style,
             0,
             0,
             10,
@@ -771,16 +773,21 @@ impl App {
         self.ui.panels.normalize();
         self.ui.save();
         self.layout();
+        // Cada control cambia de sitio: se repinta todo, también los hijos.
         unsafe {
-            let _ = InvalidateRect(Some(self.hwnd), None, true);
+            let _ = RedrawWindow(Some(self.hwnd), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
         }
     }
 
     fn layout(&self) {
         let geo = self.geometry();
         let (w, _) = self.client();
+        // SWP_NOCOPYBITS: al mover un control, Windows copia sus píxeles del sitio viejo, y si
+        // otro panel ya se había movido allí, el control enseña lo del otro (la lista de
+        // fuentes dentro del chat). Así se repinta en su sitio nuevo.
         let mv = |id: i32, r: RECT| unsafe {
-            let _ = MoveWindow(item(self.hwnd, id), r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1), true);
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS;
+            let _ = SetWindowPos(item(self.hwnd, id), None, r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1), flags);
         };
         let show = |id: i32, on: bool| unsafe {
             let _ = ShowWindow(item(self.hwnd, id), if on { SW_SHOWNA } else { SW_HIDE });
