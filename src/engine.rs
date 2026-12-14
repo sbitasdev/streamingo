@@ -103,7 +103,12 @@ struct Inner {
     /// Lo que lee el mezclador; se actualiza al cambiar las entradas, también en directo.
     mix_list: audio::MixList,
     /// Escucha por los cascos: solo existe mientras alguna entrada está marcada.
-    monitor: Mutex<Option<audio::Monitor>>,
+    /// Con la salida en la que suena (para reabrirla si se elige otra).
+    monitor: Mutex<Option<(Option<String>, audio::Monitor)>>,
+    /// Si la salida de escucha no es la predeterminada (se puede escuchar el escritorio).
+    monitor_separate: AtomicBool,
+    /// Para qué salida se miró `monitor_separate` (no se vuelve a preguntar si no cambia).
+    monitor_checked: Mutex<Option<Option<String>>>,
     compositor: Mutex<Compositor>,
     /// Modo estudio: la escena en programa (la que sale). `config.current_scene` pasa a
     /// ser la de la vista previa, la que se edita. None = modo normal (las dos son la misma).
@@ -172,6 +177,8 @@ impl Engine {
             audio: Mutex::new(Vec::new()),
             mix_list: Arc::new(Mutex::new(Vec::new())),
             monitor: Mutex::new(None),
+            monitor_separate: AtomicBool::new(false),
+            monitor_checked: Mutex::new(None),
             compositor: Mutex::new(compositor),
             studio: Mutex::new(None),
             studio_comp: Mutex::new(None),
@@ -394,6 +401,11 @@ impl Engine {
         })?;
         self.emit(Event::InputMute { input: input.into(), muted });
         Ok(())
+    }
+
+    /// Si se puede escuchar el sonido del escritorio (la salida de escucha no es la predeterminada).
+    pub fn desktop_monitor_ok(&self) -> bool {
+        self.inner.monitor_separate.load(Ordering::Relaxed)
     }
 
     pub fn set_audio_volume_db(&self, input: &str, db: f32) -> Result<()> {
@@ -661,6 +673,7 @@ impl Inner {
     }
 
     fn open_audio(&self) {
+        self.refresh_monitor_separate();
         let cfg = self.config.read().audio.clone();
         let mut list = self.audio.lock();
         // Las entradas que no cambian siguen abiertas (el micro no se corta al añadir otra).
@@ -668,14 +681,14 @@ impl Inner {
         for input in &cfg.inputs {
             if let Some(pos) = old.iter().position(|(n, s)| *n == input.name && s.label == input_label(&input.kind)) {
                 let (n, src) = old.remove(pos);
-                apply_input(&src.buffer, input);
+                apply_input(&src.buffer, input, self.monitor_separate.load(Ordering::Relaxed));
                 list.push((n, src));
                 continue;
             }
             let kind = match &input.kind {
                 AudioKind::Media { source } => {
                     let src = AudioSource::external(input_label(&input.kind), self.media_buffer(source));
-                    apply_input(&src.buffer, input);
+                    apply_input(&src.buffer, input, self.monitor_separate.load(Ordering::Relaxed));
                     list.push((input.name.clone(), src));
                     continue;
                 }
@@ -685,7 +698,7 @@ impl Inner {
                 AudioKind::Web => audio::Input::Process(std::process::id()),
             };
             let src = AudioSource::start(kind);
-            apply_input(&src.buffer, input);
+            apply_input(&src.buffer, input, self.monitor_separate.load(Ordering::Relaxed));
             list.push((input.name.clone(), src));
         }
         *self.mix_list.lock() = list.iter().map(|(_, s)| s.buffer.clone()).collect();
@@ -696,6 +709,7 @@ impl Inner {
 
     /// Volumen y silencio se aplican en caliente; si cambian las entradas, se reabren.
     fn apply_audio_settings(&self) {
+        self.refresh_monitor_separate();
         let cfg = self.config.read().audio.clone();
         let same_inputs = {
             let list = self.audio.lock();
@@ -703,7 +717,7 @@ impl Inner {
         };
         if same_inputs {
             for ((_, s), i) in self.audio.lock().iter().zip(&cfg.inputs) {
-                apply_input(&s.buffer, i);
+                apply_input(&s.buffer, i, self.monitor_separate.load(Ordering::Relaxed));
             }
         } else {
             self.open_audio();
@@ -713,16 +727,33 @@ impl Inner {
 
     /// Enciende la escucha por cascos si alguna entrada la pide, y la apaga si ninguna.
     fn update_monitor(&self) {
-        let wanted = self.config.read().audio.inputs.iter().any(|i| i.monitor && i.kind != AudioKind::Desktop);
+        let audio = self.config.read().audio.clone();
+        let separate = self.monitor_separate.load(Ordering::Relaxed);
+        let wanted = audio.inputs.iter().any(|i| i.monitor && (i.kind != AudioKind::Desktop || separate));
         let mut m = self.monitor.lock();
-        if wanted && m.is_none() {
-            *m = Some(audio::Monitor::start(self.mix_list.clone()));
+        let same = m.as_ref().is_some_and(|(d, _)| *d == audio.monitor_device);
+        if wanted && !same {
+            // Otra salida (o ninguna abierta): la de antes se cierra fuera del cerrojo.
+            let old = m.replace((audio.monitor_device.clone(), audio::Monitor::start(self.mix_list.clone(), audio.monitor_device.clone())));
+            drop(m);
+            drop(old);
         } else if !wanted {
-            // Se suelta fuera del cerrojo: espera a que termine su hilo.
             let old = m.take();
             drop(m);
             drop(old);
         }
+    }
+
+    /// Mira si la salida de escucha es distinta de la predeterminada (cuesta preguntar a
+    /// Windows: solo al cambiar el audio).
+    fn refresh_monitor_separate(&self) {
+        let device = self.config.read().audio.monitor_device.clone();
+        let mut checked = self.monitor_checked.lock();
+        if checked.as_ref() == Some(&device) {
+            return;
+        }
+        self.monitor_separate.store(audio::monitor_is_separate(device.as_deref()), Ordering::Relaxed);
+        *checked = Some(device);
     }
 
     fn mask_texture(&self, path: &str) -> Option<ID3D11Texture2D> {
@@ -1182,13 +1213,14 @@ impl Inner {
 }
 
 /// Volumen, silencio, retraso, filtros y escucha de una entrada, en su búfer.
-fn apply_input(buf: &audio::SourceBuffer, input: &crate::config::AudioInputConfig) {
+fn apply_input(buf: &audio::SourceBuffer, input: &crate::config::AudioInputConfig, monitor_separate: bool) {
     *buf.gain.lock() = db_to_gain(input.gain_db);
     buf.muted.store(input.muted, Ordering::Relaxed);
     buf.delay_frames.store(audio::delay_frames(input.delay_ms), Ordering::Relaxed);
     *buf.filters.lock() = input.filters;
-    // El escritorio no: se oiría a sí mismo (lo que suena por los cascos vuelve a entrar).
-    buf.monitor.store(input.monitor && input.kind != AudioKind::Desktop, Ordering::Relaxed);
+    // El escritorio solo si se escucha por otra salida: si no, se oiría a sí mismo (lo que
+    // suena por los cascos volvería a entrar).
+    buf.monitor.store(input.monitor && (input.kind != AudioKind::Desktop || monitor_separate), Ordering::Relaxed);
 }
 
 fn input_label(kind: &AudioKind) -> String {

@@ -324,7 +324,38 @@ pub fn capture_devices() -> Vec<(String, String)> {
     capture_endpoints().map(|v| v.into_iter().map(|(_, id, name)| (id, name)).collect()).unwrap_or_default()
 }
 
+/// Salidas de audio (altavoces, cascos…): id y nombre.
+pub fn render_devices() -> Vec<(String, String)> {
+    endpoints(eRender).map(|v| v.into_iter().map(|(_, id, name)| (id, name)).collect()).unwrap_or_default()
+}
+
+/// Id de la salida predeterminada de Windows (la que captura «Sonido del escritorio»).
+pub fn default_render_id() -> Option<String> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+        let p = device.GetId().ok()?;
+        let id = p.to_string().ok();
+        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
+        id
+    }
+}
+
+/// La salida elegida para escuchar, si existe y no es la predeterminada: solo entonces se puede
+/// escuchar el escritorio sin que se oiga a sí mismo.
+pub fn monitor_is_separate(wanted: Option<&str>) -> bool {
+    let Some(w) = wanted else { return false };
+    let needle = w.to_lowercase();
+    let Some((id, _)) = render_devices().into_iter().find(|(id, name)| id == w || name.to_lowercase().contains(&needle)) else { return false };
+    default_render_id().is_some_and(|d| d != id)
+}
+
 fn capture_endpoints() -> Result<Vec<(IMMDevice, String, String)>> {
+    endpoints(eCapture)
+}
+
+fn endpoints(flow: EDataFlow) -> Result<Vec<(IMMDevice, String, String)>> {
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
     use windows::Win32::System::Com::{CoTaskMemFree, STGM_READ};
     let mut out = Vec::new();
@@ -332,7 +363,7 @@ fn capture_endpoints() -> Result<Vec<(IMMDevice, String, String)>> {
         // Por si se llama desde un hilo sin COM (la línea de comandos); si ya estaba, no hace nada.
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let list = enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)?;
+        let list = enumerator.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
         for i in 0..list.GetCount()? {
             let device = list.Item(i)?;
             let id_ptr = device.GetId()?;
@@ -584,7 +615,8 @@ pub struct Monitor {
 }
 
 impl Monitor {
-    pub fn start(sources: MixList) -> Self {
+    /// `device`: id o parte del nombre de la salida; `None` = la predeterminada.
+    pub fn start(sources: MixList, device: Option<String>) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let s = stop.clone();
         let thread = std::thread::Builder::new()
@@ -592,7 +624,7 @@ impl Monitor {
             .spawn(move || {
                 let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
                 while !s.load(Ordering::Relaxed) {
-                    if let Err(e) = monitor_loop(&sources, &s) {
+                    if let Err(e) = monitor_loop(&sources, &s, device.as_deref()) {
                         log::warn!("monitor de audio: {e:#}");
                         std::thread::sleep(Duration::from_secs(1));
                     }
@@ -612,10 +644,19 @@ impl Drop for Monitor {
     }
 }
 
-fn monitor_loop(sources: &MixList, stop: &AtomicBool) -> Result<()> {
+fn monitor_loop(sources: &MixList, stop: &AtomicBool, wanted: Option<&str>) -> Result<()> {
     unsafe {
         let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).context("no hay salida de audio")?;
+        // La salida elegida; si no está conectada, la predeterminada (mejor oír algo que nada).
+        let chosen = wanted.and_then(|w| {
+            let needle = w.to_lowercase();
+            endpoints(eRender).ok()?.into_iter().find(|(_, id, name)| id == w || name.to_lowercase().contains(&needle)).map(|(d, _, _)| d)
+        });
+        let which = if chosen.is_some() { wanted.unwrap_or_default().to_owned() } else { "la salida predeterminada".to_owned() };
+        let device = match chosen {
+            Some(d) => d,
+            None => enumerator.GetDefaultAudioEndpoint(eRender, eConsole).context("no hay salida de audio")?,
+        };
         let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
         let fmt = float_format();
         let flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
@@ -627,7 +668,7 @@ fn monitor_loop(sources: &MixList, stop: &AtomicBool) -> Result<()> {
             s.monitor_samples.lock().clear();
         }
         client.Start()?;
-        log::info!("monitor de audio: sonando por la salida predeterminada");
+        log::info!("monitor de audio: sonando por {which}");
         let res = (|| -> Result<()> {
             while !stop.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(10));

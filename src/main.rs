@@ -108,6 +108,11 @@ fn main() {
             for (id, name) in audio::capture_devices() {
                 println!("  {name}    ({id})");
             }
+            println!("Salidas (* = predeterminada):");
+            let default = audio::default_render_id();
+            for (id, name) in audio::render_devices() {
+                println!("  {}{name}    ({id})", if default.as_deref() == Some(id.as_str()) { "* " } else { "  " });
+            }
             Ok(())
         }
         _ => {

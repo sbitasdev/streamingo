@@ -83,6 +83,10 @@ pub struct VideoSettings {
 pub struct AudioSettings {
     pub kbps: u32,
     pub inputs: Vec<AudioInputConfig>,
+    /// Salida por la que se escucha (id o parte del nombre); sin ella, la predeterminada.
+    /// Si es otra que la predeterminada, también se puede escuchar el sonido del escritorio.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub monitor_device: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -314,6 +318,7 @@ impl Default for AudioSettings {
                 filters: Default::default(),
                 monitor: false,
             }],
+            monitor_device: None,
         }
     }
 }

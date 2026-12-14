@@ -679,6 +679,15 @@ impl App {
         }
     }
 
+    /// Vuelve a pintar los nombres del mezclador (el icono de los cascos).
+    fn redraw_audio_labels(&self) {
+        for i in 0..self.audio_rows as i32 {
+            unsafe {
+                let _ = InvalidateRect(Some(item(self.hwnd, ID_AUDIO_LABEL + i)), None, false);
+            }
+        }
+    }
+
     fn apply_font(&self) {
         unsafe extern "system" fn set(h: HWND, font: LPARAM) -> BOOL {
             unsafe { SendMessageW(h, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1))) };
@@ -978,7 +987,8 @@ impl App {
             ODT_BUTTON => theme::draw_button(dis, if dis.CtlID as i32 == ID_UPDATE { theme::STATUS_BG } else { theme::PANEL }),
             ODT_STATIC if (ID_AUDIO_LABEL..ID_AUDIO_LABEL + 100).contains(&(dis.CtlID as i32)) => {
                 let i = dis.CtlID as usize - ID_AUDIO_LABEL as usize;
-                theme::draw_audio_label(dis, self.engine.config().audio.inputs.get(i).is_some_and(|a| a.monitor && a.kind != crate::config::AudioKind::Desktop));
+                let desktop_ok = self.engine.desktop_monitor_ok();
+                theme::draw_audio_label(dis, self.engine.config().audio.inputs.get(i).is_some_and(|a| a.monitor && (a.kind != crate::config::AudioKind::Desktop || desktop_ok)));
             }
             ODT_STATIC => theme::draw_status(dis),
             ODT_LISTBOX if dis.itemID != u32::MAX => {
@@ -3895,6 +3905,8 @@ const MENU_AUDIO_GATE_TUNE: u32 = 3109;
 const MENU_AUDIO_COMP: u32 = 3110;
 const MENU_AUDIO_COMP_TUNE: u32 = 3111;
 const MENU_AUDIO_MONITOR: u32 = 3112;
+/// 3600: salida predeterminada; 3601…: una por salida de audio.
+const MENU_AUDIO_MONITOR_OUT: u32 = 3600;
 const MENU_AUDIO_DENOISE: u32 = 3113;
 
 impl App {
@@ -3903,6 +3915,7 @@ impl App {
         let cfg = self.engine.config();
         let Some(input) = cfg.audio.inputs.get(row).cloned() else { return };
         let mics = crate::audio::capture_devices();
+        let outputs = crate::audio::render_devices();
         // Programas con ventana, para capturar solo su sonido.
         let own = std::process::id();
         let mut apps: Vec<String> = crate::capture::list_windows()
@@ -3940,10 +3953,30 @@ impl App {
             menu_add(menu, MENU_AUDIO_VOLUME, &format!("Volumen… ({:+.1} dB)", input.gain_db), true);
             menu_add(menu, MENU_AUDIO_DELAY, &format!("Retardo… ({} ms)", input.delay_ms), true);
             let desktop = input.kind == crate::config::AudioKind::Desktop;
-            menu_add(menu, MENU_AUDIO_MONITOR, if desktop { "Escuchar por los cascos (no con el escritorio: se oiría a sí mismo)" } else { "Escuchar por los cascos" }, !desktop);
-            if input.monitor && !desktop {
+            let can_monitor = !desktop || self.engine.desktop_monitor_ok();
+            let label = if can_monitor { "Escuchar por los cascos" } else { "Escuchar por los cascos (elige abajo otra salida que la predeterminada)" };
+            menu_add(menu, MENU_AUDIO_MONITOR, label, can_monitor);
+            if input.monitor && can_monitor {
                 let _ = CheckMenuItem(menu, MENU_AUDIO_MONITOR, MF_CHECKED.0);
             }
+            // Por dónde se escucha (vale para todas las entradas).
+            let out = CreatePopupMenu().unwrap_or_default();
+            menu_add(out, MENU_AUDIO_MONITOR_OUT, "Salida predeterminada de Windows", true);
+            let current = cfg.audio.monitor_device.as_deref();
+            if current.is_none() {
+                let _ = CheckMenuItem(out, MENU_AUDIO_MONITOR_OUT, MF_CHECKED.0);
+            }
+            if !outputs.is_empty() {
+                menu_sep(out);
+            }
+            for (i, (id, dev)) in outputs.iter().enumerate().take(50) {
+                let cmd = MENU_AUDIO_MONITOR_OUT + 1 + i as u32;
+                menu_add(out, cmd, dev, true);
+                if current == Some(id.as_str()) {
+                    let _ = CheckMenuItem(out, cmd, MF_CHECKED.0);
+                }
+            }
+            menu_sub(menu, out, "Escuchar por");
             let fx = CreatePopupMenu().unwrap_or_default();
             menu_add(fx, MENU_AUDIO_DENOISE, "Supresión de ruido (ventilador, teclado, zumbido)", true);
             if input.filters.denoise {
@@ -4070,9 +4103,13 @@ impl App {
                             i.monitor = on;
                         }
                     })?;
-                    unsafe {
-                        let _ = InvalidateRect(Some(item(self.hwnd, ID_AUDIO_LABEL + row as i32)), None, false);
+                    if input.kind == AudioKind::Desktop && on {
+                        message_box(
+                            self.hwnd,
+                            "Sonará por la salida elegida en «Escuchar por». Ojo: si en Windows pones esa misma salida como predeterminada, el escritorio se oirá a sí mismo (eco); quita entonces la escucha.",
+                        );
                     }
+                    self.redraw_audio_labels();
                 }
                 MENU_AUDIO_RENAME => {
                     let Some(new) = self.ask("Renombrar entrada", "Nombre nuevo:", &name) else { return Ok(()) };
@@ -4105,6 +4142,11 @@ impl App {
                 MENU_AUDIO_ADD_MIC => add(self, "Micro", AudioKind::Mic { device: None })?,
                 MENU_AUDIO_ADD_DESKTOP => add(self, "Escritorio", AudioKind::Desktop)?,
                 MENU_AUDIO_ADD_WEB => add(self, "Fuentes web", AudioKind::Web)?,
+                _ if (MENU_AUDIO_MONITOR_OUT..MENU_AUDIO_MONITOR_OUT + 51).contains(&cmd) => {
+                    let device = (cmd > MENU_AUDIO_MONITOR_OUT).then(|| outputs.get((cmd - MENU_AUDIO_MONITOR_OUT - 1) as usize).map(|(id, _)| id.clone())).flatten();
+                    self.engine.update_config(|c| c.audio.monitor_device = device.clone())?;
+                    self.redraw_audio_labels();
+                }
                 _ if (MENU_AUDIO_ADD_APP..MENU_AUDIO_ADD_APP + 99).contains(&cmd) => {
                     let exe = apps[(cmd - MENU_AUDIO_ADD_APP) as usize].clone();
                     let base = exe.trim_end_matches(".exe").to_owned();

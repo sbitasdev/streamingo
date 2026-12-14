@@ -45,8 +45,9 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
   fondo), **nitidez** y **tabla de color (LUT)** en `.cube` o en PNG de 512×512 como las de OBS, con su intensidad.
   Todo en la GPU.
 - **Audio por aplicación** (juego, cliente, Discord, música, overlays) más micro y escritorio, con **deslizador de
-  volumen** como en OBS (rueda: 1 dB; doble clic: 0 dB) y silencio. Cualquier entrada (menos el escritorio) se puede
-  **escuchar por los cascos**; el mezclador la marca con un icono.
+  volumen** como en OBS (rueda: 1 dB; doble clic: 0 dB) y silencio. Cualquier entrada se puede
+  **escuchar por los cascos**, por la salida que elijas en **Escuchar por**; el mezclador la marca con un icono. El
+  sonido del escritorio solo si esa salida no es la predeterminada de Windows (si no, se oiría a sí mismo).
   El micro puede ser uno concreto (p. ej. NVIDIA Broadcast). Clic en el nombre de una entrada del mezclador para
   elegir micro, volumen en dB, renombrar, añadir o quitar entradas, ponerles **supresión de ruido** (RNNoise, la misma
   que el filtro de OBS), **puerta de ruido** o **compresor** y **retardo** (hasta 2 s, para cuadrar el micro con la cámara), también en pleno directo (las que no
@@ -162,6 +163,5 @@ cargo test                                    # 70 tests (RTMP, FLV, MP4, compos
 ## Pendiente
 
 - Lienzo vertical 9:16 para TikTok/Shorts: un segundo lienzo y codificador con sus propios destinos.
-- Escuchar por los cascos el sonido del escritorio (se oiría a sí mismo; haría falta otra salida de audio).
 - Juegos en pantalla completa exclusiva: la captura de Windows no los ve (OBS se inyecta en el juego para eso); LoL en
   «sin bordes» sí.
