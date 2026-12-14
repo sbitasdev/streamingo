@@ -19,6 +19,26 @@ pub struct Config {
     pub chat: ChatSettings,
     /// Atajos de teclado globales.
     pub hotkeys: Vec<crate::hotkeys::Hotkey>,
+    /// Lienzo vertical (9:16) para TikTok, Shorts…: sus escenas llevan `vertical: true`.
+    pub vertical: VerticalSettings,
+}
+
+/// Segunda emisión en vertical: su tamaño, su bitrate y la escena vertical que sale.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct VerticalSettings {
+    pub width: u32,
+    pub height: u32,
+    pub kbps: u32,
+    /// La escena vertical en directo (None = la primera vertical).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scene: Option<String>,
+}
+
+impl Default for VerticalSettings {
+    fn default() -> Self {
+        Self { width: 1080, height: 1920, kbps: 4500, scene: None }
+    }
 }
 
 /// Canales cuyo chat se muestra en la interfaz (solo lectura, sin cuentas).
@@ -223,6 +243,9 @@ pub struct SourceConfig {
 pub struct Scene {
     pub name: String,
     pub items: Vec<SceneItem>,
+    /// Escena del lienzo vertical (sus coordenadas son las de ese lienzo).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub vertical: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -287,6 +310,9 @@ pub struct DestinationConfig {
     pub url: String,
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// Recibe la emisión vertical en vez de la horizontal.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub vertical: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -352,15 +378,17 @@ impl Default for Config {
                     flip_h: false,
                     flip_v: false,
                 }],
+                vertical: false,
             }],
             current_scene: "Escena".into(),
             destinations: vec![
-                DestinationConfig { name: "Twitch".into(), url: "rtmp://live.twitch.tv/app".into(), enabled: true },
-                DestinationConfig { name: "Kick".into(), url: "rtmps://fa723fc1b171.global-contribute.live-video.net/app".into(), enabled: false },
+                DestinationConfig { name: "Twitch".into(), url: "rtmp://live.twitch.tv/app".into(), enabled: true, vertical: false },
+                DestinationConfig { name: "Kick".into(), url: "rtmps://fa723fc1b171.global-contribute.live-video.net/app".into(), enabled: false, vertical: false },
             ],
             recording: RecordingSettings::default(),
             chat: ChatSettings::default(),
             hotkeys: Vec::new(),
+            vertical: VerticalSettings::default(),
         }
     }
 }
@@ -487,6 +515,21 @@ impl Config {
             anyhow::bail!("la escena actual «{}» no existe", self.current_scene);
         }
         Ok(())
+    }
+
+    /// Si `scene` es una escena del lienzo vertical.
+    pub fn is_vertical(&self, scene: &str) -> bool {
+        self.scene(scene).is_some_and(|s| s.vertical)
+    }
+
+    /// Tamaño del lienzo en el que se coloca una escena.
+    pub fn canvas_of(&self, scene: &str) -> (u32, u32) {
+        if self.is_vertical(scene) { (self.vertical.width, self.vertical.height) } else { (self.video.width, self.video.height) }
+    }
+
+    /// La escena vertical en directo: la elegida, o la primera vertical. None si no hay ninguna.
+    pub fn vertical_program(&self) -> Option<&str> {
+        self.vertical.scene.as_deref().filter(|s| self.is_vertical(s)).or_else(|| self.scenes.iter().find(|s| s.vertical).map(|s| s.name.as_str()))
     }
 
     /// Escenas que `scene` pone dentro como fuente (directamente).

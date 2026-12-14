@@ -15,8 +15,10 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut config = None;
     let mut secs = 5u64;
     let mut snapshot = None;
+    let mut snapshot_vertical: Option<String> = None;
     let mut record = false;
     let mut rtmp = Vec::new();
+    let mut rtmp_vertical: Vec<String> = Vec::new();
     let mut scene_after = None;
     let mut ws = false;
     let mut chat_demo = false;
@@ -30,8 +32,11 @@ pub fn run(args: &[String]) -> Result<()> {
             "--config" => config = Some(val()?),
             "--secs" => secs = val()?.parse()?,
             "--snapshot" => snapshot = Some(val()?),
+            "--snapshot-vertical" => snapshot_vertical = Some(val()?),
             "--record" => record = true,
             "--rtmp" => rtmp.push(val()?),
+            // Emisión vertical (necesita una escena vertical en la configuración).
+            "--rtmp-vertical" => rtmp_vertical.push(val()?),
             // Cambia de escena a mitad de la prueba: --switch "Nombre"
             "--switch" => scene_after = Some(val()?),
             "--ws" => ws = true,
@@ -81,10 +86,13 @@ pub fn run(args: &[String]) -> Result<()> {
     if ws {
         crate::obsws::start(engine.clone(), crate::obsws::obs_config())?;
     }
-    if !rtmp.is_empty() {
+    if !rtmp.is_empty() || !rtmp_vertical.is_empty() {
         let key = std::env::var("NOOBS_STREAM_KEY").unwrap_or_else(|_| "prueba".into());
-        let dests = rtmp.iter().map(|u| Destination { name: u.clone(), url: u.clone(), key: key.clone() }).collect();
-        engine.start_with_destinations(dests)?;
+        let mk = |v: &Vec<String>| v.iter().map(|u| Destination { name: u.clone(), url: u.clone(), key: key.clone() }).collect::<Vec<_>>();
+        engine.start_with_destinations(mk(&rtmp))?;
+        if !rtmp_vertical.is_empty() {
+            engine.start_vertical_with(mk(&rtmp_vertical))?;
+        }
     }
     if record {
         println!("Grabando en {}", engine.start_recording()?);
@@ -131,6 +139,10 @@ pub fn run(args: &[String]) -> Result<()> {
     if replay {
         println!("Repetición: {}", engine.save_replay()?);
         engine.stop_replay();
+    }
+    if let Some(p) = &snapshot_vertical {
+        engine.snapshot_vertical(p)?;
+        println!("Lienzo vertical guardado en {p}");
     }
     if let Some(p) = &snapshot {
         engine.snapshot(p)?;

@@ -82,9 +82,25 @@ struct Session {
     frame: u64,
     last_slot: i64,
     outputs: Arc<Outputs>,
+    /// Copias del audio codificado para otras emisiones (la vertical): el mezclador es uno.
+    audio_taps: Arc<Mutex<Vec<Sender<MediaPacket>>>>,
 }
 
 unsafe impl Send for Session {}
+
+/// La emisión vertical: su propio codificador y reparto. El audio llega del mezclador de la
+/// sesión principal (por `audio_taps`), así que va con ella y con su mismo reloj.
+struct VerticalSession {
+    encoder: Option<VideoEncoder>,
+    router: Option<JoinHandle<()>>,
+    ring: Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
+    converter: Converter,
+    frame: u64,
+    last_slot: i64,
+    outputs: Arc<Outputs>,
+}
+
+unsafe impl Send for VerticalSession {}
 
 /// Dónde van los paquetes: directo y/o grabación. Se pueden encender y apagar por separado.
 #[derive(Default)]
@@ -115,6 +131,11 @@ struct Inner {
     studio: Mutex<Option<String>>,
     /// Lienzo de la vista previa en modo estudio.
     studio_comp: Mutex<Option<Compositor>>,
+    /// Lienzo vertical (se dibuja solo si se emite en vertical o se edita una escena vertical).
+    vertical_comp: Mutex<Option<Compositor>>,
+    vertical_session: Mutex<Option<VerticalSession>>,
+    /// La última escena horizontal en programa: sigue saliendo mientras se edita una vertical.
+    last_horizontal: Mutex<String>,
     session: Mutex<Option<Session>>,
     subscribers: Mutex<Vec<Sender<Event>>>,
     stats: Mutex<Stats>,
@@ -182,6 +203,9 @@ impl Engine {
             compositor: Mutex::new(compositor),
             studio: Mutex::new(None),
             studio_comp: Mutex::new(None),
+            vertical_comp: Mutex::new(None),
+            vertical_session: Mutex::new(None),
+            last_horizontal: Mutex::new(String::new()),
             session: Mutex::new(None),
             subscribers: Mutex::new(Vec::new()),
             stats: Mutex::new(Stats::default()),
@@ -304,7 +328,13 @@ impl Engine {
         if self.inner.config.read().scene(name).is_none() {
             bail!("no existe la escena «{name}»");
         }
-        self.update_config(|c| c.current_scene = name.to_owned())?;
+        self.update_config(|c| {
+            c.current_scene = name.to_owned();
+            // Una escena vertical elegida pasa a ser la que sale en vertical.
+            if c.is_vertical(name) {
+                c.vertical.scene = Some(name.to_owned());
+            }
+        })?;
         if self.studio_mode() {
             self.emit(Event::PreviewSceneChanged(name.to_owned()));
         } else {
@@ -489,7 +519,11 @@ impl Engine {
     }
 
     pub fn stream_statuses(&self) -> Vec<Arc<DestStatus>> {
-        self.inner.session.lock().as_ref().and_then(|s| s.outputs.broadcaster.read().as_ref().map(|b| b.statuses())).unwrap_or_default()
+        let mut all = self.inner.session.lock().as_ref().and_then(|s| s.outputs.broadcaster.read().as_ref().map(|b| b.statuses())).unwrap_or_default();
+        if let Some(v) = self.inner.vertical_session.lock().as_ref() {
+            all.extend(v.outputs.broadcaster.read().as_ref().map(|b| b.statuses()).unwrap_or_default());
+        }
+        all
     }
 
     pub fn start_stream(&self) -> Result<()> {
@@ -498,15 +532,45 @@ impl Engine {
         }
         let cfg = self.config();
         let secrets = Secrets::load()?;
-        let mut dests = Vec::new();
+        let (mut dests, mut vertical) = (Vec::new(), Vec::new());
         for d in cfg.destinations.iter().filter(|d| d.enabled) {
-            let key = secrets.get(&d.name).ok_or_else(|| anyhow!("falta la clave de {} (Ajustes → Emisión)", d.name))?;
-            dests.push(Destination { name: d.name.clone(), url: d.url.clone(), key: key.to_owned() });
+            let key = secrets.get(&d.name).ok_or_else(|| anyhow!("falta la clave de {} (Claves y destinos)", d.name))?;
+            let dest = Destination { name: d.name.clone(), url: d.url.clone(), key: key.to_owned() };
+            if d.vertical { vertical.push(dest) } else { dests.push(dest) }
         }
-        if dests.is_empty() {
+        if dests.is_empty() && vertical.is_empty() {
             bail!("no hay ningún destino activado");
         }
-        self.start_with_destinations(dests)
+        if !vertical.is_empty() && cfg.vertical_program().is_none() {
+            bail!("hay destinos verticales pero ninguna escena vertical (clic derecho en Escenas → Nueva escena vertical)");
+        }
+        self.start_with_destinations(dests)?;
+        if !vertical.is_empty()
+            && let Err(e) = self.inner.start_vertical(vertical)
+        {
+            log::error!("emisión vertical: {e:#}");
+            self.stop_stream();
+            return Err(e.context("emisión vertical"));
+        }
+        Ok(())
+    }
+
+    /// Emisión vertical a destinos concretos (pruebas y `noobs run`).
+    pub fn start_vertical_with(&self, dests: Vec<Destination>) -> Result<()> {
+        if self.config().vertical_program().is_none() {
+            bail!("no hay ninguna escena vertical");
+        }
+        self.inner.start_vertical(dests)
+    }
+
+    /// Si se está emitiendo también en vertical.
+    pub fn is_streaming_vertical(&self) -> bool {
+        self.inner.vertical_session.lock().is_some()
+    }
+
+    /// El lienzo vertical (None si no se está dibujando).
+    pub fn vertical_canvas(&self) -> Option<(ID3D11Texture2D, (u32, u32))> {
+        self.inner.vertical_comp.lock().as_ref().map(|c| (c.canvas.clone(), (c.width, c.height)))
     }
 
     /// Emite a destinos concretos (también para pruebas y para `noobs run`).
@@ -530,6 +594,7 @@ impl Engine {
     }
 
     pub fn stop_stream(&self) {
+        self.inner.stop_vertical();
         let b = self.inner.session.lock().as_ref().and_then(|s| s.outputs.broadcaster.write().take());
         if let Some(b) = b {
             *self.inner.stream_since.lock() = None;
@@ -639,6 +704,14 @@ impl Engine {
     /// PNG del lienzo actual.
     pub fn snapshot(&self, path: &str) -> Result<()> {
         let comp = self.inner.compositor.lock();
+        let px = comp.read_pixels()?;
+        sources::save_png(path, comp.width, comp.height, &px)
+    }
+
+    /// Guarda el lienzo vertical como PNG (si se está dibujando).
+    pub fn snapshot_vertical(&self, path: &str) -> Result<()> {
+        let vc = self.inner.vertical_comp.lock();
+        let comp = vc.as_ref().context("el lienzo vertical no se está dibujando")?;
         let px = comp.read_pixels()?;
         sources::save_png(path, comp.width, comp.height, &px)
     }
@@ -785,7 +858,22 @@ impl Inner {
 
     /// La escena que sale: la de programa en modo estudio, si no la actual.
     fn program(&self, cfg: &Config) -> String {
-        self.studio.lock().clone().filter(|p| cfg.scene(p).is_some()).unwrap_or_else(|| cfg.current_scene.clone())
+        let p = self.studio.lock().clone().filter(|p| cfg.scene(p).is_some()).unwrap_or_else(|| cfg.current_scene.clone());
+        // Una escena vertical no sale por el lienzo horizontal: sigue la última horizontal.
+        if !cfg.is_vertical(&p) {
+            *self.last_horizontal.lock() = p.clone();
+            return p;
+        }
+        let last = self.last_horizontal.lock().clone();
+        if cfg.scene(&last).is_some_and(|s| !s.vertical) {
+            return last;
+        }
+        cfg.scenes.iter().find(|s| !s.vertical).map(|s| s.name.clone()).unwrap_or(p)
+    }
+
+    /// Si hay que dibujar el lienzo vertical: se emite en vertical o se está editando una.
+    fn vertical_needed(&self, cfg: &Config) -> bool {
+        cfg.vertical_program().is_some() && (self.vertical_session.lock().is_some() || cfg.is_vertical(&cfg.current_scene))
     }
 
     /// Lo que se dibuja de una escena: sus elementos visibles con imagen. Con `hasher`, se
@@ -823,7 +911,8 @@ impl Inner {
     /// del elemento que las pone (`parent`).
     fn flatten_scene(&self, cfg: &Config, scene: &str, parent: Option<&SceneItem>, depth: u32, out: &mut Vec<SceneItem>) {
         let Some(s) = cfg.scene(scene) else { return };
-        let canvas = (cfg.video.width as f32, cfg.video.height as f32);
+        let (cw, ch) = cfg.canvas_of(scene);
+        let canvas = (cw as f32, ch as f32);
         for it in s.items.iter().filter(|i| i.visible) {
             let placed = match parent {
                 Some(p) => crate::editor::nest(p, it, canvas),
@@ -860,6 +949,11 @@ impl Inner {
         let mut shown = Vec::new();
         for n in [program.as_str(), cfg.current_scene.as_str()] {
             self.flatten_scene(&cfg, n, None, 0, &mut shown);
+        }
+        if self.vertical_needed(&cfg)
+            && let Some(v) = cfg.vertical_program()
+        {
+            self.flatten_scene(&cfg, v, None, 0, &mut shown);
         }
         let on_screen: Vec<&str> = shown.iter().map(|i| i.source.as_str()).collect();
         // Las multimedia también: solo suenan mientras se ven y empiezan de cero al aparecer.
@@ -1001,6 +1095,11 @@ impl Inner {
         let items = self.scene_items(&cfg, &scene_name, &sources, time, Some(&mut hasher));
         // Modo estudio: la escena que se edita, aparte, para la vista previa.
         let preview = self.studio.lock().is_some().then(|| self.scene_items(&cfg, &cfg.current_scene, &sources, time, None));
+        let vertical = if self.vertical_needed(&cfg) {
+            cfg.vertical_program().map(|v| (self.scene_items(&cfg, v, &sources, time, None), (cfg.vertical.width, cfg.vertical.height)))
+        } else {
+            None
+        };
         let (kind, dir) = (cfg.video.transition, cfg.video.transition_dir);
         let ms = if kind.animated() { cfg.video.transition_ms.min(5000) } else { 0 };
         let fade = Duration::from_millis(ms as u64);
@@ -1032,6 +1131,13 @@ impl Inner {
             }
             sc.as_mut().unwrap().render(&items, [0.0, 0.0, 0.0, 1.0])?;
         }
+        if let Some((items, (w, h))) = vertical {
+            let mut vc = self.vertical_comp.lock();
+            if vc.as_ref().is_none_or(|c| (c.width, c.height) != (w, h)) {
+                *vc = Some(Compositor::new(&self.gpu, w, h)?);
+            }
+            vc.as_mut().unwrap().render(&items, [0.0, 0.0, 0.0, 1.0])?;
+        }
         // El codificador recibe un frame en cada tick aunque no haya cambiado nada.
         let mut session = self.session.lock();
         if let Some(s) = session.as_mut() {
@@ -1050,8 +1156,106 @@ impl Inner {
                 self.stats.lock().encoder_dropped += 1;
             }
             s.frame += 1;
+            // La vertical, con el mismo reloj que la principal (y que el audio).
+            let mut vs = self.vertical_session.lock();
+            let vcanvas = self.vertical_comp.lock().as_ref().map(|c| c.canvas.clone());
+            if let (Some(v), Some(vcanvas)) = (vs.as_mut(), vcanvas) {
+                let (tex, view) = &v.ring[(v.frame % v.ring.len() as u64) as usize];
+                v.converter.convert(&vcanvas, view)?;
+                let slot = slot.max(v.last_slot + 1);
+                v.last_slot = slot;
+                if let Some(enc) = &v.encoder
+                    && !enc.push(tex.clone(), slot * 10_000_000 / fps)
+                {
+                    self.stats.lock().encoder_dropped += 1;
+                }
+                v.frame += 1;
+            }
         }
         Ok(())
+    }
+
+    /// Arranca la emisión vertical (con la sesión principal ya en marcha).
+    fn start_vertical(&self, dests: Vec<Destination>) -> Result<()> {
+        // Cerrojos de uno en uno y nunca el de la vertical antes que el de la sesión (el
+        // dibujo de cada frame los toma en el otro orden).
+        if self.vertical_session.lock().is_some() {
+            return Ok(());
+        }
+        let cfg = self.config.read().clone();
+        let v = &cfg.vertical;
+        let (taps, started) = {
+            let s = self.session.lock();
+            let s = s.as_ref().context("no hay sesión principal")?;
+            (s.audio_taps.clone(), s.started)
+        };
+        let mut converter = Converter::new(&self.gpu, (v.width, v.height), (v.width, v.height), cfg.video.fps)?;
+        let ring = (0..8)
+            .map(|_| -> Result<_> {
+                let t = self.gpu.texture(v.width, v.height, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE)?;
+                let view = converter.output_view(&t)?;
+                Ok((t, view))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let _ = &mut converter;
+        let outputs = Arc::new(Outputs::default());
+        let info = StreamInfo {
+            width: v.width,
+            height: v.height,
+            fps: cfg.video.fps as f64,
+            video_kbps: v.kbps,
+            audio_kbps: cfg.audio.kbps,
+            sample_rate: SAMPLE_RATE,
+            channels: CHANNELS as u8,
+        };
+        *outputs.headers.lock() = vec![
+            MediaPacket { kind: PacketKind::Script, timestamp_ms: 0, keyframe: false, is_header: true, data: flv::metadata(&info) },
+            MediaPacket { kind: PacketKind::Audio, timestamp_ms: 0, keyframe: false, is_header: true, data: flv::aac_sequence_header(SAMPLE_RATE, CHANNELS as u8) },
+        ];
+        let (tx, rx) = unbounded::<MediaPacket>();
+        let video_tx = tx.clone();
+        let encoder = VideoEncoder::start(&self.gpu, VideoConfig { width: v.width, height: v.height, fps: cfg.video.fps, kbps: v.kbps, keyframe_secs: 2 }, move |frame| {
+            let ts = (frame.pts_100ns / 10_000) as u32;
+            let avc = flv::avc_frame(&frame.data, 0);
+            let header = avc.header.or_else(|| flv::avc_frame(frame.sequence_header.as_ref()?, 0).header);
+            if let Some(h) = header {
+                let _ = video_tx.send(MediaPacket { kind: PacketKind::Video, timestamp_ms: ts, keyframe: true, is_header: true, data: h });
+            }
+            if let Some(data) = avc.frame {
+                let _ = video_tx.send(MediaPacket { kind: PacketKind::Video, timestamp_ms: ts, keyframe: avc.keyframe, is_header: false, data });
+            }
+        })
+        .context("codificador de vídeo vertical")?;
+        taps.lock().push(tx);
+        let b = Broadcaster::start(dests);
+        for h in outputs.headers.lock().iter() {
+            b.push(h);
+        }
+        *outputs.broadcaster.write() = Some(b);
+        // Si la principal ya llevaba rato (grabando), la vertical empieza en 0 igualmente.
+        let base_ms = started.elapsed().as_millis() as u32;
+        let out2 = outputs.clone();
+        let router = std::thread::Builder::new().name("reparto vertical".into()).spawn(move || route_from(rx, &out2, base_ms))?;
+        *self.vertical_session.lock() = Some(VerticalSession { encoder: Some(encoder), router: Some(router), ring, converter, frame: 0, last_slot: -1, outputs });
+        log::info!("emisión vertical iniciada ({}x{}, {} kbps)", v.width, v.height, v.kbps);
+        Ok(())
+    }
+
+    fn stop_vertical(&self) {
+        let Some(mut v) = self.vertical_session.lock().take() else { return };
+        if let Some(b) = v.outputs.broadcaster.write().take() {
+            b.stop();
+        }
+        if let Some(s) = self.session.lock().as_ref() {
+            s.audio_taps.lock().clear();
+        }
+        if let Some(e) = v.encoder.take() {
+            e.stop();
+        }
+        if let Some(r) = v.router.take() {
+            let _ = r.join();
+        }
+        log::info!("emisión vertical detenida");
     }
 
     /// Si acaba de cambiar la escena, congela el último frame de la anterior. Devuelve el
@@ -1159,20 +1363,20 @@ impl Inner {
         .context("codificador de vídeo")?;
         log::info!("tiempos: VideoEncoder::start {} ms", t_encoder.elapsed().as_millis());
         let stop_audio = Arc::new(AtomicBool::new(false));
+        let audio_taps: Arc<Mutex<Vec<Sender<MediaPacket>>>> = Default::default();
         // El mezclador corre siempre (silencio si no hay entradas): así se pueden añadir en directo.
         let mixer = {
             let mut aac = AacEncoder::new(SAMPLE_RATE, CHANNELS as u32, cfg.audio.kbps)?;
             let audio_tx = tx.clone();
+            let taps = audio_taps.clone();
             let block = (AAC_FRAME as i64 * 10_000_000) / SAMPLE_RATE as i64;
             Some(audio::run_mixer(self.mix_list.clone(), AAC_FRAME, started, stop_audio.clone(), move |pcm, pts| {
                 for f in aac.encode(&pcm, pts, block)? {
-                    let _ = audio_tx.send(MediaPacket {
-                        kind: PacketKind::Audio,
-                        timestamp_ms: (f.pts_100ns / 10_000) as u32,
-                        keyframe: false,
-                        is_header: false,
-                        data: flv::aac_frame(&f.data),
-                    });
+                    let p = MediaPacket { kind: PacketKind::Audio, timestamp_ms: (f.pts_100ns / 10_000) as u32, keyframe: false, is_header: false, data: flv::aac_frame(&f.data) };
+                    for t in taps.lock().iter() {
+                        let _ = t.send(p.clone());
+                    }
+                    let _ = audio_tx.send(p);
                 }
                 Ok(())
             })?)
@@ -1180,7 +1384,19 @@ impl Inner {
         drop(tx);
         let out2 = outputs.clone();
         let router = std::thread::Builder::new().name("reparto".into()).spawn(move || route(rx, &out2))?;
-        *guard = Some(Session { encoder: Some(encoder), stop_audio, mixer, router: Some(router), started, ring, converter, frame: 0, last_slot: -1, outputs: outputs.clone() });
+        *guard = Some(Session {
+            encoder: Some(encoder),
+            stop_audio,
+            mixer,
+            router: Some(router),
+            started,
+            ring,
+            converter,
+            frame: 0,
+            last_slot: -1,
+            outputs: outputs.clone(),
+            audio_taps,
+        });
         log::info!("tiempos: ensure_session {} ms", t_session.elapsed().as_millis());
         Ok(outputs)
     }
@@ -1231,6 +1447,29 @@ fn input_label(kind: &AudioKind) -> String {
         AudioKind::Web => audio::Input::Process(0).label(),
         AudioKind::Media { source } => format!("multimedia {source}"),
     }
+}
+
+/// Como `route`, pero con los tiempos contados desde `base_ms` (lo de antes se tira): para
+/// una emisión que empieza con la sesión ya en marcha.
+fn route_from(rx: Receiver<MediaPacket>, outputs: &Outputs, base_ms: u32) {
+    let (tx, inner) = unbounded();
+    let t = std::thread::spawn(move || {
+        for mut p in rx {
+            if !p.is_header {
+                if p.timestamp_ms < base_ms {
+                    continue;
+                }
+                p.timestamp_ms -= base_ms;
+            } else {
+                p.timestamp_ms = p.timestamp_ms.saturating_sub(base_ms);
+            }
+            if tx.send(p).is_err() {
+                break;
+            }
+        }
+    });
+    route(inner, outputs);
+    let _ = t.join();
 }
 
 /// Reparte cada paquete a la emisión y a la grabación. No sale nada hasta la primera cabecera AVC.

@@ -159,7 +159,7 @@ pub fn add_scene(cfg: &mut Config, name: &str, copy_of: Option<&str>) -> Result<
         None => Vec::new(),
     };
     let name = unique_name(cfg.scenes.iter().map(|s| s.name.as_str()), name);
-    cfg.scenes.push(Scene { name: name.clone(), items });
+    cfg.scenes.push(Scene { name: name.clone(), items, vertical: false });
     Ok(name)
 }
 

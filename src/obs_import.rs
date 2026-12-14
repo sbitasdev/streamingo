@@ -649,7 +649,7 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
         .collect();
     for name in order.iter().filter(|n| !nested.contains(n)) {
         let items = obs.flatten(name, 0);
-        cfg.scenes.push(Scene { name: name.clone(), items });
+        cfg.scenes.push(Scene { name: name.clone(), items, vertical: false });
     }
     // Fuentes usadas por alguna escena.
     let mut used: Vec<String> = Vec::new();
@@ -736,7 +736,7 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
             if let Some(k) = st["key"].as_str().filter(|k| !k.is_empty()) {
                 keys.push((name.clone(), server.clone(), k.to_owned()));
             }
-            cfg.destinations.push(DestinationConfig { name, url: server, enabled: true });
+            cfg.destinations.push(DestinationConfig { name, url: server, enabled: true, vertical: false });
         }
     }
     let aitum = dir.join("plugin_config/aitum-multistream/config.json");
@@ -752,7 +752,7 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
             if let Some(k) = o["stream_key"].as_str().or(o["key"].as_str()).filter(|k| !k.is_empty()) {
                 keys.push((name.to_owned(), server.to_owned(), k.to_owned()));
             }
-            cfg.destinations.push(DestinationConfig { name: name.to_owned(), url: server.to_owned(), enabled: true });
+            cfg.destinations.push(DestinationConfig { name: name.to_owned(), url: server.to_owned(), enabled: true, vertical: false });
         }
     }
     cfg.validate()?;
@@ -886,7 +886,7 @@ mod tests {
             serde_json::json!({"id":"scene","name":"Final","hotkeys":{"OBSBasic.SelectScene":[{"key":"OBS_KEY_PAGEUP","control":true}]}}),
             serde_json::json!({"id":"scene","name":"Anidada","hotkeys":{"OBSBasic.SelectScene":[{"key":"OBS_KEY_9","control":true}]}}),
         ];
-        let scene = |n: &str| Scene { name: n.into(), items: vec![] };
+        let scene = |n: &str| Scene { name: n.into(), items: vec![], vertical: false };
         let scenes = vec![scene("Juego"), scene("Charla"), scene("Pausa"), scene("Final")];
         let mut cfg = Config { scenes: scenes.clone(), ..Config::default() };
         cfg.audio.inputs.clear();
