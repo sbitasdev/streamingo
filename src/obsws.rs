@@ -22,11 +22,13 @@ const SUB_SCENES: u32 = 1 << 2;
 const SUB_INPUTS: u32 = 1 << 3;
 const SUB_OUTPUTS: u32 = 1 << 6;
 const SUB_SCENE_ITEMS: u32 = 1 << 7;
+const SUB_UI: u32 = 1 << 10;
 const SUB_ALL: u32 = 0x7FF;
 
 // Códigos de RequestStatus.
 const OK: u32 = 100;
 const MISSING_FIELD: u32 = 300;
+const STUDIO_MODE_NOT_ACTIVE: u32 = 506;
 const OUT_OF_RANGE: u32 = 402;
 const INVALID_FIELD: u32 = 400;
 const UNKNOWN_REQUEST: u32 = 204;
@@ -301,13 +303,46 @@ fn request(engine: &Engine, kind: &str, data: &Value) -> ReqResult {
             // OBS lista las escenas de abajo arriba: el índice 0 es la última.
             let n = cfg.scenes.len();
             let scenes: Vec<Value> = cfg.scenes.iter().enumerate().rev().map(|(i, s)| json!({ "sceneIndex": n - 1 - i, "sceneName": s.name, "sceneUuid": s.name })).collect();
-            Ok(json!({ "currentProgramSceneName": cfg.current_scene, "currentProgramSceneUuid": cfg.current_scene, "currentPreviewSceneName": null, "scenes": scenes }))
+            let program = engine.program_scene();
+            let preview = engine.studio_mode().then(|| cfg.current_scene.clone());
+            Ok(
+                json!({ "currentProgramSceneName": program, "currentProgramSceneUuid": program, "currentPreviewSceneName": preview, "currentPreviewSceneUuid": preview, "scenes": scenes }),
+            )
         }
-        "GetCurrentProgramScene" => Ok(json!({ "currentProgramSceneName": cfg.current_scene, "sceneName": cfg.current_scene, "sceneUuid": cfg.current_scene })),
+        "GetCurrentProgramScene" => {
+            let program = engine.program_scene();
+            Ok(json!({ "currentProgramSceneName": program, "currentProgramSceneUuid": program, "sceneName": program, "sceneUuid": program }))
+        }
         "SetCurrentProgramScene" => {
             let name = str_field(data, "sceneName").or_else(|_| str_field(data, "sceneUuid"))?;
-            engine.set_scene(name).map_err(|e| (NOT_FOUND, format!("{e:#}")))?;
+            engine.set_program_scene(name).map_err(|e| (NOT_FOUND, format!("{e:#}")))?;
             Ok(Value::Null)
+        }
+        "GetStudioModeEnabled" => Ok(json!({ "studioModeEnabled": engine.studio_mode() })),
+        "SetStudioModeEnabled" => {
+            let on = field(data, "studioModeEnabled")?.as_bool().ok_or((MISSING_FIELD, "studioModeEnabled".into()))?;
+            engine.set_studio_mode(on).map_err(fail)?;
+            Ok(Value::Null)
+        }
+        "GetCurrentPreviewScene" | "SetCurrentPreviewScene" | "TriggerStudioModeTransition" => {
+            if !engine.studio_mode() {
+                return Err((STUDIO_MODE_NOT_ACTIVE, "el modo estudio no está activado".into()));
+            }
+            match kind {
+                "GetCurrentPreviewScene" => {
+                    let s = &cfg.current_scene;
+                    Ok(json!({ "currentPreviewSceneName": s, "currentPreviewSceneUuid": s, "sceneName": s, "sceneUuid": s }))
+                }
+                "SetCurrentPreviewScene" => {
+                    let name = str_field(data, "sceneName").or_else(|_| str_field(data, "sceneUuid"))?;
+                    engine.set_scene(name).map_err(|e| (NOT_FOUND, format!("{e:#}")))?;
+                    Ok(Value::Null)
+                }
+                _ => {
+                    engine.studio_transition().map_err(fail)?;
+                    Ok(Value::Null)
+                }
+            }
         }
         "GetSceneTransitionList" => {
             let list: Vec<Value> = crate::transition::TransitionKind::ALL
@@ -552,7 +587,7 @@ fn request(engine: &Engine, kind: &str, data: &Value) -> ReqResult {
         }
         "GetSourceScreenshot" | "SaveSourceScreenshot" => {
             let name = str_field(data, "sourceName").or_else(|_| str_field(data, "sourceUuid"))?;
-            if name != cfg.current_scene {
+            if name != engine.program_scene() {
                 return Err((FAILED, "NoOBS solo captura la escena que está en programa".into()));
             }
             if kind == "SaveSourceScreenshot" {
@@ -589,6 +624,8 @@ fn event_json(engine: &Engine, ev: &Event) -> Option<(u32, &'static str, Value)>
             let state = if *paused { "OBS_WEBSOCKET_OUTPUT_PAUSED" } else { "OBS_WEBSOCKET_OUTPUT_RESUMED" };
             (SUB_OUTPUTS, "RecordStateChanged", json!({ "outputActive": true, "outputState": state }))
         }
+        Event::PreviewSceneChanged(s) => (SUB_SCENES, "CurrentPreviewSceneChanged", json!({ "sceneName": s, "sceneUuid": s })),
+        Event::StudioMode(on) => (SUB_UI, "StudioModeStateChanged", json!({ "studioModeEnabled": on })),
         Event::ReplayStarted => (SUB_OUTPUTS, "ReplayBufferStateChanged", json!({ "outputActive": true, "outputState": "OBS_WEBSOCKET_OUTPUT_STARTED" })),
         Event::ReplayStopped => (SUB_OUTPUTS, "ReplayBufferStateChanged", json!({ "outputActive": false, "outputState": "OBS_WEBSOCKET_OUTPUT_STOPPED" })),
         Event::ReplaySaved(p) => (SUB_OUTPUTS, "ReplayBufferSaved", json!({ "savedReplayPath": p })),

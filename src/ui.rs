@@ -261,6 +261,16 @@ struct Drag {
     source_size: Option<(u32, u32)>,
 }
 
+/// Hueco entre la vista previa y el programa en modo estudio.
+const STUDIO_GAP: f32 = 12.0;
+
+/// El lienzo encajado en `area`, centrado (con bandas si no tiene su forma).
+fn fit_rect(area: Rect, canvas: (u32, u32)) -> Rect {
+    let s = (area.w / canvas.0 as f32).min(area.h / canvas.1 as f32);
+    let (cw, ch) = (canvas.0 as f32 * s, canvas.1 as f32 * s);
+    Rect { x: area.x + (area.w - cw) / 2.0, y: area.y + (area.h - ch) / 2.0, w: cw, h: ch }
+}
+
 struct Preview {
     hwnd: HWND,
     swapchain: IDXGISwapChain1,
@@ -272,6 +282,11 @@ struct Preview {
     drag: Option<Drag>,
     /// Fondo alrededor del lienzo (en los proyectores, negro).
     clear: [f32; 4],
+    /// Proyector: siempre el programa, sin partir en modo estudio.
+    projector: bool,
+    /// Modo estudio en el último dibujo: a la izquierda la vista previa (la que se edita) y a
+    /// la derecha el programa.
+    studio: bool,
 }
 
 impl Preview {
@@ -300,6 +315,8 @@ impl Preview {
             selected: None,
             drag: None,
             clear: theme::PREVIEW_CLEAR,
+            projector: false,
+            studio: false,
         })
     }
 
@@ -314,9 +331,15 @@ impl Preview {
     /// Rectángulo del lienzo dentro de la vista previa (con bandas si no es 16:9).
     fn canvas_rect(&self, canvas: (u32, u32)) -> Rect {
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
-        let s = (w / canvas.0 as f32).min(h / canvas.1 as f32);
-        let (cw, ch) = (canvas.0 as f32 * s, canvas.1 as f32 * s);
-        Rect { x: (w - cw) / 2.0, y: (h - ch) / 2.0, w: cw, h: ch }
+        let area = if self.studio { Rect { x: 0.0, y: 0.0, w: (w - STUDIO_GAP) / 2.0, h } } else { Rect { x: 0.0, y: 0.0, w, h } };
+        fit_rect(area, canvas)
+    }
+
+    /// Modo estudio: dónde va el programa (a la derecha).
+    fn program_rect(&self, canvas: (u32, u32)) -> Rect {
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        let half = (w - STUDIO_GAP) / 2.0;
+        fit_rect(Rect { x: half + STUDIO_GAP, y: 0.0, w: half, h }, canvas)
     }
 
     fn to_canvas(&self, engine: &Engine, x: i32, y: i32) -> (f32, f32) {
@@ -339,9 +362,29 @@ impl Preview {
             self.size = size;
         }
         let canvas_size = engine.canvas_size();
+        let preview = if self.projector { None } else { engine.studio_mode().then(|| engine.preview_canvas()).flatten() };
+        self.studio = preview.is_some();
         let r = self.canvas_rect(canvas_size);
-        let mut items =
-            vec![DrawItem { texture: engine.canvas(), rect: r, crop: Crop::default(), opacity: 1.0, filters: Default::default(), xform: Default::default(), mask: None }];
+        let full = |texture, rect| DrawItem { texture, rect, crop: Crop::default(), opacity: 1.0, filters: Default::default(), xform: Default::default(), mask: None };
+        let mut items = match preview {
+            // Modo estudio: lo que se edita a la izquierda; el directo a la derecha, con un
+            // marco rojo para no confundirlos.
+            Some(p) => {
+                let pr = self.program_rect(canvas_size);
+                let t = 3.0;
+                let mut v = vec![full(p, r), full(engine.canvas(), pr)];
+                for edge in [
+                    Rect { x: pr.x - t, y: pr.y - t, w: pr.w + 2.0 * t, h: t },
+                    Rect { x: pr.x - t, y: pr.y + pr.h, w: pr.w + 2.0 * t, h: t },
+                    Rect { x: pr.x - t, y: pr.y, w: t, h: pr.h },
+                    Rect { x: pr.x + pr.w, y: pr.y, w: t, h: pr.h },
+                ] {
+                    v.push(full(self.outline.clone(), edge));
+                }
+                v
+            }
+            None => vec![full(engine.canvas(), r)],
+        };
         // Contorno del elemento seleccionado y su tirador de tamaño (abajo a la derecha).
         if let Some(sel) = self.selected {
             let cfg = engine.config();
@@ -1017,7 +1060,7 @@ impl App {
         let mut refresh = false;
         while let Ok(ev) = self.events.try_recv() {
             match ev {
-                Event::SceneChanged(_) | Event::SourceVisibility { .. } => refresh = true,
+                Event::SceneChanged(_) | Event::PreviewSceneChanged(_) | Event::StudioMode(_) | Event::SourceVisibility { .. } => refresh = true,
                 Event::InputMute { input, muted } => {
                     if let Some(i) = self.engine.config().audio.inputs.iter().position(|a| a.name == input) {
                         theme::set_on(item(self.hwnd, ID_AUDIO_MUTE + i as i32), muted);
@@ -1098,7 +1141,11 @@ impl App {
     fn update_status(&self) {
         let e = &self.engine;
         let st = e.stats();
-        let mut parts = vec![format!("Escena: {}", e.current_scene()), format!("{:.0} fps", st.fps)];
+        let mut parts = if e.studio_mode() {
+            vec![format!("MODO ESTUDIO · en directo: {} · vista previa: {}", e.program_scene(), e.current_scene()), format!("{:.0} fps", st.fps)]
+        } else {
+            vec![format!("Escena: {}", e.current_scene()), format!("{:.0} fps", st.fps)]
+        };
         if let Some(cpu) = self.cpu.borrow_mut().sample() {
             parts.push(format!("CPU {cpu:.1} %"));
         }
@@ -2226,6 +2273,9 @@ const MENU_SCENE_FADE: u32 = 2007;
 const MENU_SCENE_IMPORT: u32 = 2008;
 const MENU_TRANS_KIND: u32 = 2200;
 const MENU_TRANS_DIR: u32 = 2210;
+const MENU_STUDIO: u32 = 2220;
+const MENU_STUDIO_GO: u32 = 2221;
+const MENU_STUDIO_HOTKEY: u32 = 2222;
 const MENU_HOTKEY: u32 = 2100;
 const MENU_REPLAY_TOGGLE: u32 = 2101;
 const MENU_REPLAY_SAVE: u32 = 2102;
@@ -2580,6 +2630,13 @@ impl App {
                 let (w, h) = monitor_size(*m);
                 menu_add(full, MENU_PROJECTOR + i as u32, &format!("Pantalla {} ({w}×{h})", i + 1), true);
             }
+            let studio = self.engine.studio_mode();
+            menu_add(menu, MENU_STUDIO, "Modo estudio (editar sin que salga)", true);
+            if studio {
+                let _ = CheckMenuItem(menu, MENU_STUDIO, MF_CHECKED.0);
+            }
+            menu_add(menu, MENU_STUDIO_GO, "Pasar a directo", studio);
+            menu_sep(menu);
             menu_sub(menu, full, "Proyector a pantalla completa");
             menu_add(menu, MENU_PROJECTOR_WINDOW, "Proyector en ventana", true);
             menu_sep(menu);
@@ -2587,6 +2644,13 @@ impl App {
             popup(self.hwnd, menu, at)
         };
         match cmd {
+            MENU_STUDIO | MENU_STUDIO_GO => {
+                let r = if cmd == MENU_STUDIO { self.engine.set_studio_mode(!self.engine.studio_mode()) } else { self.engine.studio_transition() };
+                if let Err(e) = r {
+                    message_box(self.hwnd, &format!("{e:#}"));
+                }
+                self.refresh_lists();
+            }
             MENU_PROJECTOR_WINDOW => self.open_projector(None),
             MENU_PROJECTOR_CLOSE => {
                 for p in self.projectors.drain(..) {
@@ -2638,6 +2702,7 @@ impl App {
             theme::dark_window(hwnd);
             let mut p = Preview::new(&self.engine, hwnd)?;
             p.clear = [0.0, 0.0, 0.0, 1.0];
+            p.projector = true;
             self.projectors.push(p);
             let _ = SetForegroundWindow(hwnd);
             Ok(())
@@ -3310,6 +3375,15 @@ impl App {
             let title = if tk.animated() { format!("Transición: {} ({} ms)", tk.label(), cfg.video.transition_ms) } else { format!("Transición: {}", tk.label()) };
             menu_sub(menu, tm, &title);
             menu_sep(menu);
+            let studio = self.engine.studio_mode();
+            menu_add(menu, MENU_STUDIO, "Modo estudio (editar sin que salga)", true);
+            if studio {
+                let _ = CheckMenuItem(menu, MENU_STUDIO, MF_CHECKED.0);
+            }
+            let go_keys = self.hotkey_for(&crate::hotkeys::HotkeyAction::Transition);
+            menu_add(menu, MENU_STUDIO_GO, &format!("Pasar a directo{}", go_keys.as_ref().map(|k| format!(" ({k})")).unwrap_or_default()), studio);
+            menu_add(menu, MENU_STUDIO_HOTKEY, "Atajo para pasar a directo…", true);
+            menu_sep(menu);
             menu_add(menu, MENU_SCENE_IMPORT, "Importar de OBS…", crate::obs_import::current().is_some());
             popup(self.hwnd, menu, at)
         };
@@ -3346,6 +3420,9 @@ impl App {
                         Ok(())
                     })?;
                 }
+                MENU_STUDIO => self.engine.set_studio_mode(!self.engine.studio_mode())?,
+                MENU_STUDIO_GO => self.engine.studio_transition()?,
+                MENU_STUDIO_HOTKEY => self.ask_hotkey(crate::hotkeys::HotkeyAction::Transition)?,
                 _ if (MENU_TRANS_KIND..MENU_TRANS_KIND + 4).contains(&cmd) => {
                     let kind = crate::transition::TransitionKind::ALL[(cmd - MENU_TRANS_KIND) as usize];
                     self.edit(|c| {
@@ -3980,6 +4057,10 @@ impl App {
                     } else {
                         engine.start_recording()?;
                     }
+                }
+                HotkeyAction::Transition => {
+                    engine.studio_transition()?;
+                    self.refresh_lists();
                 }
                 HotkeyAction::ToggleRecordPause => {
                     let paused = !engine.is_recording_paused();

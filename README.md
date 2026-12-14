@@ -64,6 +64,9 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
   sale en una lista de avisos al terminar. La primera vez que
   se abre NoOBS lo ofrece, y después está en el menú de Escenas (**Importar de OBS…**).
 - **Chat de Twitch y Kick** en un panel, solo lectura y sin cuentas. Clic derecho en el chat para poner tus canales.
+- **Modo estudio** (menú de escenas o clic derecho en la vista previa): lo que editas sale a la izquierda y no se ve
+  en el directo, que está a la derecha con un marco rojo, hasta que lo pasas con **Pasar a directo** (con la
+  transición; también con un atajo o desde obs-websocket). Al quitarlo, se queda en directo lo que estaba.
 - **Proyector**: clic derecho en la vista previa para ver el directo a pantalla completa en otro monitor o en una
   ventana aparte (Esc lo cierra).
 - **Barra de estado** con fps, CPU de NoOBS y, en directo, el estado de cada destino y el bitrate.

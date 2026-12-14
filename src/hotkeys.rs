@@ -24,6 +24,8 @@ pub enum HotkeyAction {
     ToggleRecord,
     /// Pausar o reanudar la grabación.
     ToggleRecordPause,
+    /// Modo estudio: pasar la vista previa al directo.
+    Transition,
     SaveReplay,
 }
 
@@ -35,6 +37,7 @@ impl HotkeyAction {
             Self::ToggleStream => "emitir / terminar".into(),
             Self::ToggleRecord => "grabar / parar".into(),
             Self::ToggleRecordPause => "pausar / reanudar la grabación".into(),
+            Self::Transition => "pasar a directo (modo estudio)".into(),
             Self::SaveReplay => "guardar repetición".into(),
         }
     }

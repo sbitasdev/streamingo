@@ -41,11 +41,21 @@ pub enum Event {
     RecordStarted(String),
     RecordStopped(String),
     RecordPaused(bool),
+    /// Modo estudio: la escena en vista previa (la que se edita) cambió.
+    PreviewSceneChanged(String),
+    StudioMode(bool),
     ReplayStarted,
     ReplayStopped,
     ReplaySaved(String),
-    SourceVisibility { scene: String, source: String, visible: bool },
-    InputMute { input: String, muted: bool },
+    SourceVisibility {
+        scene: String,
+        source: String,
+        visible: bool,
+    },
+    InputMute {
+        input: String,
+        muted: bool,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -95,6 +105,11 @@ struct Inner {
     /// Escucha por los cascos: solo existe mientras alguna entrada está marcada.
     monitor: Mutex<Option<audio::Monitor>>,
     compositor: Mutex<Compositor>,
+    /// Modo estudio: la escena en programa (la que sale). `config.current_scene` pasa a
+    /// ser la de la vista previa, la que se edita. None = modo normal (las dos son la misma).
+    studio: Mutex<Option<String>>,
+    /// Lienzo de la vista previa en modo estudio.
+    studio_comp: Mutex<Option<Compositor>>,
     session: Mutex<Option<Session>>,
     subscribers: Mutex<Vec<Sender<Event>>>,
     stats: Mutex<Stats>,
@@ -156,6 +171,8 @@ impl Engine {
             mix_list: Arc::new(Mutex::new(Vec::new())),
             monitor: Mutex::new(None),
             compositor: Mutex::new(compositor),
+            studio: Mutex::new(None),
+            studio_comp: Mutex::new(None),
             session: Mutex::new(None),
             subscribers: Mutex::new(Vec::new()),
             stats: Mutex::new(Stats::default()),
@@ -258,17 +275,84 @@ impl Engine {
         self.inner.source_errors.lock().get(name).cloned()
     }
 
+    /// La escena que se edita (en modo estudio, la de la vista previa).
     pub fn current_scene(&self) -> String {
         self.inner.config.read().current_scene.clone()
     }
 
+    /// La escena que sale en el directo.
+    pub fn program_scene(&self) -> String {
+        self.inner.program(&self.inner.config.read())
+    }
+
+    /// Cambia la escena que se edita: en modo normal sale ya; en modo estudio queda en la
+    /// vista previa hasta pasarla a directo.
     pub fn set_scene(&self, name: &str) -> Result<()> {
         if self.inner.config.read().scene(name).is_none() {
             bail!("no existe la escena «{name}»");
         }
         self.update_config(|c| c.current_scene = name.to_owned())?;
+        if self.studio_mode() {
+            self.emit(Event::PreviewSceneChanged(name.to_owned()));
+        } else {
+            self.emit(Event::SceneChanged(name.to_owned()));
+        }
+        Ok(())
+    }
+
+    /// Pone una escena en programa (con la transición), también en modo estudio.
+    pub fn set_program_scene(&self, name: &str) -> Result<()> {
+        if !self.studio_mode() {
+            return self.set_scene(name);
+        }
+        if self.inner.config.read().scene(name).is_none() {
+            bail!("no existe la escena «{name}»");
+        }
+        *self.inner.studio.lock() = Some(name.to_owned());
+        self.inner.revision.fetch_add(1, Ordering::Relaxed);
+        self.inner.open_missing_sources();
         self.emit(Event::SceneChanged(name.to_owned()));
         Ok(())
+    }
+
+    pub fn studio_mode(&self) -> bool {
+        self.inner.studio.lock().is_some()
+    }
+
+    /// Modo estudio: lo que se edita no sale hasta pasarlo a directo. Al salir, la escena
+    /// de programa pasa a ser la que se edita.
+    pub fn set_studio_mode(&self, on: bool) -> Result<()> {
+        if on == self.studio_mode() {
+            return Ok(());
+        }
+        if on {
+            *self.inner.studio.lock() = Some(self.current_scene());
+        } else {
+            let program = self.inner.studio.lock().take();
+            *self.inner.studio_comp.lock() = None;
+            if let Some(p) = program.filter(|p| *p != self.current_scene()) {
+                self.update_config(|c| c.current_scene = p.clone())?;
+                self.emit(Event::SceneChanged(p));
+            }
+        }
+        self.inner.revision.fetch_add(1, Ordering::Relaxed);
+        self.inner.open_missing_sources();
+        log::info!("modo estudio {}", if on { "activado" } else { "desactivado" });
+        self.emit(Event::StudioMode(on));
+        Ok(())
+    }
+
+    /// Modo estudio: pasa la vista previa al directo, con la transición.
+    pub fn studio_transition(&self) -> Result<()> {
+        if !self.studio_mode() {
+            bail!("el modo estudio no está activado");
+        }
+        self.set_program_scene(&self.current_scene())
+    }
+
+    /// Lienzo de la vista previa en modo estudio (None en modo normal o si aún no hay).
+    pub fn preview_canvas(&self) -> Option<ID3D11Texture2D> {
+        self.inner.studio_comp.lock().as_ref().map(|c| c.canvas.clone())
     }
 
     pub fn set_item_visible(&self, scene: &str, source: &str, visible: bool) -> Result<()> {
@@ -635,6 +719,40 @@ impl Inner {
             .clone()
     }
 
+    /// La escena que sale: la de programa en modo estudio, si no la actual.
+    fn program(&self, cfg: &Config) -> String {
+        self.studio.lock().clone().filter(|p| cfg.scene(p).is_some()).unwrap_or_else(|| cfg.current_scene.clone())
+    }
+
+    /// Lo que se dibuja de una escena: sus elementos visibles con imagen. Con `hasher`, se
+    /// apunta lo que cambia de un frame a otro (para no redibujar si nada cambió).
+    fn scene_items(
+        &self,
+        cfg: &Config,
+        scene: &str,
+        sources: &HashMap<String, Arc<dyn VideoSource>>,
+        time: f32,
+        mut hasher: Option<&mut std::collections::hash_map::DefaultHasher>,
+    ) -> Vec<DrawItem> {
+        let mut items = Vec::new();
+        let Some(scene) = cfg.scene(scene) else { return items };
+        for it in scene.items.iter().filter(|i| i.visible) {
+            let Some(src) = sources.get(&it.source) else { continue };
+            let Some((texture, frame_id)) = src.frame() else { continue };
+            if let Some(h) = hasher.as_deref_mut() {
+                (it.source.as_str(), frame_id).hash(h);
+                if it.filters.scroll.is_some() {
+                    time.to_bits().hash(h); // corre: se redibuja cada frame
+                }
+            }
+            let mask = it.filters.mask.as_ref().and_then(|m| self.mask_texture(&m.path));
+            let mut xform = it.xform();
+            xform.time = time;
+            items.push(DrawItem { texture, rect: it.rect(), crop: it.crop(), opacity: it.opacity, filters: it.filters.clone(), xform, mask });
+        }
+        items
+    }
+
     fn media_buffer(&self, source: &str) -> Arc<audio::SourceBuffer> {
         self.media_audio.lock().entry(source.to_owned()).or_default().clone()
     }
@@ -649,7 +767,13 @@ impl Inner {
     fn open_missing_sources(&self) {
         let cfg = self.config.read().clone();
         // Lo que se ve ahora mismo: las fuentes web con «shutdown» solo viven mientras tanto.
-        let on_screen: Vec<&str> = cfg.scene(&cfg.current_scene).map(|s| s.items.iter().filter(|i| i.visible).map(|i| i.source.as_str()).collect()).unwrap_or_default();
+        // En modo estudio se ven dos escenas: la de programa y la de la vista previa.
+        let program = self.program(&cfg);
+        let on_screen: Vec<&str> = [program.as_str(), cfg.current_scene.as_str()]
+            .iter()
+            .filter_map(|n| cfg.scene(n))
+            .flat_map(|s| s.items.iter().filter(|i| i.visible).map(|i| i.source.as_str()))
+            .collect();
         // Las multimedia también: solo suenan mientras se ven y empiezan de cero al aparecer.
         let lazy = |s: &crate::config::SourceConfig| {
             matches!(s.kind, SourceKind::Web { shutdown: true, .. } | SourceKind::Media { .. } | SourceKind::Slideshow { .. }) && !on_screen.contains(&s.name.as_str())
@@ -778,27 +902,15 @@ impl Inner {
 
     fn tick(&self, last_sig: &mut u64) -> Result<()> {
         let cfg = self.config.read();
-        let scene = cfg.scene(&cfg.current_scene);
         let sources = self.sources.read();
-        let mut items = Vec::new();
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.revision.load(Ordering::Relaxed).hash(&mut hasher);
         let time = self.epoch.elapsed().as_secs_f32();
-        if let Some(scene) = scene {
-            for it in scene.items.iter().filter(|i| i.visible) {
-                let Some(src) = sources.get(&it.source) else { continue };
-                let Some((texture, frame_id)) = src.frame() else { continue };
-                (it.source.as_str(), frame_id).hash(&mut hasher);
-                let mask = it.filters.mask.as_ref().and_then(|m| self.mask_texture(&m.path));
-                let mut xform = it.xform();
-                xform.time = time;
-                if it.filters.scroll.is_some() {
-                    time.to_bits().hash(&mut hasher); // corre: se redibuja cada frame
-                }
-                items.push(DrawItem { texture, rect: it.rect(), crop: it.crop(), opacity: it.opacity, filters: it.filters.clone(), xform, mask });
-            }
-        }
-        let scene_name = cfg.current_scene.clone();
+        let scene_name = self.program(&cfg);
+        scene_name.hash(&mut hasher);
+        let items = self.scene_items(&cfg, &scene_name, &sources, time, Some(&mut hasher));
+        // Modo estudio: la escena que se edita, aparte, para la vista previa.
+        let preview = self.studio.lock().is_some().then(|| self.scene_items(&cfg, &cfg.current_scene, &sources, time, None));
         let (kind, dir) = (cfg.video.transition, cfg.video.transition_dir);
         let ms = if kind.animated() { cfg.video.transition_ms.min(5000) } else { 0 };
         let fade = Duration::from_millis(ms as u64);
@@ -818,6 +930,17 @@ impl Inner {
             st.render_ms = t.elapsed().as_secs_f64() * 1000.0;
         } else {
             self.stats.lock().frames_skipped_unchanged += 1;
+        }
+        if let Some(items) = preview {
+            let mut sc = self.studio_comp.lock();
+            if sc.is_none() {
+                let (w, h) = {
+                    let c = self.compositor.lock();
+                    (c.width, c.height)
+                };
+                *sc = Some(Compositor::new(&self.gpu, w, h)?);
+            }
+            sc.as_mut().unwrap().render(&items, [0.0, 0.0, 0.0, 1.0])?;
         }
         // El codificador recibe un frame en cada tick aunque no haya cambiado nada.
         let mut session = self.session.lock();
