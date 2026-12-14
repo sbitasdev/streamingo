@@ -1259,7 +1259,7 @@ impl App {
         self.refresh_lists();
         self.rebuild_audio();
         let mut done = format!(
-            "Importado: {} escenas, {} fuentes, {} entradas de audio y {} atajos de escena.",
+            "Importado: {} escenas, {} fuentes, {} entradas de audio y {} atajos.",
             cfg.scenes.len(),
             cfg.sources.len(),
             cfg.audio.inputs.len(),

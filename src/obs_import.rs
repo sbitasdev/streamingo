@@ -6,8 +6,9 @@
 //! - Grupos: OBS guarda una copia de sus elementos en la escena (`group_item_backup`) con
 //!   coordenadas absolutas; se usan esas y se ignora el grupo.
 //! - Audio: todas las fuentes de audio pasan al mezclador global con su volumen.
-//! - Atajos: el de «Cambiar a escena» de cada escena (`OBSBasic.SelectScene`), si NoOBS
-//!   puede registrarlo (con Ctrl/Alt/Shift/Win, o F13–F24 y teclado numérico solos).
+//! - Atajos: cambiar a escena y silenciar (de la colección), emitir, grabar y guardar
+//!   repetición (del perfil), si NoOBS puede registrarlos (con Ctrl/Alt/Shift/Win, o F13–F24
+//!   y teclado numérico solos). Empezar y parar se juntan en un atajo, como en NoOBS.
 //! - `--claves`: copia las claves de emisión de OBS (y las salidas de Aitum Multistream) al
 //!   almacén cifrado de NoOBS. Nunca se muestran.
 
@@ -229,26 +230,58 @@ fn obs_combo(c: &Value) -> Result<String> {
     crate::hotkeys::normalize(&parts.join("+"))
 }
 
-/// Atajos de «Cambiar a escena» de las escenas importadas (uno por escena, sin repetir teclas).
-fn scene_hotkeys(all: &[Value], scenes: &[Scene], warnings: &mut Vec<String>) -> Vec<Hotkey> {
+/// Añade el atajo de `action` con la primera combinación de OBS que NoOBS pueda usar.
+/// NoOBS tiene un atajo por acción: las demás combinaciones salen como aviso.
+fn push_binding(out: &mut Vec<Hotkey>, action: HotkeyAction, combos: &[Value], warnings: &mut Vec<String>) {
+    for c in combos {
+        let what = action.describe();
+        match obs_combo(c) {
+            // Empezar y parar con la misma tecla en OBS: en NoOBS es el mismo atajo.
+            Ok(keys) if out.iter().any(|h| h.action == action && h.keys == keys) => {}
+            Ok(keys) if out.iter().any(|h| h.action == action) => warnings.push(format!("{what}: NoOBS admite un solo atajo; se ignora {keys}")),
+            Ok(keys) => match out.iter().find(|h| h.keys == keys) {
+                Some(other) => warnings.push(format!("{what}: {keys} ya es el atajo de {}", other.action.describe())),
+                None => out.push(Hotkey { keys, action: action.clone() }),
+            },
+            Err(e) => warnings.push(format!("atajo de {what} sin importar: {e:#}")),
+        }
+    }
+}
+
+/// Combinaciones de un atajo del perfil de OBS ([Hotkeys] de basic.ini). Es JSON en una
+/// línea; las versiones antiguas de OBS escriben los saltos de línea como «\n» literal.
+fn ini_bindings(ini: &str, key: &str) -> Vec<Value> {
+    ini_value(ini, key).and_then(|v| serde_json::from_str::<Value>(&v.replace("\\n", " ")).ok()).and_then(|v| v["bindings"].as_array().cloned()).unwrap_or_default()
+}
+
+/// Atajos de OBS que NoOBS entiende: cambiar a escena, silenciar (de la colección),
+/// emitir, grabar y guardar repetición (del perfil). Empezar y parar van al mismo atajo.
+fn obs_hotkeys(all: &[Value], cfg: &Config, ini: &str, warnings: &mut Vec<String>) -> Vec<Hotkey> {
     let mut out: Vec<Hotkey> = Vec::new();
-    for scene in scenes {
-        let Some(src) = all.iter().find(|s| s["id"] == "scene" && s["name"] == scene.name.as_str()) else { continue };
-        let combos = src["hotkeys"]["OBSBasic.SelectScene"].as_array().cloned().unwrap_or_default();
-        let mut taken = false;
-        for c in &combos {
-            match obs_combo(c) {
-                Ok(keys) if taken => warnings.push(format!("escena «{}»: NoOBS admite un atajo por escena; se ignora {keys}", scene.name)),
-                Ok(keys) => match out.iter().find(|h| h.keys == keys) {
-                    Some(other) => warnings.push(format!("escena «{}»: {keys} ya es el atajo de {}", scene.name, other.action.describe())),
-                    None => {
-                        out.push(Hotkey { keys, action: HotkeyAction::Scene { scene: scene.name.clone() } });
-                        taken = true;
-                    }
-                },
-                Err(e) => warnings.push(format!("atajo de la escena «{}» sin importar: {e:#}", scene.name)),
+    let hotkeys_of = |name: &str, id: &str, key: &str| -> Vec<Value> {
+        all.iter().find(|s| s["name"] == name && (id.is_empty() || s["id"] == id)).and_then(|s| s["hotkeys"][key].as_array().cloned()).unwrap_or_default()
+    };
+    for scene in &cfg.scenes {
+        push_binding(&mut out, HotkeyAction::Scene { scene: scene.name.clone() }, &hotkeys_of(&scene.name, "scene", "OBSBasic.SelectScene"), warnings);
+    }
+    for input in &cfg.audio.inputs {
+        let mut combos = hotkeys_of(&input.name, "", "libobs.mute");
+        combos.extend(hotkeys_of(&input.name, "", "libobs.unmute"));
+        push_binding(&mut out, HotkeyAction::ToggleMute { input: input.name.clone() }, &combos, warnings);
+        for ptt in ["libobs.push-to-mute", "libobs.push-to-talk"] {
+            if !hotkeys_of(&input.name, "", ptt).is_empty() {
+                warnings.push(format!("«{}»: NoOBS no tiene pulsar para hablar/silenciar; ese atajo no se importa", input.name));
             }
         }
+    }
+    let profile = [
+        (HotkeyAction::ToggleStream, ["OBSBasic.StartStreaming", "OBSBasic.StopStreaming"]),
+        (HotkeyAction::ToggleRecord, ["OBSBasic.StartRecording", "OBSBasic.StopRecording"]),
+        (HotkeyAction::SaveReplay, ["ReplayBuffer.Save", ""]),
+    ];
+    for (action, keys) in profile {
+        let combos: Vec<Value> = keys.iter().filter(|k| !k.is_empty()).flat_map(|k| ini_bindings(ini, k)).collect();
+        push_binding(&mut out, action, &combos, warnings);
     }
     out
 }
@@ -367,7 +400,7 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
         });
     }
 
-    cfg.hotkeys = scene_hotkeys(all, &cfg.scenes, &mut obs.warnings);
+    cfg.hotkeys = obs_hotkeys(all, &cfg, &ini, &mut obs.warnings);
 
     let current = j["current_program_scene"].as_str().or(j["current_scene"].as_str()).unwrap_or("");
     cfg.current_scene = if cfg.scene(current).is_some() { current.to_owned() } else { cfg.scenes.first().map(|s| s.name.clone()).unwrap_or_default() };
@@ -542,8 +575,10 @@ mod tests {
         ];
         let scene = |n: &str| Scene { name: n.into(), items: vec![] };
         let scenes = vec![scene("Juego"), scene("Charla"), scene("Pausa"), scene("Final")];
+        let mut cfg = Config { scenes: scenes.clone(), ..Config::default() };
+        cfg.audio.inputs.clear();
         let mut warnings = Vec::new();
-        let hk = scene_hotkeys(&all, &scenes, &mut warnings);
+        let hk = obs_hotkeys(&all, &cfg, "", &mut warnings);
         let got: Vec<(&str, String)> = hk.iter().map(|h| (h.keys.as_str(), h.action.describe())).collect();
         assert_eq!(got, vec![("Ctrl+Alt+1", "escena «Juego»".into()), ("Alt+NumPad2", "escena «Charla»".into()), ("Ctrl+Pageup", "escena «Final»".into())]);
         // El segundo atajo de «Juego» y la P sola de «Pausa» no se pueden usar.
@@ -561,5 +596,43 @@ mod tests {
         cfg.hotkeys = merge_hotkeys(&old, &cfg);
         let keys: Vec<&str> = cfg.hotkeys.iter().map(|h| h.keys.as_str()).collect();
         assert_eq!(keys, vec!["Ctrl+Alt+1", "Alt+NumPad2", "Ctrl+Pageup", "Ctrl+Alt+R", "Ctrl+Alt+6"]);
+    }
+
+    #[test]
+    fn atajos_de_silencio_y_del_perfil() {
+        let all = vec![serde_json::json!({"id":"wasapi_input_capture","name":"Mic","hotkeys":{
+            "libobs.mute":[{"key":"OBS_KEY_M","control":true,"alt":true}],
+            "libobs.unmute":[{"key":"OBS_KEY_M","control":true,"alt":true}],
+            "libobs.push-to-talk":[{"key":"OBS_KEY_T","control":true}]}})];
+        let mut cfg = Config { scenes: vec![], ..Config::default() };
+        cfg.audio.inputs = vec![AudioInputConfig {
+            name: "Mic".into(),
+            kind: AudioKind::Mic { device: None },
+            gain_db: 0.0,
+            muted: false,
+            delay_ms: 0,
+            filters: Default::default(),
+            monitor: false,
+        }];
+        let ini = "[General]\nName=Directo\n\n[Hotkeys]\n\
+            OBSBasic.StartStreaming={\"bindings\":[{\"control\":true,\"key\":\"OBS_KEY_F9\"}]}\n\
+            OBSBasic.StopStreaming={\"bindings\":[{\"control\":true,\"key\":\"OBS_KEY_F9\"}]}\n\
+            OBSBasic.StartRecording={\"bindings\":[{\"control\":true,\"key\":\"OBS_KEY_F10\"}]}\n\
+            OBSBasic.StopRecording={\"bindings\":[{\"control\":true,\"key\":\"OBS_KEY_F11\"}]}\n\
+            ReplayBuffer.Save={\\n    \"bindings\": [\\n        {\\n            \"alt\": true,\\n            \"key\": \"OBS_KEY_R\",\\n            \"shift\": true\\n        }\\n    ]\\n}\n";
+        let mut warnings = Vec::new();
+        let hk = obs_hotkeys(&all, &cfg, ini, &mut warnings);
+        let got: Vec<(&str, HotkeyAction)> = hk.iter().map(|h| (h.keys.as_str(), h.action.clone())).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("Ctrl+Alt+M", HotkeyAction::ToggleMute { input: "Mic".into() }),
+                ("Ctrl+F9", HotkeyAction::ToggleStream),
+                ("Ctrl+F10", HotkeyAction::ToggleRecord),
+                ("Alt+Shift+R", HotkeyAction::SaveReplay),
+            ]
+        );
+        // Pulsar para hablar no existe en NoOBS, y parar la grabación tenía otra tecla.
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
     }
 }
