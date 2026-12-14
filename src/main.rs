@@ -27,6 +27,7 @@ mod obs_import;
 mod obsws;
 mod output;
 mod overlay;
+mod panels;
 mod recorder;
 mod resample;
 mod rtmp;

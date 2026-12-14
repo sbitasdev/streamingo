@@ -23,8 +23,13 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
   principio cada vez que aparece la escena; **Reiniciar** lo vuelve a lanzar (también desde obs-websocket).
 - **Interfaz oscura y ajustable**: tema oscuro con barra de título a juego, botones con iconos, medidores de
   audio por segmentos (verde, amarillo, rojo) y chat con el color de cada usuario. Los paneles se ajustan
-  arrastrando el hueco entre ellos (vista previa, columna derecha, mezclador, escenas, fuentes y chat), y el tamaño
-  se recuerda en `%APPDATA%\NoOBS\interfaz.json`, igual que la posición y el tamaño de la ventana.
+  arrastrando el hueco entre ellos, y el reparto se recuerda en `%APPDATA%\NoOBS\interfaz.json`, igual que la
+  posición y el tamaño de la ventana.
+- **Paneles donde quieras**: arrastra el título de Escenas, Fuentes, Chat, Mezclador o Emisión y suéltalo sobre otro
+  panel (antes o después de él), en el borde izquierdo o derecho de la vista previa (la columna pasa a ese lado) o
+  en su parte de abajo (a la franja inferior). Clic derecho en un título para ocultarlo, volver a mostrar los
+  ocultos, cambiar la columna de lado o **Restablecer paneles** (también en **Paneles** del menú de la vista
+  previa). En una columna estrecha el mezclador pone cada entrada en dos líneas.
 - **Ajustes sin JSON**: botón **Ajustes** para resolución, fps, bitrate de vídeo y audio, bitrate adaptativo,
   duración de la transición, carpeta de grabaciones y repetición instantánea. Todo se comprueba antes de guardar.
 - **Editor en la interfaz**: clic derecho en Escenas o Fuentes para añadir (pantalla, ventana, cámara, imagen, color,

@@ -6,6 +6,7 @@ use crate::config::{AudioKind, Config, SourceConfig, SourceKind};
 use crate::editor;
 use crate::engine::{Engine, Event};
 use crate::output::DestState;
+use crate::panels::{self, Arrangement, Panel, Split};
 use crate::secrets::Secrets;
 use crate::theme::{self, Style};
 use anyhow::Result;
@@ -73,15 +74,20 @@ const TIMER_FRAME: usize = 1;
 /// Alto de la barra de estado (px lógicos).
 const STATUS_H: i32 = 30;
 
-/// Tamaño de los paneles, que el usuario cambia arrastrando los huecos entre ellos.
-/// Se guarda en `interfaz.json` (px lógicos y fracciones de la columna derecha).
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// Qué panel va dónde y cuánto ocupa (el usuario lo cambia arrastrando títulos y huecos).
+/// Se guarda en `interfaz.json` (px lógicos y fracciones; ver `panels.rs`).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct UiLayout {
+    /// Ancho de la columna y alto de la franja de abajo.
     side: i32,
     bottom: i32,
-    scenes: f32,
-    sources: f32,
+    panels: Arrangement,
+    /// De antes de poder mover paneles (cortes de la columna derecha); solo se leen.
+    #[serde(skip_serializing)]
+    scenes: Option<f32>,
+    #[serde(skip_serializing)]
+    sources: Option<f32>,
     /// Posición y tamaño de la ventana (izquierda, arriba, derecha, abajo) y si estaba maximizada.
     window: Option<[i32; 4]>,
     maximized: bool,
@@ -89,7 +95,7 @@ struct UiLayout {
 
 impl Default for UiLayout {
     fn default() -> Self {
-        Self { side: 340, bottom: 210, scenes: 0.27, sources: 0.58, window: None, maximized: false }
+        Self { side: 340, bottom: 210, panels: Arrangement::default(), scenes: None, sources: None, window: None, maximized: false }
     }
 }
 
@@ -99,7 +105,19 @@ impl UiLayout {
     }
 
     fn load() -> Self {
-        std::fs::read(Self::path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        Self::from_json(&std::fs::read(Self::path()).unwrap_or_default())
+    }
+
+    fn from_json(bytes: &[u8]) -> Self {
+        let mut ui: Self = serde_json::from_slice(bytes).unwrap_or_default();
+        // Un interfaz.json de antes: los tamaños de la columna pasan al reparto nuevo.
+        if let (Some(a), Some(b)) = (ui.scenes.take(), ui.sources.take())
+            && ui.panels == Arrangement::default()
+        {
+            ui.panels.column_cuts = vec![a, b];
+        }
+        ui.panels.normalize();
+        ui
     }
 
     fn save(&self) {
@@ -111,30 +129,16 @@ impl UiLayout {
     }
 }
 
-/// Hueco entre paneles que se puede arrastrar.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Split {
-    /// Entre la vista previa y la columna derecha.
-    Side,
-    /// Entre la parte de arriba y el mezclador.
-    Bottom,
-    /// Entre escenas y fuentes.
-    Scenes,
-    /// Entre fuentes y chat.
-    Sources,
-}
+/// Los botones del panel de emisión.
+const CONTROL_IDS: [i32; 5] = [ID_STREAM, ID_RECORD, ID_KEYS, ID_CONFIG, ID_RELOAD];
 
-/// Dónde va cada panel, calculado a partir del tamaño de la ventana y de [`UiLayout`].
-struct Geo {
-    preview: RECT,
-    col: RECT,
-    scenes: RECT,
-    sources: RECT,
-    chat: RECT,
-    mixer: RECT,
-    controls: RECT,
-    status: RECT,
-    splits: [(Split, RECT); 4],
+/// Pone el corte `i` en `v` sin dejar que se cruce con sus vecinos.
+fn set_cut(cuts: &mut [f32], i: usize, v: f32) {
+    let lo = if i == 0 { 0.03 } else { cuts[i - 1] + 0.03 };
+    let hi = cuts.get(i + 1).map_or(0.97, |n| n - 0.03);
+    if let Some(c) = cuts.get_mut(i) {
+        *c = v.clamp(lo, hi.max(lo));
+    }
 }
 
 fn inset(r: RECT, l: i32, t: i32, rr: i32, b: i32) -> RECT {
@@ -477,6 +481,8 @@ struct App {
     /// Tamaño de los paneles y el hueco que se está arrastrando.
     ui: UiLayout,
     split_drag: Option<Split>,
+    /// Panel que se está arrastrando por su título.
+    panel_drag: Option<PanelDrag>,
     /// Ancho de la lista de chat con el que se calcularon los altos de sus líneas.
     chat_w: Cell<i32>,
     /// Línea de chat que se está añadiendo (para WM_MEASUREITEM).
@@ -487,6 +493,14 @@ struct App {
     /// Grabar o parar en marcha en otro hilo: encender el codificador o cerrar el MP4
     /// tarda, y la ventana no debe quedarse congelada mientras tanto.
     record_job: Option<RecordJob>,
+}
+
+struct PanelDrag {
+    panel: Panel,
+    from: (i32, i32),
+    /// Se ha movido lo bastante para que cuente como arrastrar (y no como clic).
+    active: bool,
+    target: Option<(panels::Drop, RECT)>,
 }
 
 struct RecordJob {
@@ -653,56 +667,57 @@ impl App {
         (r.right, r.bottom)
     }
 
-    fn geometry(&self) -> Geo {
+    fn geometry(&self) -> panels::Geo {
         let (w, h) = self.client();
-        let g = self.px(8);
-        let edge = h - self.px(STATUS_H);
-        let side = self.px(self.ui.side).clamp(self.px(250), (w - self.px(420)).max(self.px(250)));
-        let bottom = self.px(self.ui.bottom).clamp(self.px(140), (edge - self.px(260)).max(self.px(140)));
-        let (vx, hy) = (w - side, edge - bottom);
-        let col = RECT { left: vx + g / 2, top: g, right: w - g, bottom: hy - g / 2 };
-        let ch = (col.bottom - col.top).max(1) as f32;
-        let min = self.px(90);
-        let y1 = (col.top + (ch * self.ui.scenes) as i32).clamp(col.top + min, (col.bottom - 2 * min - g).max(col.top + min));
-        let y2 = (col.top + (ch * self.ui.sources) as i32).clamp(y1 + g + min, (col.bottom - min).max(y1 + g + min));
-        let bar = |x0: i32, y0: i32, x1: i32, y1: i32| RECT { left: x0, top: y0, right: x1, bottom: y1 };
-        Geo {
-            preview: fit_aspect(RECT { left: g, top: g, right: vx - g / 2, bottom: hy - g / 2 }, self.engine.canvas_size()),
-            col,
-            scenes: RECT { bottom: y1 - g / 2, ..col },
-            sources: RECT { top: y1 + g / 2, bottom: y2 - g / 2, ..col },
-            chat: RECT { top: y2 + g / 2, ..col },
-            mixer: RECT { left: g, top: hy + g / 2, right: vx - g / 2, bottom: edge },
-            controls: RECT { left: vx + g / 2, top: hy + g / 2, right: w - g, bottom: edge },
-            status: RECT { left: 0, top: edge + self.px(4), right: w, bottom: h },
-            splits: [
-                (Split::Scenes, bar(col.left, y1 - g / 2 - 2, col.right, y1 + g / 2 + 2)),
-                (Split::Sources, bar(col.left, y2 - g / 2 - 2, col.right, y2 + g / 2 + 2)),
-                (Split::Bottom, bar(g, hy - g / 2 - 2, w - g, hy + g / 2 + 2)),
-                (Split::Side, bar(vx - g / 2 - 2, g, vx + g / 2 + 2, edge)),
-            ],
-        }
+        let m = panels::Metrics {
+            gap: self.px(8),
+            status_h: self.px(STATUS_H),
+            side: self.px(self.ui.side),
+            bottom: self.px(self.ui.bottom),
+            min_side: self.px(250),
+            min_view_w: self.px(420),
+            min_bottom: self.px(140),
+            min_view_h: self.px(260),
+            min_panel_h: self.px(90),
+            min_panel_w: self.px(200),
+        };
+        panels::geometry(w, h, &self.ui.panels, &m)
+    }
+
+    /// La vista previa dentro de su sitio, con la proporción del lienzo.
+    fn preview_rect(&self, geo: &panels::Geo) -> RECT {
+        fit_aspect(geo.view, self.engine.canvas_size())
     }
 
     fn split_at(&self, x: i32, y: i32) -> Option<Split> {
         self.geometry().splits.iter().find(|(_, r)| contains(r, x, y)).map(|(s, _)| *s)
     }
 
+    /// Panel cuyo título está en (x, y): por ahí se arrastra y se abre su menú.
+    fn header_at(&self, x: i32, y: i32) -> Option<Panel> {
+        let head = self.px(theme::HEADER);
+        self.geometry().panels.iter().find(|(_, r)| contains(&RECT { bottom: r.top + head, ..*r }, x, y)).map(|(p, _)| *p)
+    }
+
     fn drag_split(&mut self, split: Split, x: i32, y: i32) {
         let geo = self.geometry();
         let (w, h) = self.client();
+        let g = self.px(8);
         let logical = |v: i32| (v as f32 / self.scale).round() as i32;
-        let frac = |y: i32| (y - geo.col.top) as f32 / (geo.col.bottom - geo.col.top).max(1) as f32;
         match split {
-            Split::Side => self.ui.side = logical(w - x),
+            Split::Side => self.ui.side = logical(if self.ui.panels.column_left { x } else { w - x }),
             Split::Bottom => self.ui.bottom = logical(h - self.px(STATUS_H) - y),
-            Split::Scenes => {
-                self.ui.scenes = frac(y).clamp(0.05, 0.85);
-                self.ui.sources = self.ui.sources.max(self.ui.scenes + 0.1);
+            Split::Column(i) => {
+                let Some(col) = geo.column else { return };
+                let mut cuts = panels::cuts_of(&geo, &self.ui.panels.column, col, false, g);
+                set_cut(&mut cuts, i, (y - col.top) as f32 / (col.bottom - col.top).max(1) as f32);
+                self.ui.panels.column_cuts = cuts;
             }
-            Split::Sources => {
-                self.ui.sources = frac(y).clamp(0.15, 0.95);
-                self.ui.scenes = self.ui.scenes.min(self.ui.sources - 0.1);
+            Split::Row(i) => {
+                let Some(st) = geo.strip else { return };
+                let mut cuts = panels::cuts_of(&geo, &self.ui.panels.bottom, st, true, g);
+                set_cut(&mut cuts, i, (x - st.left) as f32 / (st.right - st.left).max(1) as f32);
+                self.ui.panels.bottom_cuts = cuts;
             }
         }
         self.layout();
@@ -712,22 +727,52 @@ impl App {
     }
 
     /// Al soltar: lo que se guarda es lo que se ve (ya ajustado a los mínimos).
-    fn end_split_drag(&mut self) {
+    fn end_split_drag(&mut self, split: Split) {
         let geo = self.geometry();
         let (w, h) = self.client();
         let logical = |v: i32| (v as f32 / self.scale).round() as i32;
         let g = self.px(8);
-        let ch = (geo.col.bottom - geo.col.top).max(1) as f32;
-        self.ui = UiLayout {
-            side: logical(w - geo.col.left + g / 2),
-            bottom: logical(h - self.px(STATUS_H) - geo.mixer.top + g / 2),
-            scenes: (geo.scenes.bottom + g / 2 - geo.col.top) as f32 / ch,
-            sources: (geo.sources.bottom + g / 2 - geo.col.top) as f32 / ch,
-            ..self.ui
-        };
+        if let Some(col) = geo.column {
+            self.ui.side = logical(if self.ui.panels.column_left { col.right + g / 2 } else { w - col.left + g / 2 });
+            self.ui.panels.column_cuts = panels::cuts_of(&geo, &self.ui.panels.column, col, false, g);
+        }
+        if let Some(st) = geo.strip {
+            self.ui.bottom = logical(h - self.px(STATUS_H) - st.top + g / 2);
+            // La franja sigue a la columna hasta que se mueve a mano uno de sus huecos.
+            if matches!(split, Split::Row(_)) {
+                self.ui.panels.bottom_cuts = panels::cuts_of(&geo, &self.ui.panels.bottom, st, true, g);
+            }
+        }
         self.ui.save();
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    fn drag_panel(&mut self, x: i32, y: i32) {
+        let geo = self.geometry();
+        let threshold = self.px(6);
+        let arr = self.ui.panels.clone();
+        let bar = self.px(2);
+        let Some(d) = self.panel_drag.as_mut() else { return };
+        if !d.active && (x - d.from.0).abs().max((y - d.from.1).abs()) < threshold {
+            return;
+        }
+        d.active = true;
+        d.target = panels::drop_at(&geo, &arr, x, y, bar);
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    /// Cambia el reparto de paneles, lo guarda y lo aplica.
+    fn set_panels(&mut self, f: impl FnOnce(&mut Arrangement)) {
+        f(&mut self.ui.panels);
+        self.ui.panels.normalize();
+        self.ui.save();
+        self.layout();
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, true);
         }
     }
 
@@ -737,24 +782,40 @@ impl App {
         let mv = |id: i32, r: RECT| unsafe {
             let _ = MoveWindow(item(self.hwnd, id), r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1), true);
         };
+        let show = |id: i32, on: bool| unsafe {
+            let _ = ShowWindow(item(self.hwnd, id), if on { SW_SHOWNA } else { SW_HIDE });
+        };
         if let Some(p) = &self.preview {
-            let r = inset(geo.preview, 1, 1, 1, 1);
+            let r = inset(self.preview_rect(&geo), 1, 1, 1, 1);
             unsafe {
                 let _ = MoveWindow(p.hwnd, r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1), true);
             }
         }
         let body = |r: RECT| inset(r, self.px(6), self.px(theme::HEADER), self.px(6), self.px(6));
-        mv(ID_SCENES, body(geo.scenes));
-        mv(ID_SOURCES, body(geo.sources));
+        // Los paneles ocultos se quedan donde estaban, sin verse.
+        for (panel, ids) in [(Panel::Scenes, &[ID_SCENES][..]), (Panel::Sources, &[ID_SOURCES]), (Panel::Chat, &[ID_CHAT]), (Panel::Controls, &CONTROL_IDS)] {
+            let r = geo.rect(panel);
+            for id in ids {
+                show(*id, r.is_some());
+            }
+            if let Some(r) = r
+                && panel != Panel::Controls
+            {
+                mv(ids[0], body(r));
+            }
+        }
         unsafe {
             SendMessageW(item(self.hwnd, ID_SOURCES), LVM_SETCOLUMNWIDTH, Some(WPARAM(0)), Some(LPARAM(-2)));
         }
-        mv(ID_CHAT, body(geo.chat));
+        let mixer = geo.rect(Panel::Mixer);
         // Mezclador, como en OBS: nombre, medidor con el deslizador de volumen debajo, dB y
         // silencio. Si no caben todas las filas se reparten en columnas; si aun así no caben,
         // las que sobran se ocultan.
-        let m = inset(body(geo.mixer), self.px(6), 0, self.px(6), 0);
-        let (row, gap, col_gap) = (self.px(34), self.px(6), self.px(24));
+        let m = inset(body(mixer.unwrap_or_default()), self.px(6), 0, self.px(6), 0);
+        // Estrecho (en la columna): cada entrada en dos líneas, el nombre arriba y el
+        // medidor con el deslizador debajo, a todo lo ancho.
+        let compact = m.right - m.left < self.px(430);
+        let (row, gap, col_gap) = (self.px(if compact { 62 } else { 34 }), self.px(6), self.px(24));
         let n = self.audio_rows as i32;
         let fit_rows = ((m.bottom - m.top + self.px(4) + gap) / (row + gap)).max(1);
         let max_cols = ((m.right - m.left + col_gap) / (self.px(430) + col_gap)).max(1);
@@ -764,8 +825,8 @@ impl App {
         let mut hidden = 0;
         for i in 0..n {
             let (c, r) = (i / per_col, i % per_col);
-            let fits = r < fit_rows;
-            hidden += usize::from(!fits);
+            let fits = r < fit_rows && mixer.is_some();
+            hidden += usize::from(!fits && mixer.is_some());
             for base in AUDIO_PARTS {
                 unsafe {
                     let _ = ShowWindow(item(self.hwnd, base + i), if fits { SW_SHOWNA } else { SW_HIDE });
@@ -773,8 +834,18 @@ impl App {
             }
             let (x0, y) = (m.left + c * (col_w + col_gap), m.top + r * (row + gap));
             let x1 = x0 + col_w;
-            let label_w = self.px(150).min(col_w / 3);
             let (mute_w, db_w) = (self.px(112), self.px(62));
+            if compact {
+                let line = self.px(30);
+                let db_x = x1 - mute_w - db_w - self.px(4);
+                mv(ID_AUDIO_LABEL + i, RECT { left: x0, top: y, right: db_x - self.px(4), bottom: y + line });
+                mv(ID_AUDIO_DB + i, RECT { left: db_x, top: y, right: db_x + db_w, bottom: y + line });
+                mv(ID_AUDIO_MUTE + i, RECT { left: x1 - mute_w, top: y + self.px(1), right: x1, bottom: y + line - self.px(1) });
+                mv(ID_AUDIO_METER + i, RECT { left: x0, top: y + line + self.px(4), right: x1, bottom: y + line + self.px(12) });
+                mv(ID_AUDIO_FADER + i, RECT { left: x0, top: y + line + self.px(14), right: x1, bottom: y + line + self.px(30) });
+                continue;
+            }
+            let label_w = self.px(150).min(col_w / 3);
             mv(ID_AUDIO_LABEL + i, RECT { left: x0, top: y, right: x0 + label_w, bottom: y + row });
             let (mx0, mx1) = (x0 + label_w + self.px(8), x1 - mute_w - db_w - self.px(14));
             mv(ID_AUDIO_METER + i, RECT { left: mx0, top: y + self.px(5), right: mx1, bottom: y + self.px(13) });
@@ -783,12 +854,14 @@ impl App {
             mv(ID_AUDIO_MUTE + i, RECT { left: x1 - mute_w, top: y + self.px(1), right: x1, bottom: y + row - self.px(1) });
         }
         // Al mover filas de sitio pueden quedar restos de texto: se repinta el panel entero.
-        unsafe {
-            let _ = RedrawWindow(Some(self.hwnd), Some(&geo.mixer), None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+        if let Some(mixer) = mixer {
+            unsafe {
+                let _ = RedrawWindow(Some(self.hwnd), Some(&mixer), None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+            }
         }
         self.mixer_hidden.set(hidden);
         // Botones de emisión: tres filas que se encogen si el panel es bajo.
-        let c = inset(body(geo.controls), self.px(4), 0, self.px(4), 0);
+        let c = inset(body(geo.rect(Panel::Controls).unwrap_or_default()), self.px(4), 0, self.px(4), 0);
         let gap = self.px(8);
         let bh = ((c.bottom - c.top - 2 * gap) / 3).clamp(self.px(26), self.px(42));
         let cw = c.right - c.left;
@@ -806,8 +879,9 @@ impl App {
         mv(ID_STATUS, RECT { left: self.px(12), top: st.top, right: w - self.px(12) - if up_visible { up_w + self.px(10) } else { 0 }, bottom: st.bottom });
         mv(ID_UPDATE, RECT { left: w - self.px(12) - up_w, top: st.top + self.px(3), right: w - self.px(12), bottom: st.bottom - self.px(3) });
         // Si cambia el ancho del chat, los mensajes ocupan otras líneas: se vuelven a medir.
-        let chat_w = body(geo.chat).right - body(geo.chat).left;
-        if chat_w != self.chat_w.get() {
+        let chat = body(geo.rect(Panel::Chat).unwrap_or_default());
+        let chat_w = chat.right - chat.left;
+        if chat_w > 0 && chat_w != self.chat_w.get() {
             self.chat_w.set(chat_w);
             self.remeasure_chat();
         }
@@ -896,12 +970,17 @@ impl App {
         let mixer_hint = if hidden > 0 { format!("{hidden} sin sitio: agranda el panel") } else { "clic en un nombre para ajustarlo".to_owned() };
         theme::buffered(hdc, RECT { left: 0, top: 0, right: w, bottom: h }, |dc, r| {
             theme::fill(dc, r, theme::BG);
-            theme::round(dc, geo.preview, 2, theme::PREVIEW_BG, Some(theme::BORDER));
-            theme::card(dc, geo.scenes, "ESCENAS", "clic derecho para editar");
-            theme::card(dc, geo.sources, "FUENTES", "arrastra · Alt recorta · clic derecho");
-            theme::card(dc, geo.chat, "CHAT", chat_hint);
-            theme::card(dc, geo.mixer, "MEZCLADOR", &mixer_hint);
-            theme::card(dc, geo.controls, "EMISIÓN", &dest_hint);
+            theme::round(dc, self.preview_rect(&geo), 2, theme::PREVIEW_BG, Some(theme::BORDER));
+            for (panel, r) in &geo.panels {
+                let hint = match panel {
+                    Panel::Scenes => "clic derecho para editar",
+                    Panel::Sources => "arrastra · Alt recorta · clic derecho",
+                    Panel::Chat => chat_hint,
+                    Panel::Mixer => &mixer_hint,
+                    Panel::Controls => &dest_hint,
+                };
+                theme::card(dc, *r, panel.title(), hint);
+            }
             theme::fill(dc, RECT { top: geo.status.top - self.px(4), ..geo.status }, theme::STATUS_BG);
             theme::fill(dc, RECT { top: geo.status.top - self.px(4), bottom: geo.status.top - self.px(3), ..geo.status }, theme::BORDER);
             // Mientras se arrastra, el hueco se marca con el color de acento.
@@ -909,12 +988,21 @@ impl App {
                 && let Some((_, s)) = geo.splits.iter().find(|(k, _)| *k == split)
             {
                 let t = self.px(2);
-                let line = if split == Split::Side {
+                let line = if split.vertical() {
                     RECT { left: (s.left + s.right) / 2 - t / 2, right: (s.left + s.right) / 2 + t / 2 + 1, ..*s }
                 } else {
                     RECT { top: (s.top + s.bottom) / 2 - t / 2, bottom: (s.top + s.bottom) / 2 + t / 2 + 1, ..*s }
                 };
                 theme::round(dc, line, t, theme::ACCENT, None);
+            }
+            // Mientras se arrastra un panel: el panel, atenuado, y la raya de dónde caerá.
+            if let Some(d) = self.panel_drag.as_ref().filter(|d| d.active) {
+                if let Some(r) = geo.rect(d.panel) {
+                    theme::round(dc, r, self.px(8), theme::BG, Some(theme::ACCENT));
+                }
+                if let Some((_, bar)) = d.target {
+                    theme::round(dc, bar, self.px(2), theme::ACCENT, None);
+                }
             }
         });
         unsafe {
@@ -1656,9 +1744,15 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);
                 let _ = ScreenToClient(hwnd, &mut pt);
-                match app(hwnd).and_then(|a| a.split_drag.or_else(|| a.split_at(pt.x, pt.y))) {
-                    Some(s) => {
-                        SetCursor(LoadCursorW(None, if s == Split::Side { IDC_SIZEWE } else { IDC_SIZENS }).ok());
+                let Some(a) = app(hwnd) else { return DefWindowProcW(hwnd, msg, wparam, lparam) };
+                let cursor = match a.split_drag.or_else(|| a.split_at(pt.x, pt.y)) {
+                    Some(s) => Some(if s.vertical() { IDC_SIZEWE } else { IDC_SIZENS }),
+                    None if a.panel_drag.as_ref().is_some_and(|d| d.active) || a.header_at(pt.x, pt.y).is_some() => Some(IDC_SIZEALL),
+                    None => None,
+                };
+                match cursor {
+                    Some(c) => {
+                        SetCursor(LoadCursorW(None, c).ok());
                         LRESULT(1)
                     }
                     None => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -1666,38 +1760,54 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             }
             WM_LBUTTONDOWN => {
                 let (x, y) = ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32);
-                if let Some(a) = app(hwnd)
-                    && let Some(s) = a.split_at(x, y)
-                {
-                    a.split_drag = Some(s);
-                    SetCapture(hwnd);
-                    let _ = InvalidateRect(Some(hwnd), None, false);
+                if let Some(a) = app(hwnd) {
+                    if let Some(s) = a.split_at(x, y) {
+                        a.split_drag = Some(s);
+                        SetCapture(hwnd);
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    } else if let Some(panel) = a.header_at(x, y) {
+                        a.panel_drag = Some(PanelDrag { panel, from: (x, y), active: false, target: None });
+                        SetCapture(hwnd);
+                    }
                 }
                 LRESULT(0)
             }
             WM_MOUSEMOVE => {
                 let (x, y) = ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32);
-                if let Some(a) = app(hwnd)
-                    && let Some(s) = a.split_drag
-                {
-                    a.drag_split(s, x, y);
+                if let Some(a) = app(hwnd) {
+                    if let Some(s) = a.split_drag {
+                        a.drag_split(s, x, y);
+                    } else if a.panel_drag.is_some() {
+                        a.drag_panel(x, y);
+                    }
                 }
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
-                if let Some(a) = app(hwnd)
-                    && a.split_drag.take().is_some()
-                {
-                    let _ = ReleaseCapture();
-                    a.end_split_drag();
+                if let Some(a) = app(hwnd) {
+                    if let Some(s) = a.split_drag.take() {
+                        let _ = ReleaseCapture();
+                        a.end_split_drag(s);
+                    } else if let Some(d) = a.panel_drag.take() {
+                        let _ = ReleaseCapture();
+                        if let Some((drop, _)) = d.target.filter(|_| d.active) {
+                            a.set_panels(|p| p.apply(d.panel, drop));
+                        } else {
+                            let _ = InvalidateRect(Some(hwnd), None, false);
+                        }
+                    }
                 }
                 LRESULT(0)
             }
             WM_CAPTURECHANGED => {
-                if let Some(a) = app(hwnd)
-                    && a.split_drag.take().is_some()
-                {
-                    a.end_split_drag();
+                if let Some(a) = app(hwnd) {
+                    if let Some(s) = a.split_drag.take() {
+                        a.end_split_drag(s);
+                    }
+                    // Se ha perdido el ratón (Alt+Tab, un menú): se cancela sin mover nada.
+                    if a.panel_drag.take().is_some() {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
                 }
                 LRESULT(0)
             }
@@ -1750,6 +1860,12 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                         a.preview_menu(at);
                     } else if let Some(i) = (0..a.audio_rows as i32).find(|i| from == item(hwnd, ID_AUDIO_LABEL + i)) {
                         a.audio_menu(i as usize, at);
+                    } else if from == hwnd {
+                        // Clic derecho en el título de un panel (o en el fondo): el menú de paneles.
+                        let mut pt = POINT { x: at.0, y: at.1 };
+                        let _ = ScreenToClient(hwnd, &mut pt);
+                        let panel = if keyboard { None } else { a.header_at(pt.x, pt.y) };
+                        a.panel_menu(panel, at);
                     }
                 }
                 LRESULT(0)
@@ -2183,6 +2299,7 @@ pub fn run() -> Result<()> {
         history: RefCell::new(editor::History::default()),
         ui: UiLayout::load(),
         split_drag: None,
+        panel_drag: None,
         chat_w: Cell::new(0),
         chat_pending: RefCell::new(String::new()),
         mixer_hidden: Cell::new(0),
@@ -2707,8 +2824,15 @@ impl App {
             menu_add(menu, MENU_PROJECTOR_WINDOW, "Proyector en ventana", true);
             menu_sep(menu);
             menu_add(menu, MENU_PROJECTOR_CLOSE, "Cerrar los proyectores", !self.projectors.is_empty());
+            menu_sep(menu);
+            let sub = CreatePopupMenu().unwrap_or_default();
+            self.add_panel_items(sub, None);
+            menu_sub(menu, sub, "Paneles");
             popup(self.hwnd, menu, at)
         };
+        if self.on_panel_cmd(cmd, None) {
+            return;
+        }
         match cmd {
             MENU_STUDIO | MENU_STUDIO_GO => {
                 let r = if cmd == MENU_STUDIO { self.engine.set_studio_mode(!self.engine.studio_mode()) } else { self.engine.studio_transition() };
@@ -2728,6 +2852,60 @@ impl App {
             _ if (MENU_PROJECTOR..MENU_PROJECTOR + 100).contains(&cmd) => self.open_projector(monitors.get((cmd - MENU_PROJECTOR) as usize).copied()),
             _ => {}
         }
+    }
+
+    /// Ocultar el panel `clicked`, mostrar los ocultos, cambiar de lado la columna y restablecer.
+    fn add_panel_items(&self, menu: HMENU, clicked: Option<Panel>) {
+        let arr = &self.ui.panels;
+        if let Some(p) = clicked {
+            menu_add(menu, MENU_PANEL_HIDE, &format!("Ocultar «{}»", p.name()), true);
+        }
+        let hidden = arr.hidden();
+        let show = unsafe { CreatePopupMenu().unwrap_or_default() };
+        for (i, p) in hidden.iter().enumerate() {
+            menu_add(show, MENU_PANEL_SHOW + i as u32, p.name(), true);
+        }
+        if hidden.is_empty() {
+            menu_add(show, 0, "(no hay ninguno oculto)", false);
+        }
+        menu_sub(menu, show, "Mostrar panel");
+        menu_add(menu, MENU_PANEL_SIDE, if arr.column_left { "Columna a la derecha" } else { "Columna a la izquierda" }, !arr.column.is_empty());
+        menu_sep(menu);
+        menu_add(menu, 0, "Arrastra el título de un panel para moverlo", false);
+        menu_add(menu, MENU_PANEL_RESET, "Restablecer paneles", true);
+    }
+
+    fn on_panel_cmd(&mut self, cmd: u32, clicked: Option<Panel>) -> bool {
+        let hidden = self.ui.panels.hidden();
+        match cmd {
+            MENU_PANEL_HIDE => {
+                if let Some(p) = clicked {
+                    self.set_panels(|a| a.hide(p));
+                }
+            }
+            MENU_PANEL_SIDE => self.set_panels(|a| a.column_left = !a.column_left),
+            MENU_PANEL_RESET => {
+                self.ui.side = UiLayout::default().side;
+                self.ui.bottom = UiLayout::default().bottom;
+                self.set_panels(|a| *a = Arrangement::default());
+            }
+            _ if (MENU_PANEL_SHOW..MENU_PANEL_SHOW + 10).contains(&cmd) => {
+                if let Some(p) = hidden.get((cmd - MENU_PANEL_SHOW) as usize).copied() {
+                    self.set_panels(|a| a.show(p));
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn panel_menu(&mut self, clicked: Option<Panel>, at: (i32, i32)) {
+        let cmd = unsafe {
+            let menu = CreatePopupMenu().unwrap_or_default();
+            self.add_panel_items(menu, clicked);
+            popup(self.hwnd, menu, at)
+        };
+        self.on_panel_cmd(cmd, clicked);
     }
 
     /// El directo a pantalla completa en `monitor`, o en una ventana normal. Esc lo cierra.
@@ -3569,6 +3747,10 @@ const MENU_AUDIO_ADD_MIC: u32 = 3103;
 const MENU_AUDIO_ADD_DESKTOP: u32 = 3104;
 const MENU_AUDIO_ADD_WEB: u32 = 3105;
 const MENU_AUDIO_ADD_APP: u32 = 3200;
+const MENU_PANEL_HIDE: u32 = 3500;
+const MENU_PANEL_SIDE: u32 = 3501;
+const MENU_PANEL_RESET: u32 = 3502;
+const MENU_PANEL_SHOW: u32 = 3510; // 3510–3519: uno por panel oculto
 const MENU_CHAT_TWITCH: u32 = 3300;
 const MENU_CHAT_KICK: u32 = 3301;
 const MENU_CHAT_CLEAR: u32 = 3302;
@@ -4164,6 +4346,19 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interfaz_json_de_antes_conserva_los_tamanos() {
+        let ui = UiLayout::from_json(br#"{"side": 360, "bottom": 200, "scenes": 0.3, "sources": 0.6, "window": [1, 2, 3, 4], "maximized": false}"#);
+        assert_eq!((ui.side, ui.bottom, ui.window), (360, 200, Some([1, 2, 3, 4])));
+        assert_eq!(ui.panels.column, Arrangement::default().column);
+        assert_eq!(ui.panels.column_cuts, [0.3, 0.6]);
+        // Al guardar ya no se escriben los campos viejos, y al volver a leer sale lo mismo.
+        let json = serde_json::to_vec(&ui).unwrap();
+        assert!(!String::from_utf8_lossy(&json).contains("scenes"));
+        assert_eq!(UiLayout::from_json(&json), ui);
+        assert_eq!(UiLayout::from_json(b"basura"), UiLayout::default());
+    }
 
     #[test]
     fn preview_sin_bandas() {
