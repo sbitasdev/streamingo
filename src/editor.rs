@@ -154,12 +154,50 @@ pub fn rename_source(cfg: &mut Config, old: &str, new: &str) -> Result<()> {
 
 /// Escena nueva y vacía (o copia de `copy_of`). Devuelve su nombre.
 pub fn add_scene(cfg: &mut Config, name: &str, copy_of: Option<&str>) -> Result<String> {
-    let items = match copy_of {
-        Some(src) => cfg.scene(src).ok_or_else(|| anyhow!("no existe la escena «{src}»"))?.items.clone(),
-        None => Vec::new(),
+    let (items, vertical) = match copy_of {
+        Some(src) => {
+            let s = cfg.scene(src).ok_or_else(|| anyhow!("no existe la escena «{src}»"))?;
+            (s.items.clone(), s.vertical)
+        }
+        None => (Vec::new(), false),
     };
     let name = unique_name(cfg.scenes.iter().map(|s| s.name.as_str()), name);
-    cfg.scenes.push(Scene { name: name.clone(), items, vertical: false });
+    cfg.scenes.push(Scene { name: name.clone(), items, vertical });
+    Ok(name)
+}
+
+/// Escena vertical nueva con algo dentro para empezar: un fondo oscuro y la escena
+/// horizontal `from` entera, a lo ancho, un poco por encima del centro. Devuelve su nombre.
+pub fn add_vertical_scene(cfg: &mut Config, name: &str, from: Option<&str>) -> Result<String> {
+    let name = add_scene(cfg, name, None)?;
+    let (w, h) = (cfg.vertical.width as f32, cfg.vertical.height as f32);
+    let item = |source: &str, rect: (f32, f32, f32, f32)| SceneItem {
+        source: source.to_owned(),
+        x: rect.0,
+        y: rect.1,
+        w: rect.2,
+        h: rect.3,
+        crop: [0; 4],
+        opacity: 1.0,
+        visible: true,
+        filters: Filters::default(),
+        rotation: 0.0,
+        flip_h: false,
+        flip_v: false,
+    };
+    let bg = unique_name(cfg.sources.iter().map(|s| s.name.as_str()), "Fondo vertical");
+    cfg.sources.push(SourceConfig { name: bg.clone(), kind: crate::config::SourceKind::Color { bgra: [16, 12, 10, 255] } });
+    let mut items = vec![item(&bg, (0.0, 0.0, w, h))];
+    if let Some(from) = from.filter(|f| cfg.scene(f).is_some_and(|s| !s.vertical)) {
+        let src = unique_name(cfg.sources.iter().map(|s| s.name.as_str()), &format!("Escena {from}"));
+        cfg.sources.push(SourceConfig { name: src.clone(), kind: crate::config::SourceKind::Scene { scene: from.to_owned() } });
+        let sh = w * cfg.video.height as f32 / cfg.video.width.max(1) as f32;
+        items.push(item(&src, (0.0, ((h - sh) * 0.4).round(), w, sh.round())));
+    }
+    let s = cfg.scenes.iter_mut().find(|s| s.name == name).unwrap();
+    s.vertical = true;
+    s.items = items;
+    cfg.vertical.scene.get_or_insert_with(|| name.clone());
     Ok(name)
 }
 
@@ -595,5 +633,25 @@ mod tests {
         let parent = SceneItem { opacity: 0.5, ..item(0.0, 0.0, 1920.0, 1080.0) };
         let child = SceneItem { opacity: 0.5, ..item(0.0, 0.0, 10.0, 10.0) };
         assert_eq!(nest(&parent, &child, (1920.0, 1080.0)).opacity, 0.25);
+    }
+
+    #[test]
+    fn escena_vertical_nueva() {
+        let mut c = Config::default();
+        let name = add_vertical_scene(&mut c, "Vertical", Some("Escena")).unwrap();
+        let s = c.scene(&name).unwrap();
+        assert!(s.vertical && c.is_vertical(&name));
+        assert_eq!(c.canvas_of(&name), (1080, 1920));
+        assert_eq!(c.vertical_program(), Some(name.as_str()));
+        // Fondo a pantalla completa y la escena horizontal a lo ancho, con su proporción.
+        assert_eq!((s.items[0].w, s.items[0].h), (1080.0, 1920.0));
+        let nested = &s.items[1];
+        assert_eq!((nested.w, nested.h), (1080.0, 608.0));
+        assert!(c.sources.iter().any(|src| src.name == nested.source && matches!(&src.kind, crate::config::SourceKind::Scene { scene } if scene == "Escena")));
+        c.validate().unwrap();
+        // Duplicarla da otra vertical; una horizontal no se mete en vertical como fondo.
+        let copy = add_scene(&mut c, "Vertical 2", Some(&name)).unwrap();
+        assert!(c.is_vertical(&copy));
+        assert!(!c.is_vertical("Escena"));
     }
 }

@@ -243,6 +243,18 @@ impl Engine {
         self.inner.compositor.lock().canvas.clone()
     }
 
+    /// Tamaño del lienzo de la escena que se edita (el vertical si es una escena vertical).
+    pub fn edit_canvas_size(&self) -> (u32, u32) {
+        let cfg = self.inner.config.read();
+        cfg.canvas_of(&cfg.current_scene)
+    }
+
+    /// Si se está editando una escena vertical.
+    pub fn editing_vertical(&self) -> bool {
+        let cfg = self.inner.config.read();
+        cfg.is_vertical(&cfg.current_scene)
+    }
+
     pub fn canvas_size(&self) -> (u32, u32) {
         let c = self.inner.compositor.lock();
         (c.width, c.height)

@@ -16,6 +16,8 @@ pub struct Form {
     pub folder: String,
     pub replay_secs: String,
     pub replay_with_stream: bool,
+    pub vertical_resolution: String,
+    pub vertical_kbps: String,
 }
 
 impl Form {
@@ -30,6 +32,8 @@ impl Form {
             folder: c.recording.folder.clone(),
             replay_secs: c.recording.replay_secs.to_string(),
             replay_with_stream: c.recording.replay_with_stream,
+            vertical_resolution: format!("{}x{}", c.vertical.width, c.vertical.height),
+            vertical_kbps: c.vertical.kbps.to_string(),
         }
     }
 
@@ -42,6 +46,8 @@ impl Form {
         let transition_ms = number(&self.transition_ms, "Duración de la transición", 0, 5000)?;
         let audio_kbps = number(&self.audio_kbps, "Bitrate de audio", 64, 320)?;
         let replay_secs = number(&self.replay_secs, "Repetición instantánea", 5, 600)?;
+        let (vw, vh) = parse_resolution(&self.vertical_resolution)?;
+        let vertical_kbps = number(&self.vertical_kbps, "Bitrate de la emisión vertical", 500, 50_000)?;
         let folder = self.folder.trim();
         if folder.is_empty() {
             bail!("Elige una carpeta para las grabaciones.");
@@ -57,6 +63,9 @@ impl Form {
         c.recording.folder = folder.to_owned();
         c.recording.replay_secs = replay_secs;
         c.recording.replay_with_stream = self.replay_with_stream;
+        c.vertical.width = vw;
+        c.vertical.height = vh;
+        c.vertical.kbps = vertical_kbps;
         Ok(restart)
     }
 }

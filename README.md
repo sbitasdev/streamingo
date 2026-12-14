@@ -97,6 +97,10 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
   los de tu canal, que se descargan al conectar). Es una página local, `http://127.0.0.1:4466/chat?max=12&fade=60&size=22` (`fade` en segundos, 0 = no
   desaparecen; `nocolon` quita los dos puntos tras el nombre), así que se le puede cambiar el estilo con **CSS
   personalizado…**. `noobs run --chat-demo` la enseña con mensajes de ejemplo.
+- **Emisión vertical 9:16** (TikTok, Shorts): clic derecho en Escenas → **Nueva escena vertical**, que ya trae
+  tu escena horizontal dentro sobre un fondo; se edita como las demás, en un lienzo vertical. En **Claves y
+  destinos** se añaden destinos y se marca «9:16» en los que deben recibirla. «Iniciar emisión» manda las dos a
+  la vez, con el mismo audio; resolución y bitrate verticales en **Ajustes**.
 - **Alertas sin Social Stream Ninja**: NoOBS lee seguidores, suscripciones, resubs, subs regaladas, bits, raids y
   Kicks de Twitch y de Kick, los enseña en el panel de chat y los reparte, junto con el chat, en
   `ws://127.0.0.1:4466/api` con los mismos campos que la API de SSN (`type`, `chatname`, `chatmessage`, `event`,
@@ -162,6 +166,5 @@ cargo test                                    # 70 tests (RTMP, FLV, MP4, compos
 
 ## Pendiente
 
-- Lienzo vertical 9:16 para TikTok/Shorts: un segundo lienzo y codificador con sus propios destinos.
 - Juegos en pantalla completa exclusiva: la captura de Windows no los ve (OBS se inyecta en el juego para eso); LoL en
   «sin bordes» sí.

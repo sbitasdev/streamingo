@@ -58,6 +58,9 @@ const ID_KEY_URL: i32 = 600;
 const ID_KEY_ON: i32 = 700;
 const ID_KEY_SAVE: i32 = 800;
 const ID_KEY_CANCEL: i32 = 801;
+const ID_KEY_ADD: i32 = 802;
+const ID_KEY_VERT: i32 = 1200;
+const ID_KEY_DEL: i32 = 1300;
 // Ventana de Ajustes.
 const ID_SET_RES: i32 = 1100;
 const ID_SET_FPS: i32 = 1101;
@@ -72,6 +75,8 @@ const ID_SET_REPLAY_AUTO: i32 = 1109;
 const ID_SET_JSON: i32 = 1110;
 const ID_SET_SAVE: i32 = 1111;
 const ID_SET_CANCEL: i32 = 1112;
+const ID_SET_VRES: i32 = 1113;
+const ID_SET_VKBPS2: i32 = 1114;
 
 const TIMER_FRAME: usize = 1;
 /// Alto de la barra de estado (px lógicos).
@@ -365,7 +370,7 @@ impl Preview {
     }
 
     fn to_canvas(&self, engine: &Engine, x: i32, y: i32) -> (f32, f32) {
-        let canvas = engine.canvas_size();
+        let canvas = engine.edit_canvas_size();
         let r = self.canvas_rect(canvas);
         ((x as f32 - r.x) / r.w * canvas.0 as f32, (y as f32 - r.y) / r.h * canvas.1 as f32)
     }
@@ -383,8 +388,10 @@ impl Preview {
             }
             self.size = size;
         }
-        let canvas_size = engine.canvas_size();
-        let preview = if self.projector { None } else { engine.studio_mode().then(|| engine.preview_canvas()).flatten() };
+        // Escena vertical en edición: se ve (y se edita) el lienzo vertical, solo.
+        let vertical = if self.projector || !engine.editing_vertical() { None } else { engine.vertical_canvas() };
+        let canvas_size = vertical.as_ref().map_or_else(|| engine.canvas_size(), |(_, s)| *s);
+        let preview = if self.projector || vertical.is_some() { None } else { engine.studio_mode().then(|| engine.preview_canvas()).flatten() };
         self.studio = preview.is_some();
         let r = self.canvas_rect(canvas_size);
         let full = |texture, rect| DrawItem { texture, rect, crop: Crop::default(), opacity: 1.0, filters: Default::default(), xform: Default::default(), mask: None, lut: None };
@@ -405,7 +412,7 @@ impl Preview {
                 }
                 v
             }
-            None => vec![full(engine.canvas(), r)],
+            None => vec![full(vertical.map_or_else(|| engine.canvas(), |(t, _)| t), r)],
         };
         // Contorno del elemento seleccionado y su tirador de tamaño (abajo a la derecha).
         if let Some(sel) = self.selected {
@@ -439,7 +446,7 @@ impl Preview {
     fn hit(&self, engine: &Engine, cx: f32, cy: f32) -> Option<(usize, DragMode)> {
         let cfg = engine.config();
         let scene = cfg.scene(&cfg.current_scene)?;
-        let handle = 14.0 * engine.canvas_size().0 as f32 / self.canvas_rect(engine.canvas_size()).w;
+        let handle = 14.0 * engine.edit_canvas_size().0 as f32 / self.canvas_rect(engine.edit_canvas_size()).w;
         if let Some(sel) = self.selected
             && let Some(it) = scene.items.get(sel)
             && (cx - (it.x + it.w)).abs() < handle
@@ -507,6 +514,9 @@ struct App {
     chat_pending: RefCell<String>,
     /// Entradas del mezclador que no caben en su panel.
     mixer_hidden: Cell<usize>,
+    /// Tamaño del lienzo que se editaba en la última colocación (al pasar a una escena
+    /// vertical la vista previa cambia de forma).
+    edit_canvas: Cell<(u32, u32)>,
     cpu: RefCell<CpuMeter>,
     /// Grabar o parar en marcha en otro hilo: encender el codificador o cerrar el MP4
     /// tarda, y la ventana no debe quedarse congelada mientras tanto.
@@ -725,7 +735,7 @@ impl App {
 
     /// La vista previa dentro de su sitio, con la proporción del lienzo.
     fn preview_rect(&self, geo: &panels::Geo) -> RECT {
-        fit_aspect(geo.view, self.engine.canvas_size())
+        fit_aspect(geo.view, self.engine.edit_canvas_size())
     }
 
     fn split_at(&self, x: i32, y: i32) -> Option<Split> {
@@ -995,7 +1005,15 @@ impl App {
                 let text = list_text(dis.hwndItem, dis.itemID as usize);
                 if dis.CtlID as i32 == ID_SCENES {
                     let hotkey = self.hotkey_for(&crate::hotkeys::HotkeyAction::Scene { scene: text.clone() });
-                    theme::draw_scene(dis, &text, hotkey.as_deref());
+                    // Las verticales llevan «9:16» (y un punto la que sale en vertical).
+                    let cfg = self.engine.config();
+                    let tag = cfg.is_vertical(&text).then(|| if cfg.vertical_program() == Some(text.as_str()) { "● 9:16" } else { "9:16" });
+                    let right = match (tag, hotkey.as_deref()) {
+                        (Some(t), Some(k)) => Some(format!("{t} · {k}")),
+                        (Some(t), None) => Some(t.to_owned()),
+                        (None, k) => k.map(str::to_owned),
+                    };
+                    theme::draw_scene(dis, &text, right.as_deref());
                 } else {
                     theme::draw_chat(dis, &text);
                 }
@@ -1187,6 +1205,10 @@ impl App {
     }
 
     fn tick(&mut self) {
+        let edit = self.engine.edit_canvas_size();
+        if edit != self.edit_canvas.replace(edit) {
+            self.layout();
+        }
         if let Some(p) = &mut self.preview
             && let Err(e) = p.present(&self.engine)
         {
@@ -1316,7 +1338,7 @@ impl App {
         }
         if let Some(since) = e.stream_since() {
             let s = since.elapsed().as_secs();
-            parts.push(format!("EN DIRECTO {:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60));
+            parts.push(format!("EN DIRECTO {:02}:{:02}:{:02}{}", s / 3600, s / 60 % 60, s % 60, if e.is_streaming_vertical() { " + 9:16" } else { "" }));
             for d in e.stream_statuses() {
                 let state = match &*d.state.lock() {
                     DestState::Live => "en directo".to_string(),
@@ -1464,7 +1486,7 @@ impl App {
             };
             mk(
                 w!("STATIC"),
-                "Las claves se guardan cifradas con tu usuario de Windows y nunca se muestran. Deja un campo de clave vacío para no cambiarla.",
+                "Las claves se guardan cifradas con tu usuario de Windows y nunca se muestran. Deja un campo de clave vacío para no cambiarla. «9:16»: ese destino recibe la emisión vertical.",
                 WINDOW_STYLE(0),
                 0,
                 pad,
@@ -1480,16 +1502,25 @@ impl App {
                 let on = theme::button(hwnd, &d.name, ID_KEY_ON + i, Style::Toggle, None);
                 let _ = MoveWindow(on, pad, y, label_w, field, true);
                 theme::set_on(on, d.enabled);
-                theme::dark_edit(mk(w!("EDIT"), &d.url, WS_BORDER | WINDOW_STYLE(ES_AUTOHSCROLL as u32), ID_KEY_URL + i, fx, y, fw, field));
+                // A la derecha: si recibe la emisión vertical, y quitar el destino.
+                let side = self.px(84);
+                theme::dark_edit(mk(w!("EDIT"), &d.url, WS_BORDER | WINDOW_STYLE(ES_AUTOHSCROLL as u32), ID_KEY_URL + i, fx, y, fw - side - gap, field));
+                let vert = theme::button(hwnd, "9:16", ID_KEY_VERT + i, Style::Toggle, None);
+                let _ = MoveWindow(vert, cw - pad - side, y, side, field, true);
+                theme::set_on(vert, d.vertical);
+                let del = theme::button(hwnd, "Quitar", ID_KEY_DEL + i, Style::Neutral, None);
+                let _ = MoveWindow(del, cw - pad - side, y + field + gap, side, field, true);
                 let ky = y + field + gap;
                 let hint = if secrets.has(&d.name) { "Clave guardada ✓" } else { "Sin clave" };
                 mk(w!("STATIC"), hint, WINDOW_STYLE(0x200) /* SS_CENTERIMAGE */, 0, pad + self.px(46), ky, label_w - self.px(46), field);
-                let key = mk(w!("EDIT"), "", WS_BORDER | WINDOW_STYLE((ES_PASSWORD | ES_AUTOHSCROLL) as u32), ID_KEY_EDIT + i, fx, ky, fw, field);
+                let key = mk(w!("EDIT"), "", WS_BORDER | WINDOW_STYLE((ES_PASSWORD | ES_AUTOHSCROLL) as u32), ID_KEY_EDIT + i, fx, ky, fw - side - gap, field);
                 theme::dark_edit(key);
                 let cue: Vec<u16> = if secrets.has(&d.name) { "escribe otra clave para cambiarla" } else { "pega aquí la clave de emisión" }.encode_utf16().chain([0]).collect();
                 SendMessageW(key, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
             }
             let by = ch - pad - self.px(32);
+            let add = theme::button(hwnd, "Añadir destino…", ID_KEY_ADD, Style::Neutral, None);
+            let _ = MoveWindow(add, pad, by, self.px(170), self.px(32), true);
             let save = theme::button(hwnd, "Guardar", ID_KEY_SAVE, Style::Primary, None);
             let _ = MoveWindow(save, cw - pad - self.px(232), by, self.px(112), self.px(32), true);
             let cancel = theme::button(hwnd, "Cancelar", ID_KEY_CANCEL, Style::Neutral, None);
@@ -1594,6 +1625,9 @@ impl App {
             Row::Field("Bitrate de vídeo (kbps)", ID_SET_VKBPS, &form.video_kbps, "Twitch admite hasta 6000"),
             Row::Toggle("Bajar el bitrate si la conexión no da abasto", ID_SET_ADAPTIVE, form.adaptive),
             Row::Field("Transición entre escenas (ms)", ID_SET_FADE, &form.transition_ms, "0 = corte seco"),
+            Row::Section("EMISIÓN VERTICAL (9:16)"),
+            Row::Field("Resolución vertical", ID_SET_VRES, &form.vertical_resolution, "1080x1920"),
+            Row::Field("Bitrate vertical (kbps)", ID_SET_VKBPS2, &form.vertical_kbps, "se suma a la subida"),
             Row::Section("AUDIO"),
             Row::Field("Bitrate de audio (kbps)", ID_SET_AKBPS, &form.audio_kbps, "160 está bien"),
             Row::Section("GRABACIÓN"),
@@ -1690,6 +1724,8 @@ impl App {
             adaptive: theme::is_on(item(dlg, ID_SET_ADAPTIVE)),
             transition_ms: text(ID_SET_FADE),
             audio_kbps: text(ID_SET_AKBPS),
+            vertical_resolution: text(ID_SET_VRES),
+            vertical_kbps: text(ID_SET_VKBPS2),
             folder: text(ID_SET_FOLDER),
             replay_secs: text(ID_SET_REPLAY),
             replay_with_stream: theme::is_on(item(dlg, ID_SET_REPLAY_AUTO)),
@@ -1721,6 +1757,71 @@ impl App {
     }
 
     fn save_keys(&mut self, dlg: HWND) {
+        match self.store_keys(dlg) {
+            Ok(()) => unsafe {
+                let _ = DestroyWindow(dlg);
+            },
+            Err(e) => message_box(dlg, &format!("{e:#}")),
+        }
+    }
+
+    /// Añadir o quitar un destino: se guarda lo escrito, se cambia la lista y se vuelve a
+    /// abrir la ventana con los destinos nuevos.
+    fn edit_destinations(&mut self, dlg: HWND, remove: Option<usize>) {
+        if let Err(e) = self.store_keys(dlg) {
+            return message_box(dlg, &format!("{e:#}"));
+        }
+        let result: Result<bool> = (|| {
+            match remove {
+                Some(i) => {
+                    let Some(name) = self.engine.config().destinations.get(i).map(|d| d.name.clone()) else { return Ok(false) };
+                    let q = format!("¿Quitar el destino «{name}» y su clave guardada?");
+                    if unsafe { MessageBoxW(Some(dlg), &HSTRING::from(q), w!("NoOBS"), MB_YESNO | MB_ICONQUESTION) } != IDYES {
+                        return Ok(false);
+                    }
+                    self.engine.update_config(|c| {
+                        c.destinations.remove(i);
+                    })?;
+                    let mut secrets = Secrets::load().unwrap_or_default();
+                    secrets.remove(&name);
+                    secrets.save()?;
+                }
+                None => {
+                    let Some(name) = prompt(dlg, self.font, self.scale, "Nuevo destino", "Nombre del destino (TikTok, YouTube…):", "") else { return Ok(false) };
+                    let name = name.trim().to_owned();
+                    if name.is_empty() {
+                        return Ok(false);
+                    }
+                    if self.engine.config().destinations.iter().any(|d| d.name.eq_ignore_ascii_case(&name)) {
+                        anyhow::bail!("ya hay un destino «{name}»");
+                    }
+                    let Some(url) = prompt(dlg, self.font, self.scale, "Nuevo destino", &format!("Dirección RTMP de {name} (rtmp:// o rtmps://, sin la clave):"), "rtmp://")
+                    else {
+                        return Ok(false);
+                    };
+                    crate::rtmp::parse_url(url.trim())?;
+                    // TikTok y los Shorts son verticales: se marca ya.
+                    let low = name.to_lowercase();
+                    let vertical = low.contains("tiktok") || low.contains("short") || low.contains("vertical");
+                    self.engine
+                        .update_config(|c| c.destinations.push(crate::config::DestinationConfig { name: name.clone(), url: url.trim().to_owned(), enabled: true, vertical }))?;
+                }
+            }
+            Ok(true)
+        })();
+        match result {
+            Ok(true) => unsafe {
+                let _ = DestroyWindow(dlg);
+                self.keys_hwnd = None;
+                self.open_keys();
+            },
+            Ok(false) => {}
+            Err(e) => message_box(dlg, &format!("{e:#}")),
+        }
+    }
+
+    /// Guarda lo escrito en la ventana de claves (sin cerrarla).
+    fn store_keys(&mut self, dlg: HWND) -> Result<()> {
         let read = |id: i32| -> String {
             let h = item(dlg, id);
             let n = unsafe { GetWindowTextLengthW(h) } as usize;
@@ -1735,6 +1836,7 @@ impl App {
             for (i, d) in dests.iter_mut().enumerate() {
                 let i = i as i32;
                 d.enabled = theme::is_on(item(dlg, ID_KEY_ON + i));
+                d.vertical = theme::is_on(item(dlg, ID_KEY_VERT + i));
                 let url = read(ID_KEY_URL + i);
                 crate::rtmp::parse_url(&url)?;
                 d.url = url.trim().to_owned();
@@ -1747,12 +1849,7 @@ impl App {
             self.engine.update_config(|c| c.destinations = dests)?;
             Ok(())
         })();
-        match result {
-            Ok(()) => unsafe {
-                let _ = DestroyWindow(dlg);
-            },
-            Err(e) => message_box(dlg, &format!("{e:#}")),
-        }
+        result
     }
 }
 
@@ -2056,7 +2153,7 @@ unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
                 let Some(d) = &p.drag else { return LRESULT(0) };
                 let (cx, cy) = p.to_canvas(&engine, mx, my);
                 let (dx, dy) = (cx - d.start_mouse.0, cy - d.start_mouse.1);
-                let (cw, ch) = engine.canvas_size();
+                let (cw, ch) = engine.edit_canvas_size();
                 let (cw, ch) = (cw as f32, ch as f32);
                 let r0 = d.start_rect;
                 let free = GetKeyState(VK_SHIFT.0 as i32) < 0;
@@ -2214,6 +2311,14 @@ unsafe extern "system" fn keys_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             }
             WM_COMMAND if loword(wparam.0) as i32 == ID_KEY_CANCEL => {
                 let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
+            WM_COMMAND if loword(wparam.0) as i32 == ID_KEY_ADD && !p.is_null() => {
+                (*p).edit_destinations(hwnd, None);
+                LRESULT(0)
+            }
+            WM_COMMAND if (ID_KEY_DEL..ID_KEY_DEL + 100).contains(&(loword(wparam.0) as i32)) && !p.is_null() => {
+                (*p).edit_destinations(hwnd, Some(loword(wparam.0) as usize - ID_KEY_DEL as usize));
                 LRESULT(0)
             }
             WM_DESTROY => {
@@ -2387,6 +2492,7 @@ pub fn run() -> Result<()> {
         chat_w: Cell::new(0),
         chat_pending: RefCell::new(String::new()),
         mixer_hidden: Cell::new(0),
+        edit_canvas: Cell::new((0, 0)),
         cpu: RefCell::new(CpuMeter::default()),
         record_job: None,
         chat_out: crate::chat_send::ChatSender::start(engine.config().chat.clone()),
@@ -2544,6 +2650,7 @@ const MENU_SCENE_DELETE: u32 = 2005;
 const MENU_SCENE_HOTKEY: u32 = 2006;
 const MENU_SCENE_FADE: u32 = 2007;
 const MENU_SCENE_IMPORT: u32 = 2008;
+const MENU_SCENE_NEW_VERTICAL: u32 = 2009;
 const MENU_TRANS_KIND: u32 = 2200;
 const MENU_TRANS_DIR: u32 = 2210;
 const MENU_STUDIO: u32 = 2220;
@@ -3275,7 +3382,7 @@ impl App {
         if cmd == 0 {
             return;
         }
-        let canvas = self.engine.canvas_size();
+        let canvas = self.engine.edit_canvas_size();
         let result: Result<()> = (|| {
             let add_new = |this: &mut Self, src: SourceConfig, rect: (f32, f32, f32, f32)| -> Result<()> {
                 this.edit(|c| editor::add_source(c, &scene, src, rect))?;
@@ -3744,6 +3851,7 @@ impl App {
         let cmd = unsafe {
             let menu = CreatePopupMenu().unwrap_or_default();
             menu_add(menu, MENU_SCENE_NEW, "Nueva escena…", true);
+            menu_add(menu, MENU_SCENE_NEW_VERTICAL, "Nueva escena vertical (9:16)…", true);
             menu_add(menu, MENU_SCENE_DUP, "Duplicar…", has);
             menu_add(menu, MENU_SCENE_RENAME, "Renombrar…", has);
             let keys = target.as_ref().and_then(|t| self.hotkey_for(&crate::hotkeys::HotkeyAction::Scene { scene: t.clone() }));
@@ -3798,6 +3906,20 @@ impl App {
                         c.current_scene = n;
                         Ok(())
                     })?;
+                }
+                MENU_SCENE_NEW_VERTICAL => {
+                    let Some(name) = self.ask("Escena vertical", "Nombre de la escena vertical (para TikTok, Shorts…):", "Vertical") else { return Ok(()) };
+                    let from = self.engine.program_scene();
+                    self.edit(|c| {
+                        let n = editor::add_vertical_scene(c, &name, Some(&from))?;
+                        c.current_scene = n.clone();
+                        c.vertical.scene = Some(n);
+                        Ok(())
+                    })?;
+                    message_box(
+                        self.hwnd,
+                        "Escena vertical creada con tu escena horizontal dentro. Coloca y añade fuentes como en cualquier otra. Para emitirla, en «Claves y destinos» marca «9:16» en los destinos que deban recibirla (TikTok…).",
+                    );
                 }
                 MENU_SCENE_RENAME => {
                     let old = target.clone().unwrap();
