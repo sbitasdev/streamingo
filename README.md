@@ -8,16 +8,22 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
 - **Multistream**: Twitch y Kick (RTMPS) a la vez desde una sola codificación. Cada destino reconecta solo
   (1, 2, 4, 8 y luego cada 10 s) sin afectar a los demás. Sustituye a Aitum Multistream y a `auto-kick.js`.
 - **Escenas** con fuentes de pantalla, ventana o juego (por ejecutable, se engancha sola cuando el programa se abre),
-  cámara, imágenes, colores y **páginas web** (tus overlays de `localhost:8787`, el chat de SSN, VDO.Ninja) con fondo
+  cámara, imágenes, colores, **texto** y **páginas web** (tus overlays de `localhost:8787`, el chat de SSN, VDO.Ninja) con fondo
   transparente y su CSS personalizado.
+- **Texto** con la letra, tamaño, color, contorno y alineación que quieras, escrito o **leído de un archivo** (se
+  actualiza solo cuando el archivo cambia: «ahora suena», contadores). Va en una caja fija: si crece no se estira.
+- **Vídeo o audio de un archivo** (mp4, mkv, mov, webm, mp3…), en bucle o una vez, decodificado en la GPU. Su sonido
+  sale en el mezclador como una entrada más (volumen, filtros, cascos). Solo suena mientras se ve y empieza desde el
+  principio cada vez que aparece la escena; **Reiniciar** lo vuelve a lanzar (también desde obs-websocket).
 - **Interfaz oscura y ajustable**: tema oscuro con barra de título a juego, botones con iconos, medidores de
   audio por segmentos (verde, amarillo, rojo) y chat con el color de cada usuario. Los paneles se ajustan
   arrastrando el hueco entre ellos (vista previa, columna derecha, mezclador, escenas, fuentes y chat), y el tamaño
   se recuerda en `%APPDATA%\NoOBS\interfaz.json`, igual que la posición y el tamaño de la ventana.
 - **Ajustes sin JSON**: botón **Ajustes** para resolución, fps, bitrate de vídeo y audio, bitrate adaptativo,
-  fundido, carpeta de grabaciones y repetición instantánea. Todo se comprueba antes de guardar.
+  duración de la transición, carpeta de grabaciones y repetición instantánea. Todo se comprueba antes de guardar.
 - **Editor en la interfaz**: clic derecho en Escenas o Fuentes para añadir (pantalla, ventana, cámara, imagen, color,
   web o una fuente de otra escena), ordenar, renombrar, ajustar al lienzo, recortar, cambiar propiedades y quitar. En las
+  fuentes, **Girar y voltear** (90°, 180°, ángulo libre y espejo). En las
   fuentes web, **CSS personalizado…** lo abre en el Bloc de notas y se aplica cada vez que guardas. Las fuentes
   se arrastran y redimensionan en la vista previa (Mayús para deformar) y se recortan con **Alt + arrastrar**
   desde el borde que quieras quitar. Un clic sin arrastrar no mueve nada, las flechas mueven 1 px (10 con Mayús) y
@@ -28,7 +34,8 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
   volumen** como en OBS (rueda: 1 dB; doble clic: 0 dB) y silencio. Cualquier entrada (menos el escritorio) se puede
   **escuchar por los cascos**; el mezclador la marca con un icono.
   El micro puede ser uno concreto (p. ej. NVIDIA Broadcast). Clic en el nombre de una entrada del mezclador para
-  elegir micro, volumen en dB, renombrar, añadir o quitar entradas, ponerles **puerta de ruido** o **compresor** y **retardo** (hasta 2 s, para cuadrar el micro con la cámara), también en pleno directo (las que no
+  elegir micro, volumen en dB, renombrar, añadir o quitar entradas, ponerles **supresión de ruido** (RNNoise, la misma
+  que el filtro de OBS), **puerta de ruido** o **compresor** y **retardo** (hasta 2 s, para cuadrar el micro con la cámara), también en pleno directo (las que no
   cambian no se cortan).
 - **Bitrate adaptativo**: si tu subida no da abasto, baja la calidad en vez de cortarse y la recupera sola cuando la
   conexión se despeja. Probado contra un receptor limitado a 3000 kbps: de 6000 baja a unos 3000 sin perder frames.
@@ -39,14 +46,18 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
 - **Atajos de teclado globales**, que funcionan con el juego delante: escena, silenciar, emitir, grabar y guardar
   repetición. Clic derecho en la escena, en la entrada del mezclador o en los botones. Terminar el directo con un
   atajo pide pulsarlo dos veces.
-- **Fundido entre escenas** (300 ms; se cambia en el menú de escenas) y **limitador** en la mezcla de audio para que
+- **Transiciones entre escenas**: corte, fundido, deslizar y barrido, en cualquier dirección y con la duración que
+  quieras (menú de escenas → Transición). También desde obs-websocket. **Limitador** en la mezcla de audio para que
   los picos no distorsionen.
 - **Se actualiza solo**: ver más abajo.
 - **A prueba de despistes**: abrirlo dos veces trae la ventana que ya estaba (nunca dos emisiones), copia diaria de la
   configuración en `%APPDATA%\NoOBS\copias` (si `config.json` se estropea, se recupera solo) y los fallos inesperados
   quedan en el registro con su traza.
 - **Compatible con obs-websocket v5**: el deck del móvil, `server.js` y `herramientas/obs.js` del kit funcionan sin cambios.
-- **Importa tu colección de OBS** con escenas, fuentes, audio, supervisión de audio, destinos y atajos de teclado: la primera vez que
+- **Importa tu colección de OBS** con escenas, fuentes (también texto y multimedia), giros y volteos, filtros de audio y
+  de vídeo (supresión de ruido, puerta, compresor, ganancia, croma y corrección de color), audio, supervisión de audio,
+  transición, destinos y atajos de teclado (escenas, silenciar, emitir, grabar y repetición). Lo que NoOBS no tiene
+  sale en una lista de avisos al terminar. La primera vez que
   se abre NoOBS lo ofrece, y después está en el menú de Escenas (**Importar de OBS…**).
 - **Chat de Twitch y Kick** en un panel, solo lectura y sin cuentas. Clic derecho en el chat para poner tus canales.
 - **Barra de estado** con fps, CPU de NoOBS y, en directo, el estado de cada destino y el bitrate.
