@@ -2234,6 +2234,7 @@ const MENU_MEDIA: u32 = 1305;
 const MENU_MEDIA_LOOP: u32 = 1540;
 const MENU_MEDIA_RESTART: u32 = 1541;
 const MENU_SLIDES: u32 = 1306;
+const MENU_NEST: u32 = 1600; // 1600–1699: una por escena
 const MENU_SLIDES_FOLDER: u32 = 1542;
 const MENU_SLIDES_TIME: u32 = 1543;
 const MENU_SLIDES_LOOP: u32 = 1544;
@@ -2781,6 +2782,20 @@ impl App {
             menu_add(add, MENU_TEXT, "Texto…", true);
             menu_add(add, MENU_MEDIA, "Vídeo o audio (archivo)…", true);
             menu_add(add, MENU_SLIDES, "Presentación de imágenes…", true);
+            // Otra escena entera como fuente (sin bucles: ni esta ni las que ya la contienen).
+            let nest = CreatePopupMenu().unwrap_or_default();
+            let mut any = false;
+            for (i, s) in cfg.scenes.iter().enumerate().take(MAX_MENU_ITEMS) {
+                let ok = s.name != scene && !cfg.nests(&s.name, &scene, 0);
+                if ok {
+                    menu_add(nest, MENU_NEST + i as u32, &s.name, true);
+                    any = true;
+                }
+            }
+            if !any {
+                menu_add(nest, 0, "(no hay otras escenas)", false);
+            }
+            menu_sub(add, nest, "Escena");
             menu_add(add, MENU_WEB, "Página web (overlay)…", true);
             menu_add(add, MENU_CHAT_OVERLAY, "Chat en pantalla (Twitch + Kick)", self.overlay.is_some());
             if !existing.is_empty() {
@@ -2974,6 +2989,11 @@ impl App {
                     add_new(self, SourceConfig { name: stem, kind: SourceKind::Media { path, looping: true } }, rect)?;
                 }
                 MENU_MEDIA_RESTART => self.engine.restart_source(&current.clone().unwrap().source),
+                _ if (MENU_NEST..MENU_NEST + 100).contains(&cmd) => {
+                    let inner = cfg.scenes[(cmd - MENU_NEST) as usize].name.clone();
+                    let kind = SourceKind::Scene { scene: inner.clone() };
+                    add_new(self, SourceConfig { name: inner, kind }, (0.0, 0.0, canvas.0 as f32, canvas.1 as f32))?;
+                }
                 MENU_SLIDES => {
                     let Some(folder) = pick_slides_folder(self.hwnd) else { return Ok(()) };
                     let files = vec![folder];

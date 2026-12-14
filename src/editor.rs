@@ -175,6 +175,13 @@ pub fn rename_scene(cfg: &mut Config, old: &str, new: &str) -> Result<()> {
         bail!("ya hay una escena llamada «{new}»");
     }
     scene_mut(cfg, old)?.name = new.to_owned();
+    for s in &mut cfg.sources {
+        if let crate::config::SourceKind::Scene { scene } = &mut s.kind
+            && scene == old
+        {
+            *scene = new.to_owned();
+        }
+    }
     if cfg.current_scene == old {
         cfg.current_scene = new.to_owned();
     }
@@ -196,6 +203,12 @@ pub fn delete_scene(cfg: &mut Config, name: &str) -> Result<()> {
     let pos = cfg.scenes.iter().position(|s| s.name == name).ok_or_else(|| anyhow!("no existe la escena «{name}»"))?;
     let removed = cfg.scenes.remove(pos);
     cfg.hotkeys.retain(|h| h.action != crate::hotkeys::HotkeyAction::Scene { scene: name.to_owned() });
+    // Las fuentes que eran esta escena desaparecen de las demás.
+    let gone: Vec<String> = cfg.sources.iter().filter(|s| matches!(&s.kind, crate::config::SourceKind::Scene { scene } if scene == name)).map(|s| s.name.clone()).collect();
+    cfg.sources.retain(|s| !gone.contains(&s.name));
+    for s in &mut cfg.scenes {
+        s.items.retain(|i| !gone.contains(&i.source));
+    }
     let used = |n: &str| cfg.scenes.iter().any(|s| s.items.iter().any(|i| i.source == n));
     let orphans: Vec<String> = removed.items.iter().map(|i| i.source.clone()).filter(|n| !used(n)).collect();
     cfg.sources.retain(|s| !orphans.contains(&s.name));
@@ -339,6 +352,40 @@ impl History {
         self.undo.push(current);
         Some(next)
     }
+}
+
+/// Un elemento de una escena anidada, colocado en la escena de fuera: `parent` es el
+/// elemento que pone la escena (del tamaño del lienzo `canvas`) dentro de la otra.
+/// Escala, posición, giro, volteo y opacidad se combinan; el recorte del padre no.
+pub fn nest(parent: &SceneItem, child: &SceneItem, canvas: (f32, f32)) -> SceneItem {
+    let (sx, sy) = (parent.w / canvas.0.max(1.0), parent.h / canvas.1.max(1.0));
+    let mut c = child.clone();
+    c.x = parent.x + child.x * sx;
+    c.y = parent.y + child.y * sy;
+    c.w = child.w * sx;
+    c.h = child.h * sy;
+    c.opacity = child.opacity * parent.opacity;
+    let center = (parent.x + parent.w / 2.0, parent.y + parent.h / 2.0);
+    let mut cc = (c.x + c.w / 2.0, c.y + c.h / 2.0);
+    if parent.flip_h {
+        cc.0 = 2.0 * center.0 - cc.0;
+        c.flip_h ^= true;
+    }
+    if parent.flip_v {
+        cc.1 = 2.0 * center.1 - cc.1;
+        c.flip_v ^= true;
+    }
+    if parent.flip_h != parent.flip_v {
+        c.rotation = -c.rotation;
+    }
+    if parent.rotation != 0.0 {
+        let (sin, cos) = parent.rotation.to_radians().sin_cos();
+        let (dx, dy) = (cc.0 - center.0, cc.1 - center.1);
+        cc = (center.0 + dx * cos - dy * sin, center.1 + dx * sin + dy * cos);
+    }
+    c.rotation = (c.rotation + parent.rotation).rem_euclid(360.0);
+    (c.x, c.y) = (cc.0 - c.w / 2.0, cc.1 - c.h / 2.0);
+    c
 }
 
 /// Cambia el tipo de una fuente cuyo tamaño pasa de `old` a `new` (un texto más largo):
@@ -509,5 +556,44 @@ mod tests {
         let i = c.scene("Escena").unwrap().items.len() - 1;
         remove_item(&mut c, "Escena", i).unwrap();
         assert!(!c.audio.inputs.iter().any(|i| matches!(i.kind, AudioKind::Media { .. })));
+    }
+
+    #[test]
+    fn escenas_anidadas() {
+        use crate::config::SourceKind;
+        let mut c = cfg();
+        add_scene(&mut c, "Cámara", None).unwrap();
+        add_source(&mut c, "Escena", SourceConfig { name: "Cámara".into(), kind: SourceKind::Scene { scene: "Cámara".into() } }, (0.0, 0.0, 960.0, 540.0)).unwrap();
+        assert!(c.validate().is_ok());
+        assert!(c.nests("Escena", "Cámara", 0));
+        // Meter «Escena» dentro de «Cámara» haría un bucle.
+        let mut bad = c.clone();
+        add_source(&mut bad, "Cámara", SourceConfig { name: "Todo".into(), kind: SourceKind::Scene { scene: "Escena".into() } }, (0.0, 0.0, 10.0, 10.0)).unwrap();
+        assert!(bad.validate().is_err());
+        // Renombrar la escena arrastra la fuente; borrarla la quita de las demás.
+        rename_scene(&mut c, "Cámara", "Cam").unwrap();
+        assert!(c.sources.iter().any(|s| s.kind == SourceKind::Scene { scene: "Cam".into() }));
+        delete_scene(&mut c, "Cam").unwrap();
+        assert!(!c.sources.iter().any(|s| matches!(s.kind, SourceKind::Scene { .. })));
+        assert!(c.scene("Escena").unwrap().items.iter().all(|i| i.source != "Cámara"));
+        assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn colocar_dentro_de_la_escena() {
+        let item = |x, y, w, h| new_item("x", (x, y, w, h));
+        // La escena a la mitad, abajo a la derecha: un elemento a pantalla completa ocupa ese cuarto.
+        let parent = item(960.0, 540.0, 960.0, 540.0);
+        let child = item(0.0, 0.0, 1920.0, 1080.0);
+        let n = nest(&parent, &child, (1920.0, 1080.0));
+        assert_eq!((n.x, n.y, n.w, n.h), (960.0, 540.0, 960.0, 540.0));
+        // Escena en espejo: lo de la izquierda pasa a la derecha y queda volteado.
+        let parent = SceneItem { flip_h: true, ..item(0.0, 0.0, 1920.0, 1080.0) };
+        let n = nest(&parent, &item(0.0, 0.0, 100.0, 100.0), (1920.0, 1080.0));
+        assert_eq!((n.x, n.flip_h), (1820.0, true));
+        // Escena con opacidad: se multiplica.
+        let parent = SceneItem { opacity: 0.5, ..item(0.0, 0.0, 1920.0, 1080.0) };
+        let child = SceneItem { opacity: 0.5, ..item(0.0, 0.0, 10.0, 10.0) };
+        assert_eq!(nest(&parent, &child, (1920.0, 1080.0)).opacity, 0.25);
     }
 }

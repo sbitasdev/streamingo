@@ -154,6 +154,11 @@ pub enum SourceKind {
         #[serde(default = "yes")]
         looping: bool,
     },
+    /// Otra escena entera, como una fuente más (la «Cámara» con su marco que se usa en
+    /// varias escenas): se cambia una vez y cambia en todas. Mide lo mismo que el lienzo.
+    Scene {
+        scene: String,
+    },
     /// Presentación de imágenes: archivos o carpetas (todas sus imágenes), una cada
     /// `interval_ms`, encajadas en una caja de `width`×`height`. Como las multimedia,
     /// solo avanza mientras se ve y empieza de nuevo al aparecer.
@@ -447,10 +452,29 @@ impl Config {
                 }
             }
         }
+        for s in &self.scenes {
+            if self.nests(&s.name, &s.name, 0) {
+                anyhow::bail!("la escena «{}» acaba conteniéndose a sí misma", s.name);
+            }
+        }
         if !self.scenes.iter().any(|s| s.name == self.current_scene) && !self.scenes.is_empty() {
             anyhow::bail!("la escena actual «{}» no existe", self.current_scene);
         }
         Ok(())
+    }
+
+    /// Escenas que `scene` pone dentro como fuente (directamente).
+    pub fn nested_scenes<'a>(&'a self, scene: &str) -> impl Iterator<Item = &'a str> + 'a {
+        let items: Vec<&str> = self.scene(scene).map(|s| s.items.iter().map(|i| i.source.as_str()).collect()).unwrap_or_default();
+        self.sources.iter().filter(move |s| items.contains(&s.name.as_str())).filter_map(|s| match &s.kind {
+            SourceKind::Scene { scene } => Some(scene.as_str()),
+            _ => None,
+        })
+    }
+
+    /// Si `scene` contiene a `target` (a cualquier profundidad).
+    pub fn nests(&self, scene: &str, target: &str, depth: u32) -> bool {
+        depth < 16 && self.nested_scenes(scene).any(|n| n == target || self.nests(n, target, depth + 1))
     }
 
     pub fn scene(&self, name: &str) -> Option<&Scene> {

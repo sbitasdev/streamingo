@@ -12,6 +12,10 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
   transparente y su CSS personalizado.
 - **Texto** con la letra, tamaño, color, contorno y alineación que quieras, escrito o **leído de un archivo** (se
   actualiza solo cuando el archivo cambia: «ahora suena», contadores). Va en una caja fija: si crece no se estira.
+- **Escenas dentro de escenas** (Añadir → Escena): la «Cámara» con su marco se monta una vez y se pone en todas las
+  escenas que quieras; al cambiarla, cambia en todas. Se puede mover, escalar, girar, voltear y hacer transparente
+  como cualquier fuente (el recorte y los filtros del elemento que pone la escena no se aplican). NoOBS no deja meter
+  una escena dentro de sí misma.
 - **Presentación de imágenes**: todas las de una carpeta, cada los segundos que quieras, en bucle o al azar, encajadas
   sin deformarse.
 - **Vídeo o audio de un archivo** (mp4, mkv, mov, webm, mp3…), en bucle o una vez, decodificado en la GPU. Su sonido

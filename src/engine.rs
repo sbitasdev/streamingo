@@ -9,7 +9,7 @@ use crate::abr::BitrateController;
 use crate::audio::{self, AudioSource, CHANNELS, SAMPLE_RATE};
 use crate::capture::{self, Target};
 use crate::compositor::{Compositor, DrawItem};
-use crate::config::{AudioKind, Config, SourceKind};
+use crate::config::{AudioKind, Config, SceneItem, SourceKind};
 use crate::convert::Converter;
 use crate::encoder::{VideoConfig, VideoEncoder};
 use crate::flv::{self, MediaPacket, PacketKind, StreamInfo};
@@ -261,6 +261,9 @@ impl Engine {
 
     /// Tamaño del último frame de una fuente (None si aún no hay imagen).
     pub fn source_size(&self, name: &str) -> Option<(u32, u32)> {
+        if self.inner.config.read().sources.iter().any(|s| s.name == name && matches!(s.kind, SourceKind::Scene { .. })) {
+            return Some(self.canvas_size());
+        }
         let src = self.inner.sources.read().get(name).cloned()?;
         src.frame().map(|(t, _)| crate::gpu::texture_size(&t))
     }
@@ -734,9 +737,10 @@ impl Inner {
         time: f32,
         mut hasher: Option<&mut std::collections::hash_map::DefaultHasher>,
     ) -> Vec<DrawItem> {
+        let mut flat = Vec::new();
+        self.flatten_scene(cfg, scene, None, 0, &mut flat);
         let mut items = Vec::new();
-        let Some(scene) = cfg.scene(scene) else { return items };
-        for it in scene.items.iter().filter(|i| i.visible) {
+        for it in &flat {
             let Some(src) = sources.get(&it.source) else { continue };
             let Some((texture, frame_id)) = src.frame() else { continue };
             if let Some(h) = hasher.as_deref_mut() {
@@ -751,6 +755,28 @@ impl Inner {
             items.push(DrawItem { texture, rect: it.rect(), crop: it.crop(), opacity: it.opacity, filters: it.filters.clone(), xform, mask });
         }
         items
+    }
+
+    /// Elementos visibles de una escena, con las escenas anidadas abiertas y colocadas dentro
+    /// del elemento que las pone (`parent`).
+    fn flatten_scene(&self, cfg: &Config, scene: &str, parent: Option<&SceneItem>, depth: u32, out: &mut Vec<SceneItem>) {
+        let Some(s) = cfg.scene(scene) else { return };
+        let canvas = (cfg.video.width as f32, cfg.video.height as f32);
+        for it in s.items.iter().filter(|i| i.visible) {
+            let placed = match parent {
+                Some(p) => crate::editor::nest(p, it, canvas),
+                None => it.clone(),
+            };
+            let nested = cfg.sources.iter().find(|src| src.name == it.source).and_then(|src| match &src.kind {
+                SourceKind::Scene { scene } => Some(scene.clone()),
+                _ => None,
+            });
+            match nested {
+                Some(inner) if depth < 8 => self.flatten_scene(cfg, &inner, Some(&placed), depth + 1, out),
+                Some(_) => {}
+                None => out.push(placed),
+            }
+        }
     }
 
     fn media_buffer(&self, source: &str) -> Arc<audio::SourceBuffer> {
@@ -769,11 +795,11 @@ impl Inner {
         // Lo que se ve ahora mismo: las fuentes web con «shutdown» solo viven mientras tanto.
         // En modo estudio se ven dos escenas: la de programa y la de la vista previa.
         let program = self.program(&cfg);
-        let on_screen: Vec<&str> = [program.as_str(), cfg.current_scene.as_str()]
-            .iter()
-            .filter_map(|n| cfg.scene(n))
-            .flat_map(|s| s.items.iter().filter(|i| i.visible).map(|i| i.source.as_str()))
-            .collect();
+        let mut shown = Vec::new();
+        for n in [program.as_str(), cfg.current_scene.as_str()] {
+            self.flatten_scene(&cfg, n, None, 0, &mut shown);
+        }
+        let on_screen: Vec<&str> = shown.iter().map(|i| i.source.as_str()).collect();
         // Las multimedia también: solo suenan mientras se ven y empiezan de cero al aparecer.
         let lazy = |s: &crate::config::SourceConfig| {
             matches!(s.kind, SourceKind::Web { shutdown: true, .. } | SourceKind::Media { .. } | SourceKind::Slideshow { .. }) && !on_screen.contains(&s.name.as_str())
@@ -784,7 +810,8 @@ impl Inner {
             self.sources.write().retain(|name, _| cfg.sources.iter().any(|s| &s.name == name && kinds.get(name) == Some(&s.kind)));
         }
         for s in &cfg.sources {
-            if self.sources.read().contains_key(&s.name) || lazy(s) {
+            // Una escena como fuente no se abre: se dibujan sus elementos (ver scene_items).
+            if self.sources.read().contains_key(&s.name) || lazy(s) || matches!(s.kind, SourceKind::Scene { .. }) {
                 continue;
             }
             let opened: Result<Arc<dyn VideoSource>> = (|| {
@@ -801,6 +828,7 @@ impl Inner {
                     SourceKind::Image { path } => Arc::from(sources::image_source(&self.gpu, path)?),
                     SourceKind::Color { bgra } => Arc::from(sources::color_source(&self.gpu, *bgra)?),
                     SourceKind::Web { url, width, height, css, .. } => Arc::new(crate::web::WebSource::open(&self.gpu, url, *width, *height, css.as_deref())?),
+                    SourceKind::Scene { .. } => unreachable!("las escenas no se abren"),
                     SourceKind::Slideshow { files, interval_ms, looping, random, width, height } => Arc::new(sources::slideshow_source(
                         &self.gpu,
                         sources::SlideshowParams { files, interval_ms: *interval_ms, looping: *looping, random: *random, width: *width, height: *height },
