@@ -1,7 +1,7 @@
 //! Chat en pantalla de NoOBS: una página local con el chat de Twitch y Kick juntos,
 //! para ponerla como fuente web en vez de Social Stream Ninja.
 //!
-//!   http://127.0.0.1:4466/chat?max=12&fade=30&size=22
+//!   http://127.0.0.1:4466/chat?max=12&fade=30&size=22[&nocolon]
 //!
 //! - `/chat`: la página (fondo transparente, mensajes abajo).
 //! - `/events`: los mensajes en directo (Server-Sent Events). Al conectarse se reenvían
@@ -253,7 +253,7 @@ const PAGE: &str = r##"<!doctype html>
     const d = document.createElement("div");
     d.className = "m " + m.p;
     const p = document.createElement("span"); p.className = "p";
-    const u = document.createElement("span"); u.className = "u"; u.textContent = m.u + ":";
+    const u = document.createElement("span"); u.className = "u"; u.textContent = m.u + (q.has("nocolon") ? "" : ":");
     u.style.color = m.c || fallback[m.p];
     const t = document.createElement("span"); t.className = "t";
     // Emotes: posiciones en caracteres (no en unidades UTF-16), como las da Twitch.

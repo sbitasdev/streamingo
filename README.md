@@ -8,7 +8,7 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
 - **Multistream**: Twitch y Kick (RTMPS) a la vez desde una sola codificación. Cada destino reconecta solo
   (1, 2, 4, 8 y luego cada 10 s) sin afectar a los demás. Sustituye a Aitum Multistream y a `auto-kick.js`.
 - **Escenas** con fuentes de pantalla, ventana o juego (por ejecutable, se engancha sola cuando el programa se abre),
-  cámara, imágenes, colores, **texto** y **páginas web** (tus overlays de `localhost:8787`, el chat de SSN, VDO.Ninja) con fondo
+  cámara, imágenes, colores, **texto** y **páginas web** (tus overlays de `localhost:8787`, VDO.Ninja…) con fondo
   transparente y su CSS personalizado.
 - **Texto** con la letra, tamaño, color, contorno y alineación que quieras, escrito o **leído de un archivo** (se
   actualiza solo cuando el archivo cambia: «ahora suena», contadores). Va en una caja fija: si crece no se estira.
@@ -94,8 +94,13 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
 - **Chat en pantalla propio** (Añadir → Chat en pantalla): los dos chats juntos en una fuente transparente, sin Social
   Stream Ninja, con los **emotes como imagen**: los de Twitch, los de Kick y los de 7TV y BetterTTV (globales y
   los de tu canal, que se descargan al conectar). Es una página local, `http://127.0.0.1:4466/chat?max=12&fade=60&size=22` (`fade` en segundos, 0 = no
-  desaparecen), así que se le puede cambiar el estilo con **CSS personalizado…**. `noobs run --chat-demo` la enseña
-  con mensajes de ejemplo.
+  desaparecen; `nocolon` quita los dos puntos tras el nombre), así que se le puede cambiar el estilo con **CSS
+  personalizado…**. `noobs run --chat-demo` la enseña con mensajes de ejemplo.
+- **Alertas sin Social Stream Ninja**: NoOBS lee seguidores, suscripciones, resubs, subs regaladas, bits, raids y
+  Kicks de Twitch y de Kick, los enseña en el panel de chat y los reparte, junto con el chat, en
+  `ws://127.0.0.1:4466/api` con los mismos campos que la API de SSN (`type`, `chatname`, `chatmessage`, `event`,
+  `meta`…). Basta cambiar la dirección del WebSocket en alertas, metas o bots de comandos hechos para SSN. Los
+  seguidores de Twitch necesitan haber iniciado sesión de Twitch en el chat (permiso `moderator:read:followers`).
 - Solo vuelve a dibujar el lienzo cuando cambia algo.
 
 ## Consumo medido
