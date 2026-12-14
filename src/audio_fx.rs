@@ -1,4 +1,5 @@
-//! Filtros de audio por entrada: puerta de ruido y compresor, como los de OBS.
+//! Filtros de audio por entrada: supresión de ruido (RNNoise), puerta de ruido y
+//! compresor, como los de OBS, en ese orden.
 //! Trabajan en estéreo enlazado (los dos canales con la misma ganancia) a 48 kHz.
 
 use crate::audio::{CHANNELS, SAMPLE_RATE};
@@ -38,6 +39,9 @@ impl Default for Compressor {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioFilters {
+    /// Supresión de ruido con RNNoise (ventilador, teclado, zumbido). Añade 10 ms de retraso.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub denoise: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gate: Option<Gate>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -46,7 +50,7 @@ pub struct AudioFilters {
 
 impl AudioFilters {
     pub fn is_empty(&self) -> bool {
-        self.gate.is_none() && self.compressor.is_none()
+        !self.denoise && self.gate.is_none() && self.compressor.is_none()
     }
 }
 
@@ -63,6 +67,60 @@ fn coef(ms: f32) -> f32 {
     1.0 - (-1.0 / (ms.max(0.1) / 1000.0 * SAMPLE_RATE as f32)).exp()
 }
 
+/// Supresión de ruido: RNNoise trabaja en bloques de 480 muestras (10 ms) por canal, así
+/// que se guarda lo que sobra y la salida va siempre 10 ms por detrás (retraso fijo).
+pub struct Denoiser {
+    states: Vec<Box<nnnoiseless::DenoiseState<'static>>>,
+    input: Vec<f32>,
+    output: std::collections::VecDeque<f32>,
+}
+
+const DENOISE_FRAME: usize = nnnoiseless::DenoiseState::FRAME_SIZE;
+
+impl Denoiser {
+    pub fn new() -> Self {
+        Self {
+            states: (0..CHANNELS).map(|_| nnnoiseless::DenoiseState::new()).collect(),
+            input: Vec::with_capacity(DENOISE_FRAME * CHANNELS * 2),
+            output: std::iter::repeat_n(0.0, DENOISE_FRAME * CHANNELS).collect(),
+        }
+    }
+
+    /// Muestras intercaladas, en el sitio.
+    pub fn process(&mut self, samples: &mut [f32]) {
+        self.input.extend_from_slice(samples);
+        let block = DENOISE_FRAME * CHANNELS;
+        let (mut inp, mut out) = (vec![0f32; DENOISE_FRAME], vec![0f32; DENOISE_FRAME]);
+        let mut done = 0;
+        while self.input.len() - done >= block {
+            let chunk = &self.input[done..done + block];
+            let mut result = vec![0f32; block];
+            for (ch, state) in self.states.iter_mut().enumerate() {
+                // RNNoise espera la escala de 16 bits.
+                for (i, v) in inp.iter_mut().enumerate() {
+                    *v = chunk[i * CHANNELS + ch] * 32768.0;
+                }
+                state.process_frame(&mut out, &inp);
+                for (i, v) in out.iter().enumerate() {
+                    result[i * CHANNELS + ch] = v / 32768.0;
+                }
+            }
+            self.output.extend(result);
+            done += block;
+        }
+        self.input.drain(..done);
+        for v in samples.iter_mut() {
+            *v = self.output.pop_front().unwrap_or(0.0);
+        }
+    }
+}
+
+impl Default for Denoiser {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Estado de los filtros de una entrada (envolventes): vive entre bloques.
 #[derive(Default)]
 pub struct FxState {
@@ -70,12 +128,21 @@ pub struct FxState {
     gate_open: bool,
     gate_hold: f32,
     comp_env: f32,
+    denoiser: Option<Denoiser>,
 }
 
 impl FxState {
     /// Aplica los filtros a muestras intercaladas, en el sitio.
     pub fn process(&mut self, f: &AudioFilters, samples: &mut [f32]) {
         if f.is_empty() {
+            return;
+        }
+        if f.denoise {
+            self.denoiser.get_or_insert_with(Denoiser::new).process(samples);
+        } else {
+            self.denoiser = None;
+        }
+        if f.gate.is_none() && f.compressor.is_none() {
             return;
         }
         let (gate_attack, gate_release) = (coef(2.0), coef(80.0));
@@ -135,7 +202,7 @@ mod tests {
 
     #[test]
     fn puerta_corta_el_ruido_y_deja_pasar_la_voz() {
-        let f = AudioFilters { gate: Some(Gate::default()), compressor: None };
+        let f = AudioFilters { gate: Some(Gate::default()), ..Default::default() };
         let mut st = FxState::default();
         // Ruido de fondo a −60 dBFS: se queda en silencio.
         let mut noise = tone(from_db(-60.0), 0.5);
@@ -155,7 +222,7 @@ mod tests {
 
     #[test]
     fn compresor_baja_lo_fuerte() {
-        let f = AudioFilters { gate: None, compressor: Some(Compressor { threshold_db: -20.0, ratio: 4.0, makeup_db: 0.0 }) };
+        let f = AudioFilters { compressor: Some(Compressor { threshold_db: -20.0, ratio: 4.0, makeup_db: 0.0 }), ..Default::default() };
         let mut st = FxState::default();
         // Un grito a −4 dBFS (16 dB por encima del umbral) sale a −20 + 16/4 = −16 dBFS.
         let mut loud = tone(from_db(-4.0), 1.0);
@@ -167,5 +234,49 @@ mod tests {
         let mut st = FxState::default();
         st.process(&f, &mut quiet);
         assert!((db(peak(&quiet[quiet.len() / 2..])) - (-30.0)).abs() < 0.3);
+    }
+
+    fn rms(s: &[f32]) -> f32 {
+        (s.iter().map(|v| v * v).sum::<f32>() / s.len().max(1) as f32).sqrt()
+    }
+
+    /// Ruido blanco (generador congruencial: sin dependencias y siempre igual).
+    fn noise(amp: f32, secs: f32) -> Vec<f32> {
+        let mut x: u32 = 12345;
+        (0..(secs * SAMPLE_RATE as f32) as usize)
+            .flat_map(|_| {
+                x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                let v = amp * ((x >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0);
+                [v, v]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn supresion_de_ruido_igual_que_rnnoise_con_10_ms_de_retraso() {
+        let f = AudioFilters { denoise: true, ..Default::default() };
+        let original = noise(0.05, 2.0);
+        let mut n = original.clone();
+        // En bloques de tamaño raro, como llegan del mezclador.
+        let mut st = FxState::default();
+        for chunk in n.chunks_mut(777) {
+            st.process(&f, chunk);
+        }
+        // Lo mismo, a mano: un canal, bloques justos de 480 muestras.
+        let mut state = nnnoiseless::DenoiseState::new();
+        let mono: Vec<f32> = original.iter().step_by(CHANNELS).map(|v| v * 32768.0).collect();
+        let mut expected = Vec::new();
+        let mut out = vec![0f32; DENOISE_FRAME];
+        for block in mono.chunks_exact(DENOISE_FRAME) {
+            state.process_frame(&mut out, block);
+            expected.extend(out.iter().map(|v| v / 32768.0));
+        }
+        // Los primeros 10 ms son el retraso (silencio); después, idéntico en los dos canales.
+        assert!(n[..DENOISE_FRAME * CHANNELS].iter().all(|v| *v == 0.0));
+        let got: Vec<f32> = n[DENOISE_FRAME * CHANNELS..].chunks(CHANNELS).map(|f| f[0]).collect();
+        assert_eq!(&got[..], &expected[..got.len()]);
+        assert!(n[DENOISE_FRAME * CHANNELS..].chunks(CHANNELS).all(|f| f[0] == f[1]));
+        // Y el ruido baja (RNNoise quita bastante menos al ruido blanco sintético que al real).
+        assert!(db(rms(&n[n.len() / 2..])) < db(rms(&original[original.len() / 2..])) - 6.0);
     }
 }

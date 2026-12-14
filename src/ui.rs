@@ -2974,6 +2974,7 @@ const MENU_AUDIO_GATE_TUNE: u32 = 3109;
 const MENU_AUDIO_COMP: u32 = 3110;
 const MENU_AUDIO_COMP_TUNE: u32 = 3111;
 const MENU_AUDIO_MONITOR: u32 = 3112;
+const MENU_AUDIO_DENOISE: u32 = 3113;
 
 impl App {
     /// Menú de una entrada del mezclador: dispositivo, volumen, nombre, añadir y quitar.
@@ -3023,6 +3024,11 @@ impl App {
                 let _ = CheckMenuItem(menu, MENU_AUDIO_MONITOR, MF_CHECKED.0);
             }
             let fx = CreatePopupMenu().unwrap_or_default();
+            menu_add(fx, MENU_AUDIO_DENOISE, "Supresión de ruido (ventilador, teclado, zumbido)", true);
+            if input.filters.denoise {
+                let _ = CheckMenuItem(fx, MENU_AUDIO_DENOISE, MF_CHECKED.0);
+            }
+            menu_sep(fx);
             menu_add(fx, MENU_AUDIO_GATE, "Puerta de ruido (corta el fondo cuando no hablas)", true);
             if input.filters.gate.is_some() {
                 let _ = CheckMenuItem(fx, MENU_AUDIO_GATE, MF_CHECKED.0);
@@ -3088,9 +3094,10 @@ impl App {
                     let db: f32 = v.replace(',', ".").replace('−', "-").trim_end_matches("dB").trim().parse().map_err(|_| anyhow::anyhow!("«{v}» no es un número"))?;
                     self.engine.set_audio_volume_db(&name, db)?;
                 }
-                MENU_AUDIO_GATE | MENU_AUDIO_GATE_TUNE | MENU_AUDIO_COMP | MENU_AUDIO_COMP_TUNE => {
+                MENU_AUDIO_DENOISE | MENU_AUDIO_GATE | MENU_AUDIO_GATE_TUNE | MENU_AUDIO_COMP | MENU_AUDIO_COMP_TUNE => {
                     let mut f = input.filters;
                     match cmd {
+                        MENU_AUDIO_DENOISE => f.denoise = !f.denoise,
                         MENU_AUDIO_GATE => f.gate = if f.gate.is_some() { None } else { Some(Default::default()) },
                         MENU_AUDIO_COMP => f.compressor = if f.compressor.is_some() { None } else { Some(Default::default()) },
                         MENU_AUDIO_GATE_TUNE => {

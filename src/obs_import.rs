@@ -203,6 +203,7 @@ impl<'a> Obs<'a> {
                 }
                 continue;
             }
+            let (filters, opacity) = self.sources.get(name.as_str()).map(|s| video_filters(s, &mut self.warnings)).unwrap_or_default();
             out.push(SceneItem {
                 source: name,
                 x: rect.x.round(),
@@ -210,9 +211,9 @@ impl<'a> Obs<'a> {
                 w: rect.w.round(),
                 h: rect.h.round(),
                 crop,
-                opacity: 1.0,
+                opacity,
                 visible,
-                filters: Default::default(),
+                filters,
                 rotation: turn.rotation.rem_euclid(360.0),
                 flip_h: turn.flip_h,
                 flip_v: turn.flip_v,
@@ -260,6 +261,85 @@ fn with_app(server: &str) -> String {
     let s = server.trim().trim_end_matches('/');
     let path = s.splitn(4, '/').nth(3).unwrap_or("");
     if path.is_empty() && s.contains("live-video.net") { format!("{s}/app") } else { s.to_owned() }
+}
+
+/// Filtros activos de una fuente de OBS: (id, ajustes, nombre visible).
+fn obs_filters(src: &Value) -> Vec<(&str, &Value, &str)> {
+    src["filters"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| f["enabled"].as_bool() != Some(false))
+        .map(|f| (f["id"].as_str().unwrap_or(""), &f["settings"], f["name"].as_str().unwrap_or("")))
+        .collect()
+}
+
+fn warn_once(warnings: &mut Vec<String>, w: String) {
+    if !warnings.contains(&w) {
+        warnings.push(w);
+    }
+}
+
+/// Croma y corrección de color de una fuente (OBS los pone en la fuente; NoOBS, en cada
+/// elemento que la usa) y la opacidad del filtro de color.
+fn video_filters(src: &Value, warnings: &mut Vec<String>) -> (crate::compositor::Filters, f32) {
+    let mut f = crate::compositor::Filters::default();
+    let mut opacity = 1.0;
+    let name = src["name"].as_str().unwrap_or("");
+    for (id, st, fname) in obs_filters(src) {
+        let num = |k: &str, d: f64| st[k].as_f64().unwrap_or(d) as f32;
+        match id {
+            "chroma_key_filter" | "chroma_key_filter_v2" => {
+                let color = match st["key_color_type"].as_str().unwrap_or("green") {
+                    "blue" => [0, 0, 255],
+                    "magenta" => [255, 0, 255],
+                    "custom" => {
+                        let c = st["key_color"].as_u64().unwrap_or(0x00FF00) as u32;
+                        [c as u8, (c >> 8) as u8, (c >> 16) as u8]
+                    }
+                    _ => [0, 255, 0],
+                };
+                f.chroma = Some(crate::compositor::ChromaKey { color, similarity: num("similarity", 400.0) / 1000.0, smoothness: num("smoothness", 80.0) / 1000.0 });
+            }
+            "color_filter" | "color_filter_v2" => {
+                // OBS: contraste y saturación van con 0 = igual; gamma en −3..3 con 0 = igual.
+                f.brightness = num("brightness", 0.0);
+                f.contrast = (num("contrast", 0.0) + 1.0).max(0.0);
+                f.saturation = (num("saturation", 0.0) + 1.0).max(0.0);
+                let g = num("gamma", 0.0);
+                let exponent = if g < 0.0 { 1.0 - g } else { 1.0 / (g + 1.0) };
+                f.gamma = 1.0 / exponent;
+                let o = num("opacity", 1.0);
+                opacity = if id == "color_filter" { o / 100.0 } else { o };
+                if num("hue_shift", 0.0) != 0.0 {
+                    warn_once(warnings, format!("«{name}»: el giro de tono de «{fname}» aún no está en NoOBS"));
+                }
+            }
+            _ => warn_once(warnings, format!("«{name}»: el filtro «{fname}» ({id}) aún no está en NoOBS; se omite")),
+        }
+    }
+    (f, opacity.clamp(0.0, 1.0))
+}
+
+/// Filtros de una entrada de audio de OBS y la ganancia que suman sus filtros de ganancia.
+fn audio_filters(src: &Value, warnings: &mut Vec<String>) -> (crate::audio_fx::AudioFilters, f32) {
+    use crate::audio_fx::{AudioFilters, Compressor, Gate};
+    let mut f = AudioFilters::default();
+    let mut gain = 0.0;
+    let name = src["name"].as_str().unwrap_or("");
+    for (id, st, fname) in obs_filters(src) {
+        let num = |k: &str, d: f64| st[k].as_f64().unwrap_or(d) as f32;
+        match id {
+            "noise_suppress_filter" | "noise_suppress_filter_v2" => f.denoise = true,
+            "noise_gate_filter" => f.gate = Some(Gate { threshold_db: num("open_threshold", -26.0), hold_ms: num("hold_time", 200.0) }),
+            "compressor_filter" => f.compressor = Some(Compressor { threshold_db: num("threshold", -18.0), ratio: num("ratio", 10.0), makeup_db: num("output_gain", 0.0) }),
+            "gain_filter" => gain += num("db", 0.0),
+            // NoOBS ya limita la mezcla final.
+            "limiter_filter" => {}
+            _ => warn_once(warnings, format!("«{name}»: el filtro de audio «{fname}» ({id}) aún no está en NoOBS; se omite")),
+        }
+    }
+    (f, gain)
 }
 
 /// Transición activa de la colección: las de serie (corte y fundido) no salen en la lista
@@ -456,13 +536,14 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
         };
         let vol = src["volume"].as_f64().unwrap_or(1.0).max(1e-5);
         let kind_is_desktop = kind == AudioKind::Desktop;
+        let (filters, extra_gain) = audio_filters(src, &mut obs.warnings);
         cfg.audio.inputs.push(AudioInputConfig {
             name: name.to_owned(),
             kind,
-            gain_db: (20.0 * vol.log10()) as f32,
+            gain_db: (20.0 * vol.log10()) as f32 + extra_gain,
             muted: src["muted"].as_bool().unwrap_or(false),
             delay_ms: (src["sync"].as_i64().unwrap_or(0).max(0) / 1_000_000) as u32,
-            filters: Default::default(),
+            filters,
             // «Supervisión de audio» de OBS: 1 = solo escuchar, 2 = escuchar y emitir.
             monitor: matches!(src["monitoring_type"].as_i64(), Some(1 | 2)) && !kind_is_desktop,
         });
@@ -752,5 +833,30 @@ mod tests {
         let m = obs.flatten("Madre", 0);
         assert_eq!((m[1].x, m[1].flip_h), (1620.0, false));
         assert_eq!((m[0].x, m[0].rotation, m[0].flip_h), (1770.0, 270.0, true));
+    }
+
+    #[test]
+    fn filtros() {
+        let mut w = Vec::new();
+        let cam = serde_json::json!({"name":"Cam","filters":[
+            {"id":"chroma_key_filter_v2","name":"Croma","enabled":true,"settings":{"similarity":420}},
+            {"id":"color_filter_v2","name":"Color","settings":{"contrast":0.5,"gamma":-1.0,"opacity":0.8}},
+            {"id":"mask_filter_v2","name":"Máscara","settings":{}},
+            {"id":"sharpness_filter_v2","name":"Nitidez","enabled":false,"settings":{}}]});
+        let (f, opacity) = video_filters(&cam, &mut w);
+        let k = f.chroma.unwrap();
+        assert_eq!((k.color, k.similarity, k.smoothness), ([0, 255, 0], 0.42, 0.08));
+        assert_eq!((f.contrast, f.gamma, opacity), (1.5, 0.5, 0.8));
+        assert_eq!(w.len(), 1, "{w:?}"); // la máscara; la nitidez estaba apagada
+        let mic = serde_json::json!({"name":"Mic","filters":[
+            {"id":"noise_suppress_filter_v2","name":"Ruido","settings":{"method":"rnnoise"}},
+            {"id":"noise_gate_filter","name":"Puerta","settings":{"open_threshold":-30.0}},
+            {"id":"gain_filter","name":"Ganancia","settings":{"db":6.0}},
+            {"id":"compressor_filter","name":"Comp","settings":{}}]});
+        let (a, gain) = audio_filters(&mic, &mut w);
+        assert!(a.denoise);
+        assert_eq!(a.gate.unwrap().threshold_db, -30.0);
+        assert_eq!(a.compressor.unwrap().ratio, 10.0);
+        assert_eq!(gain, 6.0);
     }
 }
