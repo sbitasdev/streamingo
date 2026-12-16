@@ -661,26 +661,7 @@ impl Engine {
         let b = self.inner.session.lock().as_ref().and_then(|s| s.outputs.broadcaster.write().take());
         if let Some(b) = b {
             *self.inner.stream_since.lock() = None;
-            let dests: Vec<_> = b
-                .statuses()
-                .iter()
-                .map(|s| crate::report::DestSummary {
-                    name: s.name.clone(),
-                    state: match (&*s.state.lock(), s.failure.lock().clone()) {
-                        (_, Some(e)) => format!("caído por un fallo inesperado ({e})"),
-                        (st, None) => match st {
-                            DestState::Connecting => "conectando".into(),
-                            DestState::Live => "en directo".into(),
-                            DestState::Reconnecting { error, .. } => format!("reconectando ({error})"),
-                            DestState::Stopped => "parado".into(),
-                        },
-                    },
-                    bytes_sent: s.bytes_sent.load(Ordering::Relaxed),
-                    dropped_frames: s.dropped_frames.load(Ordering::Relaxed),
-                    reconnects: s.reconnects.load(Ordering::Relaxed),
-                    failure: s.failure.lock().clone(),
-                })
-                .collect();
+            let dests: Vec<_> = b.statuses().iter().map(|s| dest_summary(s)).collect();
             b.stop();
             if let Some(r) = self.inner.report.lock().take() {
                 let (label, text) = r.finish(&dests);
@@ -815,6 +796,30 @@ impl Engine {
         }
         self.inner.audio.lock().clear();
         self.inner.sources.write().clear();
+    }
+}
+
+/// Cómo acabó un destino, para el informe de sesión. Cada cerrojo se toma una sola vez y se
+/// suelta en el acto: tomar `failure` dos veces en la misma expresión dejaba la primera guarda
+/// viva como temporal y la segunda se bloqueaba para siempre (los Mutex de parking_lot no son
+/// reentrantes), y `noobs run` se colgaba al parar.
+fn dest_summary(s: &DestStatus) -> crate::report::DestSummary {
+    let failure = s.failure.lock().clone();
+    let state = s.state.lock().clone();
+    let state = match (&failure, state) {
+        (Some(e), _) => format!("caído por un fallo inesperado ({e})"),
+        (None, DestState::Connecting) => "conectando".into(),
+        (None, DestState::Live) => "en directo".into(),
+        (None, DestState::Reconnecting { error, .. }) => format!("reconectando ({error})"),
+        (None, DestState::Stopped) => "parado".into(),
+    };
+    crate::report::DestSummary {
+        name: s.name.clone(),
+        state,
+        bytes_sent: s.bytes_sent.load(Ordering::Relaxed),
+        dropped_frames: s.dropped_frames.load(Ordering::Relaxed),
+        reconnects: s.reconnects.load(Ordering::Relaxed),
+        failure,
     }
 }
 
@@ -1680,6 +1685,36 @@ fn route(rx: Receiver<MediaPacket>, outputs: &Outputs) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn status(state: DestState, failure: Option<&str>) -> DestStatus {
+        DestStatus {
+            name: "Twitch".into(),
+            state: Mutex::new(state),
+            bytes_sent: AtomicU64::new(1000),
+            dropped_frames: AtomicU64::new(2),
+            reconnects: AtomicU64::new(1),
+            failure: Mutex::new(failure.map(str::to_owned)),
+        }
+    }
+
+    /// Con un fallo apuntado, antes se bloqueaba para siempre (el test no terminaba).
+    #[test]
+    fn resumen_del_destino_sin_interbloqueo() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let caido = dest_summary(&status(DestState::Stopped, Some("roto")));
+            let vivo = dest_summary(&status(DestState::Live, None));
+            let _ = tx.send((caido, vivo));
+        });
+        let (caido, vivo) = rx.recv_timeout(Duration::from_secs(5)).expect("dest_summary se ha bloqueado");
+        assert_eq!(caido.state, "caído por un fallo inesperado (roto)");
+        assert_eq!(caido.failure.as_deref(), Some("roto"));
+        assert_eq!((vivo.state.as_str(), vivo.failure, vivo.bytes_sent, vivo.dropped_frames, vivo.reconnects), ("en directo", None, 1000, 2, 1));
+        // Los cerrojos quedan libres.
+        let st = status(DestState::Live, Some("x"));
+        dest_summary(&st);
+        assert!(st.failure.try_lock().is_some() && st.state.try_lock().is_some());
+    }
 
     #[test]
     fn un_error_repetido_no_llena_el_registro() {
