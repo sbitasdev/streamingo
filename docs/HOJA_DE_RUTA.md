@@ -173,6 +173,16 @@ porque, lanzado desde PowerShell, la salida de una app de ventana se pierde.
 ### Fase 3 — Producto distribuible (semanas 4–6)
 - **Distribución sin git ni cargo:** binario firmado en GitHub Releases, con instalador (MSIX o Inno Setup) y
   autoactualización que descarga el binario y comprueba su firma o hash.
+  - ✅ **Autoactualización por binario (2026-12-16):** si NoOBS no está en su repositorio y conoce `NOOBS_UPDATE_URL`
+    (al compilar o en el entorno), lee un `latest.json` (`version`, `url`, `sha256`), descarga el .exe (https, sigue
+    redirecciones; http solo a 127.0.0.1), comprueba el SHA-256 y lo cambia por el actual. `publicar.ps1` deja
+    `dist\noobs-X.Y.Z.exe` y `dist\latest.json` (con `NOOBS_DIST_BASE` como base de la url). *Probado* de punta a
+    punta con un servidor local: con el hash mal se niega y no toca nada; con el bueno, el actual pasa a
+    `noobs.old.exe` y el nuevo ocupa su sitio.
+  - **Decisiones del dueño antes de seguir:** dónde se alojan los binarios (el repositorio es privado: una release de
+    GitHub privada no se descarga sin cuenta; opciones: repositorio público solo para releases, o cualquier
+    alojamiento estático), si se firma el ejecutable (un certificado de firma de código cuesta dinero al año; sin él,
+    SmartScreen avisa al abrirlo) y el instalador (un .zip portable basta para la beta).
 - **Más equipos:** codificadores de AMD (AMF) e Intel (QSV) y codificación por software como último recurso. Probar al
   menos en un equipo que no tenga NVIDIA.
 - **Asistente del primer arranque:** importar de OBS, elegir micro, configurar destinos y hacer una prueba de

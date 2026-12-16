@@ -10,7 +10,7 @@ impl App {
     pub(super) fn poll_update(&mut self) {
         if self.last_update_check.elapsed() >= UPDATE_EVERY && matches!(*self.update.lock(), UpdateState::Idle | UpdateState::Failed(_)) {
             self.last_update_check = Instant::now();
-            if crate::update::repo_dir().is_some() {
+            if crate::update::channel().is_some() {
                 *self.update.lock() = UpdateState::Checking;
                 let state = self.update.clone();
                 let _ = std::thread::Builder::new().name("buscar actualización".into()).spawn(move || {

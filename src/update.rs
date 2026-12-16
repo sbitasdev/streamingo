@@ -8,6 +8,12 @@
 //! - Windows no deja sobrescribir un .exe en marcha, pero sí renombrarlo: el actual pasa a
 //!   `noobs.old.exe` mientras se compila el nuevo (y se borra en el siguiente arranque).
 //!   Si la compilación falla, se devuelve a su sitio.
+//!
+//! Canal de binarios (para quien no tiene git ni cargo): si NoOBS no está en su repositorio y
+//! se compiló con `NOOBS_UPDATE_URL` (o la variable existe al ejecutarlo), esa dirección es un
+//! `latest.json` como `{"version":"1.7.0","url":"https://…/noobs-1.7.0.exe","sha256":"…"}`
+//! (lo deja `scripts\publicar.ps1` en `dist\`). Se descarga el .exe, se comprueba su SHA-256 y
+//! se cambia por el actual con el mismo truco del renombrado.
 
 use anyhow::{Context, Result, anyhow, bail};
 use std::os::windows::process::CommandExt;
@@ -59,10 +65,55 @@ fn cargo() -> PathBuf {
     if local.exists() { local } else { PathBuf::from("cargo") }
 }
 
-/// Pregunta al remoto si hay versión nueva. Ok(None) = al día.
+/// De dónde salen las versiones nuevas.
+pub enum Channel {
+    /// Ejecutándose desde su repositorio: git + cargo.
+    Git(PathBuf),
+    /// Un `latest.json` con el binario y su SHA-256.
+    Binary(String),
+}
+
+/// La dirección del `latest.json`: la variable de entorno manda sobre la de compilación.
+fn manifest_url() -> Option<String> {
+    std::env::var("NOOBS_UPDATE_URL").ok().or_else(|| option_env!("NOOBS_UPDATE_URL").map(str::to_owned)).filter(|u| !u.trim().is_empty())
+}
+
+/// None = este NoOBS no sabe actualizarse (ni repositorio ni dirección de binarios).
+pub fn channel() -> Option<Channel> {
+    repo_dir().map(Channel::Git).or_else(|| manifest_url().map(Channel::Binary))
+}
+
+#[derive(Debug, PartialEq, serde::Deserialize)]
+pub struct Manifest {
+    pub version: String,
+    pub url: String,
+    pub sha256: String,
+}
+
+pub fn parse_manifest(body: &[u8]) -> Result<Manifest> {
+    let m: Manifest = serde_json::from_slice(body).context("latest.json no válido")?;
+    if parse_version(&m.version).is_none() {
+        bail!("latest.json: «{}» no es una versión", m.version);
+    }
+    if m.sha256.len() != 64 || !m.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+        bail!("latest.json: el sha256 no tiene 64 cifras hexadecimales");
+    }
+    Ok(m)
+}
+
+fn fetch_manifest(url: &str) -> Result<Manifest> {
+    parse_manifest(&http_get(url)?)
+}
+
+/// Pregunta si hay versión nueva. Ok(None) = al día.
 pub fn check() -> Result<Option<String>> {
-    let repo = repo_dir().ok_or_else(|| anyhow!("este NoOBS no se ejecuta desde su repositorio git"))?;
-    check_in(&repo, CURRENT)
+    match channel().ok_or_else(|| anyhow!("este NoOBS no sabe de dónde actualizarse (ni repositorio git ni NOOBS_UPDATE_URL)"))? {
+        Channel::Git(repo) => check_in(&repo, CURRENT),
+        Channel::Binary(url) => {
+            let m = fetch_manifest(&url)?;
+            Ok(newest_after(std::iter::once(m.version.as_str()), CURRENT).map(|v| format!("v{}", v.trim_start_matches('v'))))
+        }
+    }
 }
 
 pub fn check_in(repo: &Path, current: &str) -> Result<Option<String>> {
@@ -77,8 +128,104 @@ pub fn check_in(repo: &Path, current: &str) -> Result<Option<String>> {
 /// Trae `tag`, recompila y devuelve la ruta del ejecutable nuevo. `progress` recibe
 /// mensajes cortos para la barra de estado.
 pub fn apply(tag: &str, progress: &dyn Fn(&str)) -> Result<PathBuf> {
-    let repo = repo_dir().ok_or_else(|| anyhow!("este NoOBS no se ejecuta desde su repositorio git"))?;
-    apply_in(&repo, tag, progress)
+    match channel().ok_or_else(|| anyhow!("este NoOBS no sabe de dónde actualizarse"))? {
+        Channel::Git(repo) => apply_in(&repo, tag, progress),
+        Channel::Binary(url) => {
+            let exe = std::env::current_exe()?;
+            apply_binary(&url, tag, &exe, progress)
+        }
+    }
+}
+
+/// Descarga el binario del `latest.json`, comprueba su SHA-256 y lo pone en lugar de `exe`
+/// (el actual pasa a `noobs.old.exe`). Si algo falla, `exe` queda como estaba.
+pub fn apply_binary(manifest_url: &str, tag: &str, exe: &Path, progress: &dyn Fn(&str)) -> Result<PathBuf> {
+    let m = fetch_manifest(manifest_url)?;
+    if parse_version(&m.version) != parse_version(tag) {
+        bail!("latest.json ya no anuncia {tag} sino {}", m.version);
+    }
+    progress(&format!("descargando {tag}…"));
+    let bytes = http_get(&m.url).context("no se pudo descargar la versión nueva")?;
+    let got = sha256_hex(&bytes);
+    if !got.eq_ignore_ascii_case(&m.sha256) {
+        bail!("el archivo descargado no coincide con su SHA-256 (esperado {}, llegó {got}): no se instala", m.sha256);
+    }
+    let new = exe.with_file_name("noobs.new.exe");
+    let old = exe.with_file_name("noobs.old.exe");
+    std::fs::write(&new, &bytes).with_context(|| format!("no se pudo escribir {}", new.display()))?;
+    let _ = std::fs::remove_file(&old);
+    std::fs::rename(exe, &old).with_context(|| format!("no se pudo apartar {}", exe.display()))?;
+    if let Err(e) = std::fs::rename(&new, exe) {
+        let _ = std::fs::rename(&old, exe);
+        return Err(e).with_context(|| format!("no se pudo poner la versión nueva en {}", exe.display()));
+    }
+    Ok(exe.to_path_buf())
+}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// GET de una dirección https:// (o http:// solo a 127.0.0.1/localhost, para pruebas), con
+/// hasta 5 redirecciones (GitHub manda los binarios a otro servidor).
+pub fn http_get(url: &str) -> Result<Vec<u8>> {
+    use std::io::{Read, Write};
+    let mut url = url.to_owned();
+    for _ in 0..6 {
+        let (tls, host, port, path) = split_url(&url)?;
+        let req = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: NoOBS/{CURRENT}\r\nAccept: */*\r\nConnection: close\r\n\r\n");
+        let mut raw = Vec::new();
+        if tls {
+            let mut s = crate::chat::tls_connect(&host, port)?;
+            s.write_all(req.as_bytes())?;
+            s.flush()?;
+            let _ = s.read_to_end(&mut raw);
+        } else {
+            let mut s = std::net::TcpStream::connect((host.as_str(), port))?;
+            s.set_read_timeout(Some(std::time::Duration::from_secs(60)))?;
+            s.write_all(req.as_bytes())?;
+            s.read_to_end(&mut raw)?;
+        }
+        let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| anyhow!("respuesta vacía de {host}"))?;
+        let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+        let status = head.lines().next().unwrap_or("").to_owned();
+        let code: u16 = status.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+        if (300..400).contains(&code) {
+            let loc = head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("location")).map(|(_, v)| v.trim().to_owned()));
+            url = loc.ok_or_else(|| anyhow!("{host} redirige sin decir adónde"))?;
+            continue;
+        }
+        if code != 200 {
+            bail!("{host} respondió {status}");
+        }
+        let mut body = raw[split + 4..].to_vec();
+        if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+            body = crate::chat::dechunk(&body)?;
+        }
+        return Ok(body);
+    }
+    bail!("demasiadas redirecciones")
+}
+
+/// "https://host[:puerto]/ruta" → (tls, host, puerto, ruta).
+fn split_url(url: &str) -> Result<(bool, String, u16, String)> {
+    let (tls, rest) = if let Some(r) = url.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = url.strip_prefix("http://") {
+        (false, r)
+    } else {
+        bail!("dirección no válida: {url}");
+    };
+    let (hostport, path) = rest.split_once('/').map_or((rest, "/".to_owned()), |(h, p)| (h, format!("/{p}")));
+    let (host, port) = match hostport.rsplit_once(':') {
+        Some((h, p)) => (h.to_owned(), p.parse().with_context(|| format!("puerto no válido en {url}"))?),
+        None => (hostport.to_owned(), if tls { 443 } else { 80 }),
+    };
+    if !tls && host != "127.0.0.1" && host != "localhost" {
+        bail!("sin cifrar solo se aceptan direcciones locales: {url}");
+    }
+    Ok((tls, host, port, path))
 }
 
 pub fn apply_in(repo: &Path, tag: &str, progress: &dyn Fn(&str)) -> Result<PathBuf> {
@@ -110,9 +257,10 @@ pub fn apply_in(repo: &Path, tag: &str, progress: &dyn Fn(&str)) -> Result<PathB
 
 /// Al arrancar: borra el ejecutable que quedó de la actualización anterior.
 pub fn cleanup_old() {
-    if let Some(repo) = repo_dir() {
-        let old = repo.join("target").join("release").join("noobs.old.exe");
-        if old.exists() && std::env::current_exe().ok().as_deref() != Some(old.as_path()) {
+    let current = std::env::current_exe().ok();
+    let candidates = [repo_dir().map(|r| r.join("target").join("release").join("noobs.old.exe")), current.as_ref().map(|e| e.with_file_name("noobs.old.exe"))];
+    for old in candidates.into_iter().flatten() {
+        if old.exists() && current.as_deref() != Some(old.as_path()) {
             let _ = std::fs::remove_file(old);
         }
     }
@@ -169,5 +317,28 @@ mod tests {
         let tags = ["v0.1.0", "v0.2.0", "v0.10.1", "basura", "v0.9.9"];
         assert_eq!(newest_after(tags.iter().copied(), "0.2.0"), Some("v0.10.1".into()));
         assert_eq!(newest_after(tags.iter().copied(), "0.10.1"), None);
+    }
+
+    #[test]
+    fn manifiesto() {
+        let sha = "a".repeat(64);
+        let ok = format!(r#"{{"version":"1.7.0","url":"https://x/noobs.exe","sha256":"{sha}"}}"#);
+        assert_eq!(parse_manifest(ok.as_bytes()).unwrap().version, "1.7.0");
+        assert!(parse_manifest(br#"{"version":"1.7","url":"u","sha256":"x"}"#).is_err());
+        let corto = r#"{"version":"1.7.0","url":"u","sha256":"abc"}"#;
+        assert!(parse_manifest(corto.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn direcciones() {
+        assert_eq!(split_url("https://github.com/a/b").unwrap(), (true, "github.com".into(), 443, "/a/b".into()));
+        assert_eq!(split_url("http://127.0.0.1:8080/latest.json").unwrap(), (false, "127.0.0.1".into(), 8080, "/latest.json".into()));
+        assert!(split_url("http://ejemplo.com/x").is_err(), "sin cifrar fuera de local, no");
+        assert!(split_url("ftp://x").is_err());
+    }
+
+    #[test]
+    fn sha256_conocido() {
+        assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 }

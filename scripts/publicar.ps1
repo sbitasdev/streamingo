@@ -29,8 +29,21 @@ if ($LASTEXITCODE -ne 0) { git checkout -- Cargo.toml Cargo.lock; throw "Los tes
 & $cargo build --release --quiet
 if ($LASTEXITCODE -ne 0) { git checkout -- Cargo.toml Cargo.lock; throw "No compila en release: no se publica." }
 
+# Binario para quien no tiene git ni cargo: dist\noobs-X.Y.Z.exe y dist\latest.json (con su
+# SHA-256). Si NOOBS_DIST_BASE dice dónde se van a subir (p. ej. la URL de una release de
+# GitHub), latest.json ya apunta allí; si no, la url queda por rellenar. Subirlo es cosa tuya.
+$dist = Join-Path $PWD 'dist'
+New-Item -ItemType Directory -Force $dist | Out-Null
+$bin = Join-Path $dist "noobs-$Version.exe"
+Copy-Item "$PWD\target\release\noobs.exe" $bin -Force
+$sha = (Get-FileHash $bin -Algorithm SHA256).Hash.ToLower()
+$base = if ($env:NOOBS_DIST_BASE) { $env:NOOBS_DIST_BASE.TrimEnd('/') } else { 'RELLENAR' }
+$manifest = [ordered]@{ version = $Version; url = "$base/noobs-$Version.exe"; sha256 = $sha } | ConvertTo-Json
+[IO.File]::WriteAllText((Join-Path $dist 'latest.json'), $manifest, $utf8)
+
 git add Cargo.toml Cargo.lock
 git commit -q -m "versión $Version"
 git tag -a "v$Version" -m "NoOBS $Version"
 git push -q origin HEAD --follow-tags
 Write-Host "Publicada v$Version. Los NoOBS instalados la verán en unos minutos (o con: noobs update)."
+Write-Host "Binario en $bin (SHA-256 $sha) y dist\latest.json: súbelos donde apunte NOOBS_UPDATE_URL."
