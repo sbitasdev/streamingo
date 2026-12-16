@@ -253,6 +253,10 @@ impl SessionReport {
     }
 }
 
+fn veces(n: u64) -> &'static str {
+    if n == 1 { "vez" } else { "veces" }
+}
+
 fn duration_text(d: Duration) -> String {
     let s = d.as_secs();
     format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
@@ -268,18 +272,19 @@ pub fn render(started: &str, elapsed: Duration, target_fps: u32, t: &Totals, des
     for d in dests {
         let kbps = d.bytes_sent as f64 * 8.0 / 1000.0 / secs;
         out.push_str(&format!(
-            "  {}: {:.0} MB enviados ({kbps:.0} kbps de media), {} frames descartados, {} reconexiones, al final: {}\n",
+            "  {}: {:.0} MB enviados ({kbps:.0} kbps de media), {} frames descartados, {} {}, al final: {}\n",
             d.name,
             d.bytes_sent as f64 / 1e6,
             d.dropped_frames,
             d.reconnects,
+            if d.reconnects == 1 { "reconexión" } else { "reconexiones" },
             d.state
         ));
         if d.dropped_frames > 0 {
             problems.push(format!("{} descartó {} frames (la conexión no daba abasto)", d.name, d.dropped_frames));
         }
         if d.reconnects > 0 {
-            problems.push(format!("{} se reconectó {} veces", d.name, d.reconnects));
+            problems.push(format!("{} se reconectó {} {}", d.name, d.reconnects, veces(d.reconnects)));
         }
         if let Some(f) = &d.failure {
             problems.push(format!("{} dejó de enviar por un fallo inesperado ({f})", d.name));
@@ -325,8 +330,8 @@ pub fn render(started: &str, elapsed: Duration, target_fps: u32, t: &Totals, des
     if !t.audio_reopens.is_empty() {
         out.push_str("\nAudio\n");
         for (name, n) in &t.audio_reopens {
-            out.push_str(&format!("  «{name}» se reabrió {n} {} (se desconectó o cambió el dispositivo)\n", if *n == 1 { "vez" } else { "veces" }));
-            problems.push(format!("«{name}» se cortó y se reabrió {n} {}", if *n == 1 { "vez" } else { "veces" }));
+            out.push_str(&format!("  «{name}» se reabrió {n} {} (se desconectó o cambió el dispositivo)\n", veces(*n as u64)));
+            problems.push(format!("«{name}» se cortó y se reabrió {n} {}", veces(*n as u64)));
         }
     }
 

@@ -67,6 +67,10 @@ en 20 s a 1080p60, 3D 0,8 % y codificador de vídeo 20 % de media. Con esto el 1
 **1.6 en marcha (2026-12-16, desde las 17:11):** `noobs run` 4 h contra `noobs sink --descartar` (receptor local que no
 guarda nada), con la escena de prueba (web animada con sonido + tono). `noobs run` apunta la memoria cada 30 s.
 
+**Corte de conexión (2026-12-16):** con `noobs run` contra un receptor local que se cae 10 s a mitad de emisión,
+NoOBS volvió a publicar 1 s después de que el receptor reapareciera, sin parar la emisión. El informe lo recogió: 1
+reconexión, 53 frames descartados durante el corte y el bitrate adaptativo bajando a 4200 kbps.
+
 **Se pasa de fase cuando:** hay 3 directos reales completos sin caídas atribuibles a NoOBS.
 
 **Primera prueba (2026-12-16):** `noobs run --destino Twitch --bandwidthtest` con una escena de prueba.
@@ -188,6 +192,11 @@ porque, lanzado desde PowerShell, la salida de una app de ventana se pierde.
     SmartScreen avisa al abrirlo) y el instalador (un .zip portable basta para la beta).
 - **Más equipos:** codificadores de AMD (AMF) e Intel (QSV) y codificación por software como último recurso. Probar al
   menos en un equipo que no tenga NVIDIA.
+  - Los de AMD e Intel por hardware ya entran solos: la búsqueda de codificadores es de Media Foundation y prueba
+    primero el de la gráfica del lienzo. Falta probarlo en un equipo así.
+  - Software como último recurso: **aparcado**. El codificador H.264 por software de Windows es síncrono (todo el
+    bucle actual es para los asíncronos de hardware) y difícilmente aguanta 1080p60 con calidad. Casi todas las
+    gráficas desde 2012, también las integradas, traen uno por hardware. Si un tester lo necesita, se retoma.
 - **Asistente del primer arranque:** importar de OBS, elegir micro, configurar destinos y hacer una prueba de
   conexión con `bandwidthtest`.
 - **Decisiones del dueño:** licencia, nombre (marca), si el repositorio será público y política de privacidad del chat y las alertas.
