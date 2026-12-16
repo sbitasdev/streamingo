@@ -128,7 +128,15 @@ porque, lanzado desde PowerShell, la salida de una app de ventana se pierde.
     registro y como aviso del informe; el resto de destinos sigue. La grabación lo registra al momento y lo expone
     `Engine::recording_failure()`; el MP4 vale hasta el último fragmento. *Medido:* un destino cae a los 10 s y el otro
     sigue entero (2102/2102 frames); la grabación cae a los 20 s con 10 fragmentos completos.
-  - **Para la interfaz** (no se tocó `ui.rs`): `Engine::audio_input_status()` (entrada que falla y por qué, y cuántas
+  - ✅ **En la interfaz (2026-12-16):** los avisos graves salen primero en la barra de estado como etiqueta roja
+    («⚠ IMAGEN CONGELADA: reinicia NoOBS», «⚠ Kick CAÍDO», «⚠ GRABACIÓN PARADA»), con el porqué detrás. Un micro o una
+    salida sin señal sale en amarillo en la barra y en su nombre del mezclador («· sin señal»), y desaparece al
+    volver. Los programas y las fuentes web que no están abiertos no cuentan como fallo. Sin ventanas emergentes, para
+    no robar el foco en partida. *Probado* en la app (minimizada) con `NOOBS_SIMULAR_FALLOS="micro@3+5,gpu@11"`,
+    leyendo la barra desde fuera: el aviso del micro sale a los 4 s y se va a los 10 s, y el de la imagen congelada sale
+    a los 12 s. La grabación y el destino caídos solo están cubiertos por tests: arrancarlos desde fuera necesita la
+    contraseña de obs-websocket.
+  - **Lo que expone el motor** (para otras vistas): `Engine::audio_input_status()` (entrada que falla y por qué, y cuántas
     veces se reabrió), `Engine::gpu_lost()` (cartel bien visible), `Engine::recording_failure()` (la grabación sigue
     «encendida» pero ya no crece) y `DestStatus::failure` (hoy la interfaz enseña «parado»; debería decir «caído» y
     por qué).

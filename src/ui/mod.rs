@@ -136,6 +136,8 @@ struct App {
     /// vertical la vista previa cambia de forma).
     edit_canvas: Cell<(u32, u32)>,
     cpu: RefCell<crate::report::CpuMeter>,
+    /// Entradas de audio que no capturan ahora mismo (para repintar sus nombres al cambiar).
+    audio_failing: RefCell<Vec<String>>,
     /// Grabar o parar en marcha en otro hilo: encender el codificador o cerrar el MP4
     /// tarda, y la ventana no debe quedarse congelada mientras tanto.
     record_job: Option<RecordJob>,
@@ -297,7 +299,10 @@ impl App {
             ODT_STATIC if (ID_AUDIO_LABEL..ID_AUDIO_LABEL + 100).contains(&(dis.CtlID as i32)) => {
                 let i = dis.CtlID as usize - ID_AUDIO_LABEL as usize;
                 let desktop_ok = self.engine.desktop_monitor_ok();
-                theme::draw_audio_label(dis, self.engine.config().audio.inputs.get(i).is_some_and(|a| a.monitor && (a.kind != crate::config::AudioKind::Desktop || desktop_ok)));
+                let input = self.engine.config().audio.inputs.get(i).cloned();
+                let monitor = input.as_ref().is_some_and(|a| a.monitor && (a.kind != crate::config::AudioKind::Desktop || desktop_ok));
+                let failing = input.is_some_and(|a| self.audio_failing.borrow().contains(&a.name));
+                theme::draw_audio_label(dis, monitor, failing);
             }
             ODT_STATIC => theme::draw_status(dis),
             ODT_LISTBOX if dis.itemID != u32::MAX => {
@@ -932,6 +937,7 @@ pub fn run() -> Result<()> {
         mixer_hidden: Cell::new(0),
         edit_canvas: Cell::new((0, 0)),
         cpu: RefCell::new(crate::report::CpuMeter::default()),
+        audio_failing: RefCell::new(Vec::new()),
         record_job: None,
         chat_out: crate::chat_send::ChatSender::start(engine.config().chat.clone()),
         css_done: crossbeam_channel::unbounded(),

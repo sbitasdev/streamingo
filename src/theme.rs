@@ -682,15 +682,18 @@ unsafe extern "system" fn fader_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 
 /// Nombre de una entrada del mezclador (STATIC con SS_OWNERDRAW): el nombre, la flechita del
 /// menú y, si se está escuchando por los cascos, su icono.
-pub fn draw_audio_label(dis: &DRAWITEMSTRUCT, monitor: bool) {
+/// `failing`: la entrada no captura ahora mismo (micro desconectado…): el nombre sale en
+/// amarillo con «sin señal».
+pub fn draw_audio_label(dis: &DRAWITEMSTRUCT, monitor: bool, failing: bool) {
     let name = window_text(dis.hwndItem);
+    let name = if failing { format!("{name} · sin señal") } else { name };
     let f = fonts();
     buffered(dis.hDC, dis.rcItem, |dc, r| {
         fill(dc, r, PANEL);
         let extra = px(16) + if monitor { px(22) } else { 0 };
         let name_w = text_width(dc, &name, f.text).min(r.right - r.left - extra);
         let mut x = r.left;
-        text(dc, &name, RECT { right: x + name_w, ..r }, f.text, TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        text(dc, &name, RECT { right: x + name_w, ..r }, f.text, if failing { WARN } else { TEXT }, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         x += name_w + px(6);
         text(dc, "▾", RECT { left: x, right: x + px(12), ..r }, f.small, MUTED, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         if monitor {
@@ -704,6 +707,8 @@ pub fn draw_audio_label(dis: &DRAWITEMSTRUCT, monitor: bool) {
 
 /// Separador entre las partes del texto de estado.
 pub const STATUS_SEP: &str = "   ·   ";
+/// Las partes de la barra que empiezan así son avisos graves: salen como etiqueta roja.
+pub const ALERT: &str = "⚠ ";
 
 /// WM_DRAWITEM de la barra de estado (un STATIC con SS_OWNERDRAW): las partes importantes
 /// (en directo, grabando, repetición) salen como etiquetas de color.
@@ -721,7 +726,7 @@ pub fn draw_status(dis: &DRAWITEMSTRUCT) {
                 round(hdc, RECT { left: x + px(6), top: (r.top + r.bottom) / 2 - px(2), right: x + px(10), bottom: (r.top + r.bottom) / 2 + px(2) }, px(2), BORDER, None);
                 x += px(16);
             }
-            let pill = if part.starts_with("EN DIRECTO") {
+            let pill = if part.starts_with(ALERT) || part.starts_with("EN DIRECTO") {
                 Some(LIVE)
             } else if part.starts_with("GRABANDO") {
                 Some(REC)
@@ -741,7 +746,7 @@ pub fn draw_status(dis: &DRAWITEMSTRUCT) {
                 }
                 None => {
                     let low = part.to_lowercase();
-                    let warn = ["perdid", "lenta", "no se ve", "no se pudo", "ya usa", "reconectando", "no existe", "error"].iter().any(|k| low.contains(k));
+                    let warn = ["perdid", "lenta", "no se ve", "no se pudo", "ya usa", "reconectando", "no existe", "error", "caído", "sin señal"].iter().any(|k| low.contains(k));
                     let w = text_width(hdc, part, f.text);
                     let tr = RECT { left: x, top: r.top, right: r.right, bottom: r.bottom };
                     text(hdc, part, tr, f.text, if warn { WARN } else { MUTED }, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);

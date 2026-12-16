@@ -28,22 +28,63 @@ const ID_SET_CANCEL: i32 = 1112;
 const ID_SET_VRES: i32 = 1113;
 const ID_SET_VKBPS2: i32 = 1114;
 
+/// Lo que la barra de estado tiene que decir de los fallos del motor. Los graves (imagen
+/// congelada, destino caído, grabación parada) van primero y con `theme::ALERT`, para que se
+/// vean aunque la barra no quepa; el porqué va detrás, en texto normal.
+pub(super) fn alert_parts(gpu_lost: Option<&str>, dests_down: &[(String, String)], recording_failure: Option<&str>, audio_failing: &[(String, String)]) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(why) = gpu_lost {
+        out.push(format!("{}IMAGEN CONGELADA: reinicia NoOBS", theme::ALERT));
+        out.push(format!("se perdió la gráfica ({why}); el audio y la emisión siguen"));
+    }
+    for (name, why) in dests_down {
+        out.push(format!("{}{name} CAÍDO", theme::ALERT));
+        out.push(format!("{name}: {why}"));
+    }
+    if let Some(why) = recording_failure {
+        out.push(format!("{}GRABACIÓN PARADA", theme::ALERT));
+        out.push(format!("el archivo vale hasta aquí: {why}"));
+    }
+    for (name, why) in audio_failing {
+        out.push(format!("«{name}» sin señal, reintentando ({why})"));
+    }
+    out
+}
+
 impl App {
     pub(super) fn update_status(&self) {
         let e = &self.engine;
         let st = e.stats();
+        let statuses = e.stream_statuses();
+        let dests_down: Vec<(String, String)> = statuses.iter().filter_map(|d| d.failure.lock().clone().map(|f| (d.name.clone(), f))).collect();
+        // Solo los dispositivos: que un programa o las fuentes web no suenen porque no están
+        // abiertos es lo normal, no un fallo.
+        let cfg = e.config();
+        let is_device = |name: &str| cfg.audio.inputs.iter().any(|i| i.name == name && matches!(i.kind, crate::config::AudioKind::Mic { .. } | crate::config::AudioKind::Desktop));
+        let audio_failing: Vec<(String, String)> = e.audio_input_status().into_iter().filter(|a| is_device(&a.name)).filter_map(|a| a.failure.map(|f| (a.name, f))).collect();
+        let names: Vec<String> = audio_failing.iter().map(|(n, _)| n.clone()).collect();
+        if *self.audio_failing.borrow() != names {
+            *self.audio_failing.borrow_mut() = names;
+            self.redraw_audio_labels();
+        }
+        let recording_failure = e.recording_failure();
+        let alerts = alert_parts(e.gpu_lost().as_deref(), &dests_down, recording_failure.as_deref(), &audio_failing);
         let mut parts = if e.studio_mode() {
             vec![format!("MODO ESTUDIO · en directo: {} · vista previa: {}", e.program_scene(), e.current_scene()), format!("{:.0} fps", st.fps)]
         } else {
             vec![format!("Escena: {}", e.current_scene()), format!("{:.0} fps", st.fps)]
         };
+        parts.splice(0..0, alerts);
         if let Some(cpu) = self.cpu.borrow_mut().sample() {
             parts.push(format!("CPU {cpu:.1} %"));
         }
         if let Some(since) = e.stream_since() {
             let s = since.elapsed().as_secs();
             parts.push(format!("EN DIRECTO {:02}:{:02}:{:02}{}", s / 3600, s / 60 % 60, s % 60, if e.is_streaming_vertical() { " + 9:16" } else { "" }));
-            for d in e.stream_statuses() {
+            for d in &statuses {
+                if d.failure.lock().is_some() {
+                    continue; // ya sale arriba como CAÍDO
+                }
                 let state = match &*d.state.lock() {
                     DestState::Live => "en directo".to_string(),
                     DestState::Connecting => "conectando…".to_string(),
@@ -62,7 +103,7 @@ impl App {
         if e.is_replay_active() {
             parts.push("REPETICIÓN lista".into());
         }
-        if let Some(d) = e.record_duration() {
+        if let Some(d) = e.record_duration().filter(|_| recording_failure.is_none()) {
             let s = d.as_secs();
             let what = if e.is_recording_paused() { "GRABACIÓN EN PAUSA" } else { "GRABANDO" };
             parts.push(format!("{what} {:02}:{:02}", s / 60, s % 60));
@@ -561,5 +602,33 @@ pub(super) unsafe extern "system" fn keys_proc(hwnd: HWND, msg: u32, wparam: WPA
             WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_DRAWITEM => dialog_colors(msg, wparam, lparam),
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sin_fallos_no_hay_avisos() {
+        assert!(alert_parts(None, &[], None, &[]).is_empty());
+    }
+
+    #[test]
+    fn los_avisos_graves_van_primero_y_en_rojo() {
+        let dests = [("Kick".to_string(), "fallo inesperado".to_string())];
+        let mic = [("Micro".to_string(), "dispositivo desconectado".to_string())];
+        let a = alert_parts(Some("DXGI_ERROR_DEVICE_REMOVED"), &dests, Some("disco lleno"), &mic);
+        assert_eq!(a[0], "⚠ IMAGEN CONGELADA: reinicia NoOBS");
+        assert!(a[1].contains("DXGI_ERROR_DEVICE_REMOVED"));
+        assert_eq!(a[2], "⚠ Kick CAÍDO");
+        assert_eq!(a[3], "Kick: fallo inesperado");
+        assert_eq!(a[4], "⚠ GRABACIÓN PARADA");
+        assert!(a[5].contains("disco lleno"));
+        assert_eq!(a[6], "«Micro» sin señal, reintentando (dispositivo desconectado)");
+        // Solo los graves llevan la marca de etiqueta roja.
+        assert_eq!(a.iter().filter(|p| p.starts_with(theme::ALERT)).count(), 3);
+        // Y ninguno lleva el separador de la barra dentro (lo partiría en dos).
+        assert!(a.iter().all(|p| !p.contains(theme::STATUS_SEP)));
     }
 }

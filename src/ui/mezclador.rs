@@ -89,7 +89,7 @@ impl App {
     }
 
     /// Vuelve a pintar los nombres del mezclador (el icono de los cascos).
-    fn redraw_audio_labels(&self) {
+    pub(super) fn redraw_audio_labels(&self) {
         for i in 0..self.audio_rows as i32 {
             unsafe {
                 let _ = InvalidateRect(Some(item(self.hwnd, ID_AUDIO_LABEL + i)), None, false);
