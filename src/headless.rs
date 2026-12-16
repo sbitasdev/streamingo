@@ -165,6 +165,9 @@ pub fn run(args: &[String]) -> Result<()> {
             if let Some(f) = engine.recording_failure() {
                 log::error!("[{el:>4} s] grabación parada: {f}");
             }
+            if let Some(g) = engine.gpu_lost() {
+                log::error!("[{el:>4} s] gráfica perdida: {g}");
+            }
         }
         if !switched && start.elapsed() > Duration::from_secs(secs / 2) {
             switched = true;

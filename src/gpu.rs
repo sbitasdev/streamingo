@@ -82,8 +82,46 @@ impl Gpu {
     }
 }
 
+impl Gpu {
+    /// Si el dispositivo se ha perdido (reinicio del controlador por un TDR, gráfica quitada o
+    /// actualizada en caliente), el porqué. Tras esto nada de lo creado con él vuelve a dibujar.
+    pub fn removed_reason(&self) -> Option<String> {
+        if crate::fault::active(&crate::fault::Target::Gpu) {
+            return Some("DXGI_ERROR_DEVICE_REMOVED (fallo simulado)".into());
+        }
+        let err = unsafe { self.device.GetDeviceRemovedReason() }.err()?;
+        Some(removed_text(err.code()))
+    }
+}
+
+/// El código de pérdida del dispositivo en palabras.
+pub fn removed_text(code: windows::core::HRESULT) -> String {
+    use windows::Win32::Graphics::Dxgi::*;
+    let why = match code {
+        c if c == DXGI_ERROR_DEVICE_HUNG => "la gráfica se colgó y Windows reinició el controlador (TDR)",
+        c if c == DXGI_ERROR_DEVICE_RESET => "la gráfica se reinició por un comando mal formado",
+        c if c == DXGI_ERROR_DEVICE_REMOVED => "el controlador de la gráfica se reinició, se actualizó o la gráfica dejó de estar disponible",
+        c if c == DXGI_ERROR_DRIVER_INTERNAL_ERROR => "error interno del controlador de la gráfica",
+        _ => "el dispositivo de la gráfica se ha perdido",
+    };
+    format!("{why} (0x{:08X})", code.0 as u32)
+}
+
 pub fn texture_size(tex: &ID3D11Texture2D) -> (u32, u32) {
     let mut desc = D3D11_TEXTURE2D_DESC::default();
     unsafe { tex.GetDesc(&mut desc) };
     (desc.Width, desc.Height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn texto_de_la_perdida() {
+        use windows::Win32::Graphics::Dxgi::*;
+        assert_eq!(removed_text(DXGI_ERROR_DEVICE_HUNG), "la gráfica se colgó y Windows reinició el controlador (TDR) (0x887A0006)");
+        assert!(removed_text(DXGI_ERROR_DEVICE_REMOVED).ends_with("(0x887A0005)"));
+        assert!(removed_text(windows::core::HRESULT(0x80004005u32 as i32)).starts_with("el dispositivo de la gráfica se ha perdido"));
+    }
 }

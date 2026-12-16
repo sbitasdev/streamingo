@@ -140,6 +140,8 @@ struct Inner {
     monitor_checked: Mutex<Option<Option<String>>>,
     /// Cambios de la salida predeterminada ya atendidos (ver `audio::default_generation`).
     render_default_seen: AtomicU64,
+    /// Si se perdió el dispositivo de la gráfica (TDR), el porqué: el vídeo se queda parado.
+    gpu_lost: Mutex<Option<String>>,
     compositor: Mutex<Compositor>,
     /// Modo estudio: la escena en programa (la que sale). `config.current_scene` pasa a
     /// ser la de la vista previa, la que se edita. None = modo normal (las dos son la misma).
@@ -219,6 +221,7 @@ impl Engine {
             monitor_separate: AtomicBool::new(false),
             monitor_checked: Mutex::new(None),
             render_default_seen: AtomicU64::new(audio::default_generation(true) as u64),
+            gpu_lost: Mutex::new(None),
             compositor: Mutex::new(compositor),
             studio: Mutex::new(None),
             studio_comp: Mutex::new(None),
@@ -558,6 +561,14 @@ impl Engine {
         self.inner.session.lock().as_ref().is_some_and(|s| s.outputs.broadcaster.read().is_some())
     }
 
+    /// Si se perdió el dispositivo de la gráfica (reinicio del controlador, TDR), el porqué. El
+    /// lienzo se queda parado (los espectadores ven la imagen congelada) pero el audio, la
+    /// emisión y la grabación siguen; para recuperar la imagen hay que reiniciar NoOBS. La
+    /// interfaz debería avisar con un cartel bien visible.
+    pub fn gpu_lost(&self) -> Option<String> {
+        self.inner.gpu_lost.lock().clone()
+    }
+
     /// Si la grabación en curso se paró sola (disco lleno, fallo inesperado), el porqué. La
     /// interfaz debería avisar: el archivo vale hasta ese momento, pero ya no crece.
     pub fn recording_failure(&self) -> Option<String> {
@@ -806,6 +817,44 @@ impl Engine {
     }
 }
 
+/// Un error que se repite en cada frame se registra la primera vez y luego como mucho cada
+/// 10 s con cuántas veces se repitió (antes eran 60 líneas por segundo).
+struct RepeatedLog {
+    what: &'static str,
+    last: Option<(String, Instant)>,
+    repeats: u64,
+}
+
+impl RepeatedLog {
+    fn new(what: &'static str) -> Self {
+        Self { what, last: None, repeats: 0 }
+    }
+
+    /// Devuelve si se ha escrito en el registro (para los tests).
+    fn report(&mut self, msg: &str) -> bool {
+        self.report_at(msg, Instant::now())
+    }
+
+    fn report_at(&mut self, msg: &str, now: Instant) -> bool {
+        match &self.last {
+            Some((m, t)) if m == msg && now.saturating_duration_since(*t) < Duration::from_secs(10) => {
+                self.repeats += 1;
+                false
+            }
+            _ => {
+                if self.repeats > 0 {
+                    log::error!("{}: {msg} (el error anterior se repitió {} veces más)", self.what, self.repeats);
+                } else {
+                    log::error!("{}: {msg}", self.what);
+                }
+                self.last = Some((msg.to_owned(), now));
+                self.repeats = 0;
+                true
+            }
+        }
+    }
+}
+
 /// Fecha y hora local para nombres de archivo (2026-12-10 17-30-05).
 /// Fecha local como 2026-12-12.
 pub fn today() -> String {
@@ -892,6 +941,19 @@ impl Inner {
             let old = m.take();
             drop(m);
             drop(old);
+        }
+    }
+
+    /// Mira si se ha perdido el dispositivo de la gráfica y, si es así, lo deja dicho una vez.
+    fn check_gpu(&self) {
+        let Some(reason) = self.gpu.removed_reason() else { return };
+        let mut lost = self.gpu_lost.lock();
+        if lost.is_none() {
+            log::error!(
+                "GRÁFICA PERDIDA: {reason}. La imagen se queda congelada; el audio, la emisión y la grabación siguen. \
+                 Para recuperar el vídeo hay que reiniciar NoOBS (lo mejor: parar la emisión, cerrar y volver a abrir)."
+            );
+            *lost = Some(reason);
         }
     }
 
@@ -1150,6 +1212,7 @@ impl Inner {
         let mut last_retry = Instant::now();
         let mut window = (Instant::now(), 0u64);
         let mut abr: Option<BitrateController> = None;
+        let mut errors = RepeatedLog::new("vídeo");
         while !self.stop.load(Ordering::Relaxed) {
             let due = start + frame_dur * n as u32;
             let now = Instant::now();
@@ -1166,15 +1229,28 @@ impl Inner {
                 self.follow_default_output();
             }
             let t = Instant::now();
-            if let Err(e) = self.tick(&mut last_sig) {
-                log::error!("vídeo: {e:#}");
+            // Sin dispositivo no se dibuja nada más (todo lo creado con él falla o no hace nada);
+            // el reloj sigue, y con él el audio, la emisión y la grabación.
+            if self.gpu_lost.lock().is_none() {
+                let res = self.tick(&mut last_sig);
+                if res.is_err() || window.0.elapsed() >= Duration::from_secs(1) {
+                    self.check_gpu();
+                }
+                if let Err(e) = res
+                    && self.gpu_lost.lock().is_none()
+                {
+                    errors.report(&format!("{e:#}"));
+                }
             }
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             {
                 let mut st = self.stats.lock();
                 st.frame_ms_peak = st.frame_ms_peak.max(ms);
             }
-            window.1 += 1;
+            // Sin gráfica no sale ningún frame: los fps bajan a 0 (y el informe de sesión lo dice).
+            if self.gpu_lost.lock().is_none() {
+                window.1 += 1;
+            }
             if window.0.elapsed() >= Duration::from_secs(1) {
                 self.stats.lock().fps = window.1 as f64 / window.0.elapsed().as_secs_f64();
                 window = (Instant::now(), 0);
@@ -1597,5 +1673,26 @@ fn route(rx: Receiver<MediaPacket>, outputs: &Outputs) {
         if let Some(r) = outputs.replay.lock().as_mut() {
             r.push(&p);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn un_error_repetido_no_llena_el_registro() {
+        let mut r = RepeatedLog::new("prueba");
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        assert!(r.report_at("fallo", t0));
+        // 60 por segundo durante casi 10 s: ninguno más.
+        assert!((1..600).all(|i| !r.report_at("fallo", at(i * 16))));
+        assert_eq!(r.repeats, 599);
+        // Pasados 10 s se vuelve a escribir (con la cuenta) y se empieza de cero.
+        assert!(r.report_at("fallo", at(10_001)));
+        assert_eq!(r.repeats, 0);
+        // Un error distinto se escribe al momento.
+        assert!(r.report_at("otro", at(10_002)));
     }
 }
