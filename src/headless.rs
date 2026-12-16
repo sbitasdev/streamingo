@@ -148,13 +148,15 @@ pub fn run(args: &[String]) -> Result<()> {
             for s in engine.stream_statuses() {
                 use std::sync::atomic::Ordering::Relaxed;
                 // También al registro: lanzado desde PowerShell, la salida de una app de ventana se pierde.
+                // (La memoria, para ver en una prueba larga si crece.)
                 log::info!(
-                    "[{el:>4} s] {}: {:?}, {} kbps de media, {} descartados, {} reconexiones",
+                    "[{el:>4} s] {}: {:?}, {} kbps de media, {} descartados, {} reconexiones; memoria {:.0} MB",
                     s.name,
                     s.state.lock(),
                     s.bytes_sent.load(Relaxed) * 8 / 1000 / el,
                     s.dropped_frames.load(Relaxed),
-                    s.reconnects.load(Relaxed)
+                    s.reconnects.load(Relaxed),
+                    crate::report::private_mb().unwrap_or(0.0)
                 );
             }
         }
@@ -193,7 +195,11 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     log::info!(
         "Motor: {:.1} fps, {} frames dibujados, {} sin cambios (no redibujados), último dibujo {:.2} ms, {} descartados por el codificador",
-        stats.fps, stats.frames_rendered, stats.frames_skipped_unchanged, stats.render_ms, stats.encoder_dropped
+        stats.fps,
+        stats.frames_rendered,
+        stats.frames_skipped_unchanged,
+        stats.render_ms,
+        stats.encoder_dropped
     );
     Ok(())
 }

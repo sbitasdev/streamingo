@@ -2,6 +2,7 @@
 //!
 //!   noobs sink --port 1935 --dir salida      (y luego emitir a rtmp://127.0.0.1:1935/app)
 //!   noobs sink --kbps 3000                   (simula una subida lenta: lee como mucho 3000 kbps)
+//!   noobs sink --descartar                   (no guarda nada: para pruebas de horas sin llenar el disco)
 
 use crate::amf::{self, Amf};
 use crate::rtmp::{CSID_COMMAND, ChunkReader, HANDSHAKE_SIZE, MSG_COMMAND_AMF0, write_chunks};
@@ -14,23 +15,29 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut port = 1935u16;
     let mut dir = PathBuf::from(".");
     let mut kbps: Option<u64> = None;
+    let mut discard = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--port" => port = it.next().context("falta el puerto")?.parse()?,
             "--dir" => dir = it.next().context("falta la carpeta")?.into(),
             "--kbps" => kbps = Some(it.next().context("faltan los kbps")?.parse()?),
+            "--descartar" => discard = true,
             other => anyhow::bail!("opción desconocida: {other}"),
         }
     }
     std::fs::create_dir_all(&dir)?;
     let listener = TcpListener::bind(("127.0.0.1", port)).with_context(|| format!("puerto {port} ocupado"))?;
-    println!("Receptor RTMP en rtmp://127.0.0.1:{port}/app → {}", dir.display());
+    if discard {
+        println!("Receptor RTMP en rtmp://127.0.0.1:{port}/app (sin guardar)");
+    } else {
+        println!("Receptor RTMP en rtmp://127.0.0.1:{port}/app → {}", dir.display());
+    }
     for (n, conn) in listener.incoming().enumerate() {
         let Ok(s) = conn else { continue };
-        let path = dir.join(format!("recibido-{n}.flv"));
-        std::thread::spawn(move || match serve(Throttled::new(s, kbps), &path) {
-            Ok(count) => println!("conexión {n}: {count} mensajes → {}", path.display()),
+        let path = (!discard).then(|| dir.join(format!("recibido-{n}.flv")));
+        std::thread::spawn(move || match serve(Throttled::new(s, kbps), path.as_ref()) {
+            Ok(count) => println!("conexión {n}: {count} mensajes → {}", path.map_or("(descartados)".into(), |p| p.display().to_string())),
             Err(e) => println!("conexión {n}: {e:#}"),
         });
     }
@@ -86,7 +93,7 @@ impl Write for Throttled {
     }
 }
 
-fn serve(mut s: Throttled, path: &PathBuf) -> Result<u64> {
+fn serve(mut s: Throttled, path: Option<&PathBuf>) -> Result<u64> {
     let mut c0c1 = vec![0u8; 1 + HANDSHAKE_SIZE];
     s.read_exact(&mut c0c1)?;
     let mut reply = vec![3u8];
@@ -95,7 +102,10 @@ fn serve(mut s: Throttled, path: &PathBuf) -> Result<u64> {
     s.write_all(&reply)?;
     let mut c2 = vec![0u8; HANDSHAKE_SIZE];
     s.read_exact(&mut c2)?;
-    let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let mut file: Box<dyn Write> = match path {
+        Some(p) => Box::new(std::io::BufWriter::new(std::fs::File::create(p)?)),
+        None => Box::new(std::io::sink()),
+    };
     file.write_all(&[b'F', b'L', b'V', 1, 0x05, 0, 0, 0, 9, 0, 0, 0, 0])?;
     let mut r = ChunkReader::new();
     let mut count = 0u64;
