@@ -134,6 +134,13 @@ porque, lanzado desde PowerShell, la salida de una app de ventana se pierde.
     por qué).
   - **Queda:** recrear la GPU en caliente tras un TDR (diseño abajo); una ventana capturada que se cierra se queda con
     el último frame y no se vuelve a buscar (`capture.rs`); el informe de sesión podría contar las reaperturas.
+    También: **dos NoOBS a la vez comparten la carpeta de WebView2** (`%LOCALAPPDATA%\NoOBS\WebView2`) y WebView2
+    reutiliza el navegador del primero, así que el segundo no tiene proceso hijo y su «Sonido web» queda en silencio
+    (pasa con o sin esta rama: medido −inf con la versión anterior mientras corría la prueba de aguante, y −12,0 dBFS
+    en los dos casos con una carpeta aparte). Afecta a las pruebas con `noobs run` junto a otra instancia; arreglo
+    posible en `web.rs`: una carpeta por proceso si la principal está en uso.
+  - **Corregido tras unirla:** la parada se colgaba por un interbloqueo que metió el commit del informe (se tomaba
+    dos veces el mismo cerrojo). Lección: repetir la prueba de parada tras cada cambio en `stop_stream`.
   - **Diseño de la recuperación completa del TDR:** lo que no depende de la GPU ya sobrevive (mezclador, `Outputs` con
     destinos, grabación y repetición, y el reparto). Habría que (1) guardar `Gpu` detrás de un `RwLock` con un número
     de generación, (2) al perderla, quitar el codificador de la sesión y cerrar todas las fuentes, (3) crear un `Gpu`
