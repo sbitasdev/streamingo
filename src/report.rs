@@ -74,7 +74,15 @@ pub struct Totals {
     pub kbps_min: Option<u32>,
     pub kbps_target: u32,
     pub encoder_dropped: u64,
+    /// Desfase entre vídeo y audio (ms): el primero tras el arranque, el último y los extremos.
+    pub av_first: Option<i64>,
+    pub av_last: Option<i64>,
+    pub av_min: Option<i64>,
+    pub av_max: Option<i64>,
 }
+
+/// Cuánto puede moverse el desfase entre audio y vídeo antes de avisar.
+const AV_DRIFT_MS: i64 = 100;
 
 /// Tiempo de arranque que no cuenta para los fps.
 const WARMUP: Duration = Duration::from_secs(5);
@@ -131,6 +139,12 @@ impl SessionReport {
             t.kbps_target = stats.video_target_kbps;
         }
         t.encoder_dropped = stats.encoder_dropped.saturating_sub(self.encoder_dropped_start);
+        if let Some(av) = stats.av_offset_ms.filter(|_| self.started.elapsed() >= WARMUP) {
+            t.av_first.get_or_insert(av);
+            t.av_last = Some(av);
+            t.av_min = Some(t.av_min.map_or(av, |m| m.min(av)));
+            t.av_max = Some(t.av_max.map_or(av, |m| m.max(av)));
+        }
     }
 
     pub fn finish(self, dests: &[DestSummary]) -> (String, String) {
@@ -195,6 +209,14 @@ pub fn render(started: &str, elapsed: Duration, target_fps: u32, t: &Totals, des
     }
     if t.encoder_dropped > 0 {
         problems.push(format!("el codificador perdió {} frames (la GPU no daba abasto)", t.encoder_dropped));
+    }
+    if let (Some(first), Some(last), Some(min), Some(max)) = (t.av_first, t.av_last, t.av_min, t.av_max) {
+        out.push_str(&format!("  Desfase vídeo − audio: {first} ms al empezar, {last} ms al acabar (entre {min} y {max})\n"));
+        // Uno fijo es normal (el codificador de vídeo va unos frames por detrás); que se mueva
+        // más de 100 ms es que un reloj deriva y el VOD acabará desincronizado.
+        if (last - first).abs() > AV_DRIFT_MS {
+            problems.push(format!("el desfase entre audio y vídeo cambió {} ms durante la sesión", last - first));
+        }
     }
     if t.slow_seconds > 0 {
         problems.push(format!("{} s con el lienzo por debajo de los fps pedidos", t.slow_seconds));
@@ -279,10 +301,16 @@ mod tests {
             mem_max: 700.0,
             kbps_min: Some(3500),
             kbps_target: 6000,
+            av_first: Some(-20),
+            av_last: Some(150),
+            av_min: Some(-25),
+            av_max: Some(150),
             ..Default::default()
         };
         let r = render("x", Duration::from_secs(3600), 60, &t, &[dest(30, 2)]);
-        assert!(r.contains("Resultado: 6 aviso(s)"), "{r}");
+        assert!(r.contains("Resultado: 7 aviso(s)"), "{r}");
+        assert!(r.contains("Desfase vídeo − audio: -20 ms al empezar, 150 ms al acabar (entre -25 y 150)"), "{r}");
+        assert!(r.contains("cambió 170 ms"), "{r}");
         assert!(r.contains("Twitch descartó 30 frames"), "{r}");
         assert!(r.contains("se reconectó 2 veces"), "{r}");
         assert!(r.contains("hasta 3500 kbps"), "{r}");

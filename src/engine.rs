@@ -24,7 +24,7 @@ use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, ID3D11Texture2D, ID3D11Texture3D, ID3D11VideoProcessorOutputView};
@@ -71,6 +71,9 @@ pub struct Stats {
     /// Lo más que ha tardado un frame entero (fuentes, dibujo y codificación) desde la última
     /// muestra del informe de sesión, que lo pone a cero cada segundo.
     pub frame_ms_peak: f64,
+    /// Desfase entre vídeo y audio de lo que sale (vídeo menos audio, ms). Uno fijo es normal
+    /// (el codificador de vídeo tarda unos frames); que cambie con el tiempo, no.
+    pub av_offset_ms: Option<i64>,
 }
 
 /// Estado de una entrada de audio (ver `Engine::audio_input_status`).
@@ -122,6 +125,22 @@ struct Outputs {
     recorder: Mutex<Option<Recorder>>,
     replay: Mutex<Option<crate::recorder::ReplayBuffer>>,
     headers: Mutex<Vec<MediaPacket>>,
+    /// Marca de tiempo (ms) del último paquete de vídeo y de audio que pasó por el reparto
+    /// (-1 = aún ninguno). Su diferencia es el desfase entre audio y vídeo que se manda.
+    last_video_ms: AtomicI64,
+    last_audio_ms: AtomicI64,
+}
+
+impl Outputs {
+    fn new() -> Self {
+        Self { last_video_ms: AtomicI64::new(-1), last_audio_ms: AtomicI64::new(-1), ..Default::default() }
+    }
+
+    /// Vídeo menos audio, en ms, con lo último que pasó por el reparto.
+    fn av_offset_ms(&self) -> Option<i64> {
+        let (v, a) = (self.last_video_ms.load(Ordering::Relaxed), self.last_audio_ms.load(Ordering::Relaxed));
+        (v >= 0 && a >= 0).then_some(v - a)
+    }
 }
 
 struct Inner {
@@ -1261,8 +1280,9 @@ impl Inner {
                 self.stats.lock().fps = window.1 as f64 / window.0.elapsed().as_secs_f64();
                 window = (Instant::now(), 0);
                 self.adapt_bitrate(&mut abr);
-                let st = std::mem::take(&mut self.stats.lock().frame_ms_peak);
-                let st = Stats { frame_ms_peak: st, ..self.stats.lock().clone() };
+                let peak = std::mem::take(&mut self.stats.lock().frame_ms_peak);
+                let av = self.session.lock().as_ref().and_then(|s| s.outputs.av_offset_ms());
+                let st = Stats { frame_ms_peak: peak, av_offset_ms: av, ..self.stats.lock().clone() };
                 if let Some(r) = self.report.lock().as_mut() {
                     r.sample(&st);
                 }
@@ -1384,7 +1404,7 @@ impl Inner {
             })
             .collect::<Result<Vec<_>>>()?;
         let _ = &mut converter;
-        let outputs = Arc::new(Outputs::default());
+        let outputs = Arc::new(Outputs::new());
         let info = StreamInfo {
             width: v.width,
             height: v.height,
@@ -1524,7 +1544,7 @@ impl Inner {
             })
             .collect::<Result<Vec<_>>>()?;
         let _ = &mut converter;
-        let outputs = Arc::new(Outputs::default());
+        let outputs = Arc::new(Outputs::new());
         let info =
             StreamInfo { width: v.width, height: v.height, fps: v.fps as f64, video_kbps: v.kbps, audio_kbps: cfg.audio.kbps, sample_rate: SAMPLE_RATE, channels: CHANNELS as u8 };
         *outputs.headers.lock() = vec![
@@ -1669,6 +1689,12 @@ fn route(rx: Receiver<MediaPacket>, outputs: &Outputs) {
             h.push(p.clone());
         } else if !have_video_header {
             continue;
+        }
+        if !p.is_header {
+            let last = if p.kind == PacketKind::Video { &outputs.last_video_ms } else { &outputs.last_audio_ms };
+            if p.kind != PacketKind::Script {
+                last.store(p.timestamp_ms as i64, Ordering::Relaxed);
+            }
         }
         if let Some(b) = outputs.broadcaster.read().as_ref() {
             b.push(&p);

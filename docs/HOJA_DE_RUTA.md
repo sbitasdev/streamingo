@@ -57,8 +57,11 @@ Objetivo: un directo real en Twitch y Kick hecho solo con NoOBS, con OBS abierto
 y lo copia al registro: duración; por destino, MB enviados, kbps de media, frames descartados, reconexiones y estado
 final; fps de media y mínimo (sin los 5 s de arranque) y segundos por debajo del 95 %; pico de tiempo por frame;
 frames perdidos en el codificador; bitrate mínimo del adaptativo; procesador medio y de pico; memoria privada al
-empezar, al acabar y de pico. Termina con «sin problemas» o la lista de avisos. Falta el desfase entre audio y vídeo y
-el uso de la GPU (se añadirán con la prueba de aguante).
+empezar, al acabar y de pico. Termina con «sin problemas» o la lista de avisos. Desde la tarde del 16-12 también mide el
+desfase entre vídeo y audio de lo que sale (diferencia entre las últimas marcas de tiempo de cada uno en el reparto):
+en una prueba de 30 s, 56 ms fijos con ±10 ms de vaivén. Avisa si se mueve más de 100 ms, que es lo que haría que el
+VOD acabe desincronizado. Ojo: detecta que un reloj deriva, no la sincronía percibida (labios y voz), que solo se ve
+en un VOD. Falta el uso de la GPU.
 
 **1.6 en marcha (2026-12-16, desde las 17:11):** `noobs run` 4 h contra `noobs sink --descartar` (receptor local que no
 guarda nada), con la escena de prueba (web animada con sonido + tono). `noobs run` apunta la memoria cada 30 s.
