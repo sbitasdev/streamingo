@@ -220,6 +220,8 @@ los testers de la beta.
 Como los archivos de cada línea no se pisan, pueden trabajar en paralelo. *Interfaz* no empieza a partir `ui.rs` hasta
 que *motor* haya terminado los cambios que tocan la interfaz (el informe de sesión).
 
+Las pruebas reales que te tocan (1.2 a 1.4) están paso a paso en `docs/PRUEBAS_EN_DIRECTO.md`.
+
 **El papel del usuario (dueño del producto):** hacer los directos de prueba y pasar el registro
 (`%LOCALAPPDATA%\NoOBS\logs\noobs.log`) y el informe de sesión; decidir prioridades, licencia y beta; y dar el «sí»
 a cada versión.
