@@ -1,0 +1,291 @@
+//! Informe de sesión: mientras se emite se toma una muestra por segundo (fps, tiempo de
+//! dibujo, procesador, memoria, bitrate) y al parar se escribe un resumen en
+//! %LOCALAPPDATA%\NoOBS\informes y en el registro. Es lo que el usuario pasa después de un directo.
+
+use crate::engine::Stats;
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::FILETIME;
+
+/// Uso de procesador de NoOBS (en % del equipo entero, como el Administrador de tareas),
+/// medido como mucho una vez por segundo para que el número no baile.
+#[derive(Default)]
+pub struct CpuMeter {
+    last: Option<(Instant, u64)>,
+    value: Option<f32>,
+}
+
+impl CpuMeter {
+    pub fn sample(&mut self) -> Option<f32> {
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+        let now = Instant::now();
+        if self.last.is_some_and(|(t, _)| now.duration_since(t).as_millis() < 1000) {
+            return self.value;
+        }
+        let (mut a, mut b, mut kernel, mut user) = Default::default();
+        unsafe { GetProcessTimes(GetCurrentProcess(), &mut a, &mut b, &mut kernel, &mut user) }.ok()?;
+        let ticks = |f: FILETIME| (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64;
+        let busy = ticks(kernel) + ticks(user);
+        if let Some((t, prev)) = self.last {
+            let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f32;
+            let wall = now.duration_since(t).as_secs_f32() * 10_000_000.0;
+            self.value = Some((busy.saturating_sub(prev) as f32 / wall / cores * 100.0).clamp(0.0, 100.0));
+        }
+        self.last = Some((now, busy));
+        self.value
+    }
+}
+
+/// Memoria privada de NoOBS en MB (la que de verdad es suya; la que crece si hay una fuga).
+pub fn private_mb() -> Option<f64> {
+    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    let mut c = PROCESS_MEMORY_COUNTERS_EX { cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32, ..Default::default() };
+    unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut c as *mut _ as *mut PROCESS_MEMORY_COUNTERS, c.cb) }.ok()?;
+    Some(c.PrivateUsage as f64 / (1024.0 * 1024.0))
+}
+
+/// Cómo acabó un destino (se lee de su `DestStatus` justo antes de parar).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DestSummary {
+    pub name: String,
+    pub state: String,
+    pub bytes_sent: u64,
+    pub dropped_frames: u64,
+    pub reconnects: u64,
+}
+
+/// Lo que se va acumulando durante la sesión.
+#[derive(Debug, Default, Clone)]
+pub struct Totals {
+    pub samples: u64,
+    pub fps_sum: f64,
+    pub fps_min: Option<f64>,
+    /// Segundos en los que el lienzo no llegó al 95 % de los fps pedidos.
+    pub slow_seconds: u64,
+    pub frame_ms_max: f64,
+    pub cpu_sum: f64,
+    pub cpu_samples: u64,
+    pub cpu_max: f32,
+    pub mem_start: Option<f64>,
+    pub mem_end: Option<f64>,
+    pub mem_max: f64,
+    pub kbps_min: Option<u32>,
+    pub kbps_target: u32,
+    pub encoder_dropped: u64,
+}
+
+/// Tiempo de arranque que no cuenta para los fps.
+const WARMUP: Duration = Duration::from_secs(5);
+
+pub struct SessionReport {
+    started: Instant,
+    /// Fecha y hora de inicio para el nombre del archivo y la cabecera.
+    started_label: String,
+    target_fps: u32,
+    encoder_dropped_start: u64,
+    cpu: CpuMeter,
+    totals: Totals,
+}
+
+impl SessionReport {
+    pub fn start(started_label: String, target_fps: u32, stats: &Stats) -> Self {
+        let mut cpu = CpuMeter::default();
+        cpu.sample();
+        let mem = private_mb();
+        Self {
+            started: Instant::now(),
+            started_label,
+            target_fps,
+            encoder_dropped_start: stats.encoder_dropped,
+            cpu,
+            totals: Totals { mem_start: mem, mem_end: mem, mem_max: mem.unwrap_or(0.0), ..Default::default() },
+        }
+    }
+
+    /// Una vez por segundo, desde el bucle de vídeo.
+    pub fn sample(&mut self, stats: &Stats) {
+        let t = &mut self.totals;
+        // Los primeros segundos el codificador y las fuentes aún arrancan: no cuentan para los fps.
+        if self.started.elapsed() >= WARMUP {
+            t.samples += 1;
+            t.fps_sum += stats.fps;
+            t.fps_min = Some(t.fps_min.map_or(stats.fps, |m| m.min(stats.fps)));
+            if stats.fps < self.target_fps as f64 * 0.95 {
+                t.slow_seconds += 1;
+            }
+            t.frame_ms_max = t.frame_ms_max.max(stats.frame_ms_peak);
+        }
+        if let Some(c) = self.cpu.sample() {
+            t.cpu_sum += c as f64;
+            t.cpu_samples += 1;
+            t.cpu_max = t.cpu_max.max(c);
+        }
+        if let Some(m) = private_mb() {
+            t.mem_end = Some(m);
+            t.mem_max = t.mem_max.max(m);
+        }
+        if stats.video_kbps > 0 {
+            t.kbps_min = Some(t.kbps_min.map_or(stats.video_kbps, |k| k.min(stats.video_kbps)));
+            t.kbps_target = stats.video_target_kbps;
+        }
+        t.encoder_dropped = stats.encoder_dropped.saturating_sub(self.encoder_dropped_start);
+    }
+
+    pub fn finish(self, dests: &[DestSummary]) -> (String, String) {
+        let text = render(&self.started_label, self.started.elapsed(), self.target_fps, &self.totals, dests);
+        (self.started_label, text)
+    }
+}
+
+fn duration_text(d: Duration) -> String {
+    let s = d.as_secs();
+    format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+/// El texto del informe. Aparte para poder probarlo sin GPU ni red.
+pub fn render(started: &str, elapsed: Duration, target_fps: u32, t: &Totals, dests: &[DestSummary]) -> String {
+    let secs = elapsed.as_secs_f64().max(1.0);
+    let mut out = format!("Informe de sesión de NoOBS {}\nInicio: {started}\nDuración: {}\n\n", env!("CARGO_PKG_VERSION"), duration_text(elapsed));
+    let mut problems = Vec::new();
+
+    out.push_str("Destinos\n");
+    for d in dests {
+        let kbps = d.bytes_sent as f64 * 8.0 / 1000.0 / secs;
+        out.push_str(&format!(
+            "  {}: {:.0} MB enviados ({kbps:.0} kbps de media), {} frames descartados, {} reconexiones, al final: {}\n",
+            d.name,
+            d.bytes_sent as f64 / 1e6,
+            d.dropped_frames,
+            d.reconnects,
+            d.state
+        ));
+        if d.dropped_frames > 0 {
+            problems.push(format!("{} descartó {} frames (la conexión no daba abasto)", d.name, d.dropped_frames));
+        }
+        if d.reconnects > 0 {
+            problems.push(format!("{} se reconectó {} veces", d.name, d.reconnects));
+        }
+    }
+    if dests.is_empty() {
+        out.push_str("  (ninguno)\n");
+    }
+
+    out.push_str("\nVídeo\n");
+    if t.samples > 0 {
+        out.push_str(&format!(
+            "  {:.1} fps de media (mínimo {:.1}, pedidos {target_fps}); {} s por debajo del 95 %\n  Tiempo por frame: {:.1} ms como máximo (hay {:.1} ms por frame)\n  Frames perdidos en el codificador: {}\n",
+            t.fps_sum / t.samples as f64,
+            t.fps_min.unwrap_or(0.0),
+            t.slow_seconds,
+            t.frame_ms_max,
+            1000.0 / target_fps.max(1) as f64,
+            t.encoder_dropped
+        ));
+    }
+    if let Some(k) = t.kbps_min {
+        out.push_str(&format!("  Bitrate de vídeo: {k} kbps como mínimo de {} configurados\n", t.kbps_target));
+        if k < t.kbps_target {
+            problems.push(format!("el bitrate adaptativo bajó el vídeo hasta {k} kbps"));
+        }
+    }
+    if t.encoder_dropped > 0 {
+        problems.push(format!("el codificador perdió {} frames (la GPU no daba abasto)", t.encoder_dropped));
+    }
+    if t.slow_seconds > 0 {
+        problems.push(format!("{} s con el lienzo por debajo de los fps pedidos", t.slow_seconds));
+    }
+
+    out.push_str("\nEquipo\n");
+    if t.cpu_samples > 0 {
+        out.push_str(&format!("  Procesador (NoOBS): {:.1} % de media, {:.1} % de pico\n", t.cpu_sum / t.cpu_samples as f64, t.cpu_max));
+    }
+    if let (Some(a), Some(b)) = (t.mem_start, t.mem_end) {
+        out.push_str(&format!("  Memoria privada: {a:.0} MB al empezar, {b:.0} MB al acabar, {:.0} MB de pico\n", t.mem_max));
+        // Una subida grande y sostenida en una sesión larga apunta a una fuga.
+        if elapsed >= Duration::from_secs(1800) && b - a > 200.0 {
+            problems.push(format!("la memoria subió {:.0} MB durante la sesión (posible fuga)", b - a));
+        }
+    }
+
+    out.push_str("\nResultado: ");
+    if problems.is_empty() {
+        out.push_str("sin problemas.\n");
+    } else {
+        out.push_str(&format!("{} aviso(s)\n", problems.len()));
+        for p in problems {
+            out.push_str(&format!("  - {p}\n"));
+        }
+    }
+    out
+}
+
+/// Guarda el informe en %LOCALAPPDATA%\NoOBS\informes y devuelve la ruta.
+pub fn save(label: &str, text: &str) -> Option<String> {
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    let dir = std::path::Path::new(&base).join("NoOBS").join("informes");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("sesión {label}.txt"));
+    std::fs::write(&path, text).ok()?;
+    Some(path.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dest(dropped: u64, reconnects: u64) -> DestSummary {
+        DestSummary { name: "Twitch".into(), state: "en directo".into(), bytes_sent: 450_000_000, dropped_frames: dropped, reconnects }
+    }
+
+    #[test]
+    fn clean_session_says_no_problems() {
+        let t = Totals {
+            samples: 600,
+            fps_sum: 600.0 * 60.0,
+            fps_min: Some(59.8),
+            frame_ms_max: 3.2,
+            cpu_sum: 1800.0,
+            cpu_samples: 600,
+            cpu_max: 5.0,
+            mem_start: Some(300.0),
+            mem_end: Some(305.0),
+            mem_max: 310.0,
+            kbps_min: Some(6000),
+            kbps_target: 6000,
+            ..Default::default()
+        };
+        let r = render("2026-12-16 14-34-14", Duration::from_secs(600), 60, &t, &[dest(0, 0)]);
+        assert!(r.contains("Duración: 0:10:00"), "{r}");
+        assert!(r.contains("Twitch: 450 MB enviados (6000 kbps de media)"), "{r}");
+        assert!(r.contains("60.0 fps de media (mínimo 59.8, pedidos 60)"), "{r}");
+        assert!(r.contains("Resultado: sin problemas."), "{r}");
+    }
+
+    #[test]
+    fn problems_are_listed() {
+        let t = Totals {
+            samples: 3600,
+            fps_sum: 3600.0 * 58.0,
+            fps_min: Some(40.0),
+            slow_seconds: 12,
+            encoder_dropped: 7,
+            mem_start: Some(300.0),
+            mem_end: Some(700.0),
+            mem_max: 700.0,
+            kbps_min: Some(3500),
+            kbps_target: 6000,
+            ..Default::default()
+        };
+        let r = render("x", Duration::from_secs(3600), 60, &t, &[dest(30, 2)]);
+        assert!(r.contains("Resultado: 6 aviso(s)"), "{r}");
+        assert!(r.contains("Twitch descartó 30 frames"), "{r}");
+        assert!(r.contains("se reconectó 2 veces"), "{r}");
+        assert!(r.contains("hasta 3500 kbps"), "{r}");
+        assert!(r.contains("posible fuga"), "{r}");
+    }
+
+    #[test]
+    fn memory_is_measured() {
+        assert!(private_mb().is_some_and(|m| m > 0.0));
+    }
+}

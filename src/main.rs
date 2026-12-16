@@ -31,6 +31,7 @@ mod output;
 mod overlay;
 mod panels;
 mod recorder;
+mod report;
 mod resample;
 mod rtmp;
 mod secrets;

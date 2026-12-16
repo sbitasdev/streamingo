@@ -14,7 +14,7 @@ use crate::convert::Converter;
 use crate::encoder::{VideoConfig, VideoEncoder};
 use crate::flv::{self, MediaPacket, PacketKind, StreamInfo};
 use crate::gpu::Gpu;
-use crate::output::{Broadcaster, DestStatus, Destination};
+use crate::output::{Broadcaster, DestState, DestStatus, Destination};
 use crate::recorder::Recorder;
 use crate::secrets::Secrets;
 use crate::sources::{self, VideoSource};
@@ -68,6 +68,9 @@ pub struct Stats {
     /// Bitrate de vídeo en uso y el configurado (difieren si el adaptativo lo bajó).
     pub video_kbps: u32,
     pub video_target_kbps: u32,
+    /// Lo más que ha tardado un frame entero (fuentes, dibujo y codificación) desde la última
+    /// muestra del informe de sesión, que lo pone a cero cada segundo.
+    pub frame_ms_peak: f64,
 }
 
 /// Codificador y reparto activos (mientras se emite o se graba).
@@ -143,6 +146,8 @@ struct Inner {
     revision: AtomicU64,
     stop: AtomicBool,
     stream_since: Mutex<Option<Instant>>,
+    /// Informe de la emisión en curso (ver `report.rs`).
+    report: Mutex<Option<crate::report::SessionReport>>,
     record_since: Mutex<Option<(Instant, String)>>,
     /// Pausa de la grabación: desde cuándo (si está en pausa) y lo que suman las anteriores.
     record_pause: Mutex<(Option<Instant>, Duration)>,
@@ -212,6 +217,7 @@ impl Engine {
             revision: AtomicU64::new(1),
             stop: AtomicBool::new(false),
             stream_since: Mutex::new(None),
+            report: Mutex::new(None),
             record_since: Mutex::new(None),
             record_pause: Mutex::new((None, Duration::ZERO)),
             source_errors: Mutex::new(HashMap::new()),
@@ -594,6 +600,8 @@ impl Engine {
         }
         *outputs.broadcaster.write() = Some(b);
         *self.inner.stream_since.lock() = Some(Instant::now());
+        let st = self.stats();
+        *self.inner.report.lock() = Some(crate::report::SessionReport::start(chrono_like_now(), self.config().video.fps, &st));
         log::info!("emisión iniciada");
         self.emit(Event::StreamStarted);
         if self.config().recording.replay_with_stream && !self.is_replay_active() {
@@ -610,7 +618,30 @@ impl Engine {
         let b = self.inner.session.lock().as_ref().and_then(|s| s.outputs.broadcaster.write().take());
         if let Some(b) = b {
             *self.inner.stream_since.lock() = None;
+            let dests: Vec<_> = b
+                .statuses()
+                .iter()
+                .map(|s| crate::report::DestSummary {
+                    name: s.name.clone(),
+                    state: match &*s.state.lock() {
+                        DestState::Connecting => "conectando".into(),
+                        DestState::Live => "en directo".into(),
+                        DestState::Reconnecting { error, .. } => format!("reconectando ({error})"),
+                        DestState::Stopped => "parado".into(),
+                    },
+                    bytes_sent: s.bytes_sent.load(Ordering::Relaxed),
+                    dropped_frames: s.dropped_frames.load(Ordering::Relaxed),
+                    reconnects: s.reconnects.load(Ordering::Relaxed),
+                })
+                .collect();
             b.stop();
+            if let Some(r) = self.inner.report.lock().take() {
+                let (label, text) = r.finish(&dests);
+                match crate::report::save(&label, &text) {
+                    Some(p) => log::info!("informe de sesión en {p}:\n{text}"),
+                    None => log::info!("informe de sesión:\n{text}"),
+                }
+            }
             log::info!("emisión detenida");
             self.emit(Event::StreamStopped);
         }
@@ -1084,14 +1115,25 @@ impl Inner {
                 last_retry = Instant::now();
                 self.open_missing_sources();
             }
+            let t = Instant::now();
             if let Err(e) = self.tick(&mut last_sig) {
                 log::error!("vídeo: {e:#}");
+            }
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            {
+                let mut st = self.stats.lock();
+                st.frame_ms_peak = st.frame_ms_peak.max(ms);
             }
             window.1 += 1;
             if window.0.elapsed() >= Duration::from_secs(1) {
                 self.stats.lock().fps = window.1 as f64 / window.0.elapsed().as_secs_f64();
                 window = (Instant::now(), 0);
                 self.adapt_bitrate(&mut abr);
+                let st = std::mem::take(&mut self.stats.lock().frame_ms_peak);
+                let st = Stats { frame_ms_peak: st, ..self.stats.lock().clone() };
+                if let Some(r) = self.report.lock().as_mut() {
+                    r.sample(&st);
+                }
             }
         }
     }

@@ -199,35 +199,6 @@ fn channel_name(input: &str) -> std::result::Result<Option<String>, String> {
     }
 }
 
-/// Uso de procesador de NoOBS (en % del equipo entero, como el Administrador de tareas),
-/// medido como mucho una vez por segundo para que el número no baile.
-#[derive(Default)]
-struct CpuMeter {
-    last: Option<(std::time::Instant, u64)>,
-    value: Option<f32>,
-}
-
-impl CpuMeter {
-    fn sample(&mut self) -> Option<f32> {
-        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
-        let now = std::time::Instant::now();
-        if self.last.is_some_and(|(t, _)| now.duration_since(t).as_millis() < 1000) {
-            return self.value;
-        }
-        let (mut a, mut b, mut kernel, mut user) = Default::default();
-        unsafe { GetProcessTimes(GetCurrentProcess(), &mut a, &mut b, &mut kernel, &mut user) }.ok()?;
-        let ticks = |f: FILETIME| (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64;
-        let busy = ticks(kernel) + ticks(user);
-        if let Some((t, prev)) = self.last {
-            let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f32;
-            let wall = now.duration_since(t).as_secs_f32() * 10_000_000.0;
-            self.value = Some((busy.saturating_sub(prev) as f32 / wall / cores * 100.0).clamp(0.0, 100.0));
-        }
-        self.last = Some((now, busy));
-        self.value
-    }
-}
-
 /// Una alerta contada en el panel de chat.
 fn alert_text(event: &str, user: &str, meta: &serde_json::Value) -> String {
     let n = |k: &str| meta[k].as_u64().unwrap_or(0);
@@ -517,7 +488,7 @@ struct App {
     /// Tamaño del lienzo que se editaba en la última colocación (al pasar a una escena
     /// vertical la vista previa cambia de forma).
     edit_canvas: Cell<(u32, u32)>,
-    cpu: RefCell<CpuMeter>,
+    cpu: RefCell<crate::report::CpuMeter>,
     /// Grabar o parar en marcha en otro hilo: encender el codificador o cerrar el MP4
     /// tarda, y la ventana no debe quedarse congelada mientras tanto.
     record_job: Option<RecordJob>,
@@ -2499,7 +2470,7 @@ pub fn run() -> Result<()> {
         chat_pending: RefCell::new(String::new()),
         mixer_hidden: Cell::new(0),
         edit_canvas: Cell::new((0, 0)),
-        cpu: RefCell::new(CpuMeter::default()),
+        cpu: RefCell::new(crate::report::CpuMeter::default()),
         record_job: None,
         chat_out: crate::chat_send::ChatSender::start(engine.config().chat.clone()),
         css_done: crossbeam_channel::unbounded(),
