@@ -194,6 +194,9 @@ pub fn run(args: &[String]) -> Result<()> {
         use std::sync::atomic::Ordering::Relaxed;
         log::info!("final {}: {} kB, {} descartados, {} reconexiones", s.name, s.bytes_sent.load(Relaxed) / 1000, s.dropped_frames.load(Relaxed), s.reconnects.load(Relaxed));
     }
+    for a in engine.audio_input_status() {
+        log::info!("final audio «{}»: {} reaperturas, {}", a.name, a.reopens, a.failure.as_deref().unwrap_or("capturando"));
+    }
     engine.shutdown();
     for (name, p) in &peaks {
         let db = if *p > 0.0 { 20.0 * p.log10() } else { f32::NEG_INFINITY };

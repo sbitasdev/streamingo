@@ -73,6 +73,16 @@ pub struct Stats {
     pub frame_ms_peak: f64,
 }
 
+/// Estado de una entrada de audio (ver `Engine::audio_input_status`).
+#[derive(Clone, Debug)]
+pub struct AudioInputStatus {
+    pub name: String,
+    /// Por qué no captura ahora mismo (None = captura bien).
+    pub failure: Option<String>,
+    /// Veces que se ha reabierto sola (dispositivo que vuelve, predeterminado que cambia).
+    pub reopens: u32,
+}
+
 /// Codificador y reparto activos (mientras se emite o se graba).
 struct Session {
     encoder: Option<VideoEncoder>,
@@ -128,6 +138,8 @@ struct Inner {
     monitor_separate: AtomicBool,
     /// Para qué salida se miró `monitor_separate` (no se vuelve a preguntar si no cambia).
     monitor_checked: Mutex<Option<Option<String>>>,
+    /// Cambios de la salida predeterminada ya atendidos (ver `audio::default_generation`).
+    render_default_seen: AtomicU64,
     compositor: Mutex<Compositor>,
     /// Modo estudio: la escena en programa (la que sale). `config.current_scene` pasa a
     /// ser la de la vista previa, la que se edita. None = modo normal (las dos son la misma).
@@ -193,6 +205,7 @@ fn db_to_gain(db: f32) -> f32 {
 
 impl Engine {
     pub fn start(config: Config) -> Result<Self> {
+        crate::fault::init();
         crate::encoder::startup()?;
         let gpu = Gpu::new()?;
         let compositor = Compositor::new(&gpu, config.video.width, config.video.height)?;
@@ -437,6 +450,18 @@ impl Engine {
     /// Nivel de pico reciente de cada entrada de audio (0–1).
     pub fn audio_levels(&self) -> Vec<(String, f32)> {
         self.inner.audio.lock().iter().map(|(n, s)| (n.clone(), f32::from_bits(s.buffer.peak.load(Ordering::Relaxed)))).collect()
+    }
+
+    /// Cómo está cada entrada de audio: si ahora mismo no captura (da silencio) y por qué
+    /// (micro desconectado, programa cerrado…), y cuántas veces se ha reabierto sola. La
+    /// interfaz puede marcar en el mezclador las que fallan.
+    pub fn audio_input_status(&self) -> Vec<AudioInputStatus> {
+        self.inner
+            .audio
+            .lock()
+            .iter()
+            .map(|(n, s)| AudioInputStatus { name: n.clone(), failure: s.buffer.failure.lock().clone(), reopens: s.buffer.reopens.load(Ordering::Relaxed) })
+            .collect()
     }
 
     pub fn set_audio_muted(&self, input: &str, muted: bool) -> Result<()> {
@@ -870,6 +895,20 @@ impl Inner {
         }
     }
 
+    /// Si cambió la salida predeterminada (cascos ↔ altavoces), la captura del escritorio y la
+    /// escucha ya se reabren solas en la nueva; aquí se vuelve a mirar si la salida de escucha
+    /// sigue siendo distinta de la predeterminada (si pasa a ser la misma, escuchar el
+    /// escritorio se oiría a sí mismo).
+    fn follow_default_output(&self) {
+        let now = audio::default_generation(true) as u64;
+        if self.render_default_seen.swap(now, Ordering::Relaxed) == now {
+            return;
+        }
+        *self.monitor_checked.lock() = None;
+        self.apply_audio_settings();
+        log::info!("audio: ha cambiado la salida predeterminada; la escucha {} es aparte", if self.monitor_separate.load(Ordering::Relaxed) { "sí" } else { "no" });
+    }
+
     /// Mira si la salida de escucha es distinta de la predeterminada (cuesta preguntar a
     /// Windows: solo al cambiar el audio).
     fn refresh_monitor_separate(&self) {
@@ -1124,6 +1163,7 @@ impl Inner {
             if last_retry.elapsed() > Duration::from_secs(2) {
                 last_retry = Instant::now();
                 self.open_missing_sources();
+                self.follow_default_output();
             }
             let t = Instant::now();
             if let Err(e) = self.tick(&mut last_sig) {
