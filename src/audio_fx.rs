@@ -267,7 +267,7 @@ mod tests {
         let mono: Vec<f32> = original.iter().step_by(CHANNELS).map(|v| v * 32768.0).collect();
         let mut expected = Vec::new();
         let mut out = vec![0f32; DENOISE_FRAME];
-        for block in mono.chunks_exact(DENOISE_FRAME) {
+        for block in mono.as_chunks::<DENOISE_FRAME>().0 {
             state.process_frame(&mut out, block);
             expected.extend(out.iter().map(|v| v / 32768.0));
         }

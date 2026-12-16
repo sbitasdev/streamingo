@@ -40,9 +40,8 @@ pub struct RtmpUrl {
 /// token u otra cadena en su lugar (pasó con una clave importada de OBS).
 pub fn twitch_key_warning(name: &str, url: &str, key: &str) -> Option<String> {
     let key = key.trim();
-    (url.contains("twitch.tv") && !key.is_empty() && !key.starts_with("live_")).then(|| {
-        format!("La clave de «{name}» no empieza por live_, como las claves de emisión de Twitch. Cópiala de dashboard.twitch.tv → Ajustes → Emisión.")
-    })
+    (url.contains("twitch.tv") && !key.is_empty() && !key.starts_with("live_"))
+        .then(|| format!("La clave de «{name}» no empieza por live_, como las claves de emisión de Twitch. Cópiala de dashboard.twitch.tv → Ajustes → Emisión."))
 }
 
 pub fn parse_url(server: &str) -> Result<RtmpUrl> {
