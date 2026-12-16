@@ -139,6 +139,10 @@ porque, lanzado desde PowerShell, la salida de una app de ventana se pierde.
     leyendo la barra desde fuera: el aviso del micro sale a los 4 s y se va a los 10 s, y el de la imagen congelada sale
     a los 12 s. La grabación y el destino caídos solo están cubiertos por tests: arrancarlos desde fuera necesita la
     contraseña de obs-websocket.
+  - ✅ **Parar nunca se cuelga (2026-12-16):** las esperas a los hilos de destino, mezclador, codificador y reparto
+    tienen límite (`threads::join_timeout`, de 3 a 5 s); si uno se atasca, se suelta y queda en el registro. *Probado*
+    contra `noobs sink --kbps 10`, un servidor que apenas lee: el hilo del destino seguía bloqueado escribiendo, y la
+    parada terminó a los 5 s en vez de quedarse esperando para siempre.
   - **Lo que expone el motor** (para otras vistas): `Engine::audio_input_status()` (entrada que falla y por qué, y cuántas
     veces se reabrió), `Engine::gpu_lost()` (cartel bien visible), `Engine::recording_failure()` (la grabación sigue
     «encendida» pero ya no crece) y `DestStatus::failure` (hoy la interfaz enseña «parado»; debería decir «caído» y

@@ -169,7 +169,8 @@ impl Broadcaster {
         self.stop.store(true, Ordering::Relaxed);
         for w in &mut self.workers {
             if let Some(t) = w.thread.take() {
-                let _ = t.join();
+                // Un servidor que no contesta no debe colgar el botón de parar.
+                crate::threads::join_timeout(t, Duration::from_secs(5), &format!("destino {}", w.status.name));
             }
         }
     }

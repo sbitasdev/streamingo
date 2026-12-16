@@ -43,6 +43,7 @@ mod slides;
 mod sources;
 mod text;
 mod theme;
+mod threads;
 mod transition;
 mod ui;
 mod update;

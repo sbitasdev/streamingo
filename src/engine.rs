@@ -811,7 +811,7 @@ impl Engine {
         self.stop_recording();
         self.inner.stop.store(true, Ordering::Relaxed);
         if let Some(t) = self.thread.lock().take() {
-            let _ = t.join();
+            crate::threads::join_timeout(t, Duration::from_secs(5), "vídeo");
         }
         self.inner.audio.lock().clear();
         self.inner.sources.write().clear();
@@ -1459,7 +1459,7 @@ impl Inner {
             e.stop();
         }
         if let Some(r) = v.router.take() {
-            let _ = r.join();
+            crate::threads::join_timeout(r, Duration::from_secs(5), "reparto vertical");
         }
         log::info!("emisión vertical detenida");
     }
@@ -1618,7 +1618,7 @@ impl Inner {
         s.stop_audio.store(true, Ordering::Relaxed);
         let t = Instant::now();
         if let Some(m) = s.mixer.take() {
-            let _ = m.join();
+            crate::threads::join_timeout(m, Duration::from_secs(3), "mezclador");
         }
         let mixer_ms = t.elapsed().as_millis();
         let t = Instant::now();
@@ -1628,7 +1628,7 @@ impl Inner {
         let encoder_ms = t.elapsed().as_millis();
         let t = Instant::now();
         if let Some(r) = s.router.take() {
-            let _ = r.join();
+            crate::threads::join_timeout(r, Duration::from_secs(5), "reparto");
         }
         log::info!("tiempos: end_session_if_idle: mezclador {mixer_ms} ms, encoder.stop {encoder_ms} ms, reparto {} ms", t.elapsed().as_millis());
     }

@@ -285,7 +285,7 @@ impl VideoEncoder {
     pub fn stop(mut self) {
         let _ = self.tx.send(Input::Stop);
         if let Some(t) = self.thread.take() {
-            let _ = t.join();
+            crate::threads::join_timeout(t, std::time::Duration::from_secs(5), "codificador");
         }
     }
 }
