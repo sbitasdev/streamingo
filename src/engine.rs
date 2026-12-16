@@ -678,6 +678,7 @@ impl Engine {
                     bytes_sent: s.bytes_sent.load(Ordering::Relaxed),
                     dropped_frames: s.dropped_frames.load(Ordering::Relaxed),
                     reconnects: s.reconnects.load(Ordering::Relaxed),
+                    failure: s.failure.lock().clone(),
                 })
                 .collect();
             b.stop();

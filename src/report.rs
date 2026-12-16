@@ -52,6 +52,8 @@ pub struct DestSummary {
     pub bytes_sent: u64,
     pub dropped_frames: u64,
     pub reconnects: u64,
+    /// Si su hilo cayó por un fallo inesperado, el porqué.
+    pub failure: Option<String>,
 }
 
 /// Lo que se va acumulando durante la sesión.
@@ -165,6 +167,9 @@ pub fn render(started: &str, elapsed: Duration, target_fps: u32, t: &Totals, des
         if d.reconnects > 0 {
             problems.push(format!("{} se reconectó {} veces", d.name, d.reconnects));
         }
+        if let Some(f) = &d.failure {
+            problems.push(format!("{} dejó de enviar por un fallo inesperado ({f})", d.name));
+        }
     }
     if dests.is_empty() {
         out.push_str("  (ninguno)\n");
@@ -234,7 +239,7 @@ mod tests {
     use super::*;
 
     fn dest(dropped: u64, reconnects: u64) -> DestSummary {
-        DestSummary { name: "Twitch".into(), state: "en directo".into(), bytes_sent: 450_000_000, dropped_frames: dropped, reconnects }
+        DestSummary { name: "Twitch".into(), state: "en directo".into(), bytes_sent: 450_000_000, dropped_frames: dropped, reconnects, failure: None }
     }
 
     #[test]
@@ -282,6 +287,15 @@ mod tests {
         assert!(r.contains("se reconectó 2 veces"), "{r}");
         assert!(r.contains("hasta 3500 kbps"), "{r}");
         assert!(r.contains("posible fuga"), "{r}");
+    }
+
+    #[test]
+    fn destino_caido_es_un_aviso() {
+        let t = Totals { samples: 60, fps_sum: 60.0 * 60.0, fps_min: Some(60.0), kbps_target: 6000, ..Default::default() };
+        let caido = DestSummary { failure: Some("índice fuera de rango".into()), ..dest(0, 0) };
+        let r = render("x", Duration::from_secs(60), 60, &t, &[caido]);
+        assert!(r.contains("Resultado: 1 aviso(s)"), "{r}");
+        assert!(r.contains("Twitch dejó de enviar por un fallo inesperado (índice fuera de rango)"), "{r}");
     }
 
     #[test]
