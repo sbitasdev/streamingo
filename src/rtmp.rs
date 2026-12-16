@@ -398,7 +398,8 @@ impl RtmpClient {
         let sid = self.stream_id;
         self.command(sid, "publish", &[Amf::Null, Amf::str(key), Amf::str("live")])?;
         self.io.flush()?;
-        let status = self.wait_reply(None).context("publish")?;
+        // Twitch, Kick y YouTube no contestan si la clave no vale: cierran la conexión.
+        let status = self.wait_reply(None).context("el servidor cerró la conexión al publicar; casi siempre es la clave de emisión, que no es válida o ha caducado")?;
         let info = status.get(3);
         let level = info.and_then(|i| i.get("level")).and_then(Amf::as_str).unwrap_or("");
         let code = info.and_then(|i| i.get("code")).and_then(Amf::as_str).unwrap_or("");

@@ -4,6 +4,8 @@
 //!   noobs run --secs 30 --rtmp rtmp://127.0.0.1:1935/app        (clave en NOOBS_STREAM_KEY)
 //!   noobs run --chat-demo           (chat en pantalla con mensajes de ejemplo, para ver el estilo)
 //!   noobs run --record-cycles 5 --record-dir carpeta   (graba, pausa, reanuda y para N veces, midiendo)
+//!   noobs run --config prueba.json --secs 600 --destino Twitch --bandwidthtest
+//!       (emite a un destino guardado con su clave cifrada; en Twitch, sin salir en directo)
 
 use crate::config::Config;
 use crate::engine::Engine;
@@ -25,6 +27,8 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut replay = false;
     let mut cycles = 0u32;
     let mut record_dir = None;
+    let mut saved_dests: Vec<String> = Vec::new();
+    let mut bandwidthtest = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().cloned().with_context(|| format!("falta el valor de {a}"));
@@ -46,6 +50,10 @@ pub fn run(args: &[String]) -> Result<()> {
             // Mide cuánto tardan Grabar/Pausa/Reanudar/Parar (los tiempos van al registro).
             "--record-cycles" => cycles = val()?.parse()?,
             "--record-dir" => record_dir = Some(val()?),
+            // Un destino de «Claves y destinos» (su URL y su clave guardada; la clave no se muestra).
+            "--destino" => saved_dests.push(val()?),
+            // Twitch recibe la emisión pero no la publica (se ve en inspector.twitch.tv).
+            "--bandwidthtest" => bandwidthtest = true,
             other => anyhow::bail!("opción desconocida: {other}"),
         }
     }
@@ -53,6 +61,7 @@ pub fn run(args: &[String]) -> Result<()> {
         Some(p) => Config::load_from(std::path::Path::new(p))?,
         None => Config::load()?,
     };
+    let saved = saved_destinations(&saved_dests, bandwidthtest)?;
     if let Some(d) = record_dir {
         cfg.recording.folder = d;
     }
@@ -94,6 +103,9 @@ pub fn run(args: &[String]) -> Result<()> {
             engine.start_vertical_with(mk(&rtmp_vertical))?;
         }
     }
+    if !saved.is_empty() {
+        engine.start_with_destinations(saved)?;
+    }
     if record {
         println!("Grabando en {}", engine.start_recording()?);
     }
@@ -128,6 +140,21 @@ pub fn run(args: &[String]) -> Result<()> {
                 None => peaks.push((name, level)),
             }
         }
+        let el = start.elapsed().as_secs();
+        if el > 0 && el.is_multiple_of(30) && start.elapsed().subsec_millis() < 250 {
+            for s in engine.stream_statuses() {
+                use std::sync::atomic::Ordering::Relaxed;
+                // También al registro: lanzado desde PowerShell, la salida de una app de ventana se pierde.
+                log::info!(
+                    "[{el:>4} s] {}: {:?}, {} kbps de media, {} descartados, {} reconexiones",
+                    s.name,
+                    s.state.lock(),
+                    s.bytes_sent.load(Relaxed) * 8 / 1000 / el,
+                    s.dropped_frames.load(Relaxed),
+                    s.reconnects.load(Relaxed)
+                );
+            }
+        }
         if !switched && start.elapsed() > Duration::from_secs(secs / 2) {
             switched = true;
             if let Some(s) = &scene_after {
@@ -153,16 +180,46 @@ pub fn run(args: &[String]) -> Result<()> {
         println!("Grabación: {p}");
     }
     for s in engine.stream_statuses() {
-        println!("{}: {} kB, {} descartados", s.name, s.bytes_sent.load(std::sync::atomic::Ordering::Relaxed) / 1000, s.dropped_frames.load(std::sync::atomic::Ordering::Relaxed));
+        use std::sync::atomic::Ordering::Relaxed;
+        log::info!("final {}: {} kB, {} descartados, {} reconexiones", s.name, s.bytes_sent.load(Relaxed) / 1000, s.dropped_frames.load(Relaxed), s.reconnects.load(Relaxed));
     }
     engine.shutdown();
     for (name, p) in &peaks {
         let db = if *p > 0.0 { 20.0 * p.log10() } else { f32::NEG_INFINITY };
         println!("Audio «{name}»: pico {db:.1} dBFS");
     }
-    println!(
+    log::info!(
         "Motor: {:.1} fps, {} frames dibujados, {} sin cambios (no redibujados), último dibujo {:.2} ms, {} descartados por el codificador",
         stats.fps, stats.frames_rendered, stats.frames_skipped_unchanged, stats.render_ms, stats.encoder_dropped
     );
     Ok(())
+}
+
+/// Destinos guardados del usuario (URL de su configuración y clave cifrada), por nombre.
+/// Con `bandwidthtest`, los de Twitch emiten en modo prueba: no salen en directo.
+fn saved_destinations(names: &[String], bandwidthtest: bool) -> Result<Vec<Destination>> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let user = Config::load()?;
+    let secrets = crate::secrets::Secrets::load()?;
+    names
+        .iter()
+        .map(|n| {
+            let d = user.destinations.iter().find(|d| d.name.eq_ignore_ascii_case(n)).with_context(|| format!("no hay ningún destino «{n}» en Claves y destinos"))?;
+            let mut key = secrets.get(&d.name).with_context(|| format!("«{}» no tiene clave guardada", d.name))?.to_owned();
+            let twitch = d.url.contains("twitch.tv");
+            if twitch && !key.starts_with("live_") {
+                println!("Aviso: la clave de «{}» no empieza por live_; las de Twitch sí (dashboard.twitch.tv → Ajustes → Emisión)", d.name);
+            }
+            if bandwidthtest {
+                anyhow::ensure!(twitch, "«{}» no es Twitch: solo Twitch tiene modo prueba (bandwidthtest)", d.name);
+                if !key.contains("bandwidthtest") {
+                    key.push_str(if key.contains('?') { "&bandwidthtest=true" } else { "?bandwidthtest=true" });
+                }
+            }
+            println!("Destino «{}» → {}{}", d.name, d.url, if bandwidthtest { " (modo prueba, no sale en directo)" } else { "" });
+            Ok(Destination { name: d.name.clone(), url: d.url.clone(), key })
+        })
+        .collect()
 }
