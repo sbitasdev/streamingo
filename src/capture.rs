@@ -38,10 +38,13 @@ pub struct Capture {
     pub latest: Arc<Mutex<Latest>>,
     session: GraphicsCaptureSession,
     pool: Direct3D11CaptureFramePool,
+    /// La ventana capturada (None si es un monitor u otro elemento): se mira si sigue existiendo.
+    window: Option<HWND>,
 }
 
 impl Capture {
     pub fn start(gpu: &Gpu, target: Target) -> Result<Self> {
+        let window = if let Target::Window(w) = &target { Some(*w) } else { None };
         let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
         let item: GraphicsCaptureItem = unsafe {
             match target {
@@ -94,7 +97,14 @@ impl Capture {
         }))?;
         session.StartCapture()?;
         log::info!("captura iniciada ({}x{})", size.Width, size.Height);
-        Ok(Self { latest, session, pool })
+        Ok(Self { latest, session, pool, window })
+    }
+
+    /// Si la ventana capturada se cerró. Al cerrarse (p. ej. la de la partida, que se cierra y
+    /// se abre en cada una) la captura se quedaría con el último frame para siempre. (El aviso
+    /// `Closed` de la captura no llega en la práctica: se pregunta a Windows directamente.)
+    pub fn is_closed(&self) -> bool {
+        self.window.is_some_and(|w| !unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(w)) }.as_bool())
     }
 }
 

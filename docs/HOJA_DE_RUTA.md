@@ -147,8 +147,10 @@ porque, lanzado desde PowerShell, la salida de una app de ventana se pierde.
     veces se reabrió), `Engine::gpu_lost()` (cartel bien visible), `Engine::recording_failure()` (la grabación sigue
     «encendida» pero ya no crece) y `DestStatus::failure` (hoy la interfaz enseña «parado»; debería decir «caído» y
     por qué).
-  - **Queda:** recrear la GPU en caliente tras un TDR (diseño abajo); una ventana capturada que se cierra se queda con
-    el último frame y no se vuelve a buscar (`capture.rs`); ~~el informe de sesión podría contar las reaperturas~~ (hecho: el informe dice qué entrada de audio se reabrió y
+  - **Queda:** recrear la GPU en caliente tras un TDR (diseño abajo); ~~una ventana capturada que se cierra se queda con
+    el último frame~~ (hecho: cada 2 s se mira si la ventana sigue existiendo; si no, la fuente se cierra y se busca de
+    nuevo. *Probado* con una ventana que se cierra y vuelve 5 s después: detectado en el mismo segundo y capturada otra
+    vez 1 s después de reaparecer. El aviso `Closed` de la captura de Windows no llegaba); ~~el informe de sesión podría contar las reaperturas~~ (hecho: el informe dice qué entrada de audio se reabrió y
     cuántas veces durante la sesión; probado con `micro@8+2`: «Micro se reabrió 1 vez»).
     También: **dos NoOBS a la vez comparten la carpeta de WebView2** (`%LOCALAPPDATA%\NoOBS\WebView2`) y WebView2
     reutiliza el navegador del primero, así que el segundo no tiene proceso hijo y su «Sonido web» queda en silencio

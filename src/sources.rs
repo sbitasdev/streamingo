@@ -23,12 +23,21 @@ use windows::core::{HSTRING, Interface};
 pub trait VideoSource: Send + Sync {
     /// Último frame y su número de frame.
     fn frame(&self) -> Option<(ID3D11Texture2D, u64)>;
+    /// Lo que mostraba ya no existe (una ventana que se cerró): el motor la cierra y la vuelve a
+    /// buscar cada 2 s, como cualquier fuente que no está disponible.
+    fn ended(&self) -> bool {
+        false
+    }
 }
 
 impl VideoSource for Capture {
     fn frame(&self) -> Option<(ID3D11Texture2D, u64)> {
         let l = self.latest.lock();
         l.texture.clone().map(|t| (t, l.frame_id))
+    }
+
+    fn ended(&self) -> bool {
+        self.is_closed()
     }
 }
 

@@ -1146,6 +1146,14 @@ impl Inner {
             let kinds = self.opened_kinds.lock();
             self.sources.write().retain(|name, _| cfg.sources.iter().any(|s| &s.name == name && kinds.get(name) == Some(&s.kind)));
         }
+        // Ventanas capturadas que se cerraron: fuera, y se buscan de nuevo justo abajo.
+        self.sources.write().retain(|name, src| {
+            let ended = src.ended();
+            if ended {
+                log::info!("la ventana de «{name}» se cerró: se buscará de nuevo hasta que vuelva");
+            }
+            !ended
+        });
         for s in &cfg.sources {
             // Una escena como fuente no se abre: se dibujan sus elementos (ver scene_items).
             if self.sources.read().contains_key(&s.name) || lazy(s) || matches!(s.kind, SourceKind::Scene { .. }) {
