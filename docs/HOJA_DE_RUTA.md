@@ -23,7 +23,7 @@ prototipo muy completo, no un producto.
 |---|---|
 | ~~Sin integración continua~~ | Hecho: `.github/workflows/ci.yml` (formato, clippy sin avisos y tests en Windows). |
 | Medidas poco fiables en `noobs run` | El nivel de audio era el del último paquete y escondía los sonidos cortos (ya corregido). Hace falta un pico real por entrada. |
-| `src/ui.rs` tiene 4851 líneas | Casi una cuarta parte del código está en un solo archivo. Cualquier cambio de interfaz choca con todo lo demás. |
+| ~~`src/ui.rs` tiene 4851 líneas~~ | Hecho: partido en 11 módulos en `src/ui/` (el mayor, `mod.rs`, con 1092 líneas). |
 | ~~285 `unwrap()`~~ | Revisado: casi todos son de tests. En los hilos críticos hay 31 y todos están protegidos (el valor se acaba de rellenar o la llamada de D3D/WIC acaba de salir bien). |
 | ~~Elección del codificador~~ | Ya estaba resuelto desde el 10-12 (se prueba primero el de la gráfica del lienzo); los 58 avisos eran anteriores. Ahora el registro dice qué gráfica dibuja. |
 | La distribución depende de git y cargo | La autoactualización hace `git fetch` y compila. Solo funciona en el PC de quien desarrolla. |
@@ -103,8 +103,11 @@ porque, lanzado desde PowerShell, la salida de una app de ventana se pierde.
   Pendiente solo si aparece un equipo con dos gráficas del mismo fabricante (habría que comparar el LUID).
 - Recuperarse sin cortar la emisión cuando se desconecta la cámara o el micro, cambia la salida de audio o se
   reinicia el controlador de la GPU (TDR).
-- Partir `ui.rs` en módulos (`ui/escenas.rs`, `ui/fuentes.rs`, `ui/mezclador.rs`, `ui/chat.rs`, `ui/emision.rs`,
-  `ui/vista_previa.rs`) sin cambiar el comportamiento.
+- ✅ Partir `ui.rs` en módulos, sin cambiar el comportamiento: `mod.rs` (ventana y estado), `fuentes`, `emision`,
+  `vista_previa`, `paneles`, `mezclador`, `chat`, `dialogos`, `escenas`, `atajos` y `actualizacion`.
+- **Aviso para quien pruebe:** con dos NoOBS abiertos a la vez (por ejemplo, la prueba de aguante y otra prueba),
+  comparten el proceso de WebView2 porque usan la misma carpeta de perfil, y el audio web del segundo no se captura. No
+  afecta al uso normal, pero las medidas de audio web se toman con un solo NoOBS abierto.
 
 ### Fase 3 — Producto distribuible (semanas 4–6)
 - **Distribución sin git ni cargo:** binario firmado en GitHub Releases, con instalador (MSIX o Inno Setup) y
