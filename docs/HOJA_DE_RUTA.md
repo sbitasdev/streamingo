@@ -153,7 +153,8 @@ porque, lanzado desde PowerShell, la salida de una app de ventana se pierde.
     reutiliza el navegador del primero, así que el segundo no tiene proceso hijo y su «Sonido web» queda en silencio
     (pasa con o sin esta rama: medido −inf con la versión anterior mientras corría la prueba de aguante, y −12,0 dBFS
     en los dos casos con una carpeta aparte). Afecta a las pruebas con `noobs run` junto a otra instancia; arreglo
-    posible en `web.rs`: una carpeta por proceso si la principal está en uso.
+    posible en `web.rs`: una carpeta por proceso si la principal está en uso. ✅ Hecho: cada NoOBS coge un hueco
+    (`WebView2`, `WebView2-2`…); probado con dos `noobs run` a la vez, el segundo midió el pitido a −12,0 dBFS.
   - **Corregido tras unirla:** la parada se colgaba por un interbloqueo que metió el commit del informe (se tomaba
     dos veces el mismo cerrojo). Lección: repetir la prueba de parada tras cada cambio en `stop_stream`.
   - **Diseño de la recuperación completa del TDR:** lo que no depende de la GPU ya sobrevive (mezclador, `Outputs` con

@@ -79,9 +79,38 @@ fn wv_err(e: webview2_com::Error) -> anyhow::Error {
     anyhow!("WebView2: {e:?}")
 }
 
+/// Carpeta de datos de WebView2. Dos NoOBS con la misma carpeta comparten el navegador: las
+/// páginas del segundo cuelgan del primero y su sonido no se captura (la captura es por árbol
+/// de procesos). Así que cada NoOBS abierto coge un hueco libre: el primero, `WebView2`; los
+/// demás, `WebView2-2`, `WebView2-3`… Los huecos se reutilizan, no se acumulan carpetas.
 fn user_data_folder() -> String {
-    let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
-    format!("{base}\\NoOBS\\WebView2")
+    static FOLDER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    FOLDER
+        .get_or_init(|| {
+            let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
+            let slot = claim_slot(|n| {
+                use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+                use windows::Win32::System::Threading::CreateMutexW;
+                // El mutex con nombre vive mientras viva el proceso (no se cierra a propósito).
+                let name = windows::core::HSTRING::from(format!("Local\\NoOBS-WebView2-{n}"));
+                let m = unsafe { CreateMutexW(None, false, &name) };
+                m.is_ok() && unsafe { GetLastError() } != ERROR_ALREADY_EXISTS
+            });
+            if slot != 1 {
+                log::info!("hay otro NoOBS abierto: las fuentes web usan la carpeta WebView2-{slot}");
+            }
+            folder_for(&base, slot)
+        })
+        .clone()
+}
+
+/// El primer hueco (1..=8) que `free` consigue coger; si están todos, el 1.
+fn claim_slot(mut free: impl FnMut(u32) -> bool) -> u32 {
+    (1..=8).find(|&n| free(n)).unwrap_or(1)
+}
+
+fn folder_for(base: &str, slot: u32) -> String {
+    if slot == 1 { format!("{base}\\NoOBS\\WebView2") } else { format!("{base}\\NoOBS\\WebView2-{slot}") }
 }
 
 impl WebSource {
@@ -268,5 +297,19 @@ fn host(gpu: &Gpu, url: &str, width: u32, height: u32, css: Option<&str>, captur
         let item = GraphicsCaptureItem::CreateFromVisual(&visual)?;
         *capture.lock() = Some(Capture::start(gpu, Target::Item(item))?);
         Ok(Hosted { controller, webview, url: url.to_owned(), failed, _composition: composition, _target: target, _queue: queue, hwnd })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cada_noobs_coge_un_hueco_de_webview2() {
+        assert_eq!(claim_slot(|_| true), 1);
+        assert_eq!(claim_slot(|n| n > 2), 3);
+        assert_eq!(claim_slot(|_| false), 1);
+        assert_eq!(folder_for("C:\\L", 1), "C:\\L\\NoOBS\\WebView2");
+        assert_eq!(folder_for("C:\\L", 2), "C:\\L\\NoOBS\\WebView2-2");
     }
 }
