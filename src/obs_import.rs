@@ -734,6 +734,7 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
         };
         if !server.is_empty() {
             if let Some(k) = st["key"].as_str().filter(|k| !k.is_empty()) {
+                obs.warnings.extend(crate::rtmp::twitch_key_warning(&name, &server, k));
                 keys.push((name.clone(), server.clone(), k.to_owned()));
             }
             cfg.destinations.push(DestinationConfig { name, url: server, enabled: true, vertical: false });
@@ -750,6 +751,7 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
             }
             let server = &with_app(server);
             if let Some(k) = o["stream_key"].as_str().or(o["key"].as_str()).filter(|k| !k.is_empty()) {
+                obs.warnings.extend(crate::rtmp::twitch_key_warning(name, server, k));
                 keys.push((name.to_owned(), server.to_owned(), k.to_owned()));
             }
             cfg.destinations.push(DestinationConfig { name: name.to_owned(), url: server.to_owned(), enabled: true, vertical: false });

@@ -1829,6 +1829,7 @@ impl App {
             let got = unsafe { GetWindowTextW(h, &mut buf) } as usize;
             String::from_utf16_lossy(&buf[..got])
         };
+        let mut warnings = Vec::new();
         let result: Result<()> = (|| {
             let mut secrets = Secrets::load().unwrap_or_default();
             let cfg = self.engine.config();
@@ -1842,6 +1843,7 @@ impl App {
                 d.url = url.trim().to_owned();
                 let key = read(ID_KEY_EDIT + i);
                 if !key.trim().is_empty() {
+                    warnings.extend(crate::rtmp::twitch_key_warning(&d.name, &d.url, &key));
                     secrets.set(&d.name, &key)?;
                 }
             }
@@ -1849,6 +1851,10 @@ impl App {
             self.engine.update_config(|c| c.destinations = dests)?;
             Ok(())
         })();
+        // Se guarda igual (Twitch podría cambiar el formato), pero se avisa.
+        if result.is_ok() && !warnings.is_empty() {
+            message_box(dlg, &warnings.join("\n\n"));
+        }
         result
     }
 }

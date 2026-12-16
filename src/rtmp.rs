@@ -35,6 +35,16 @@ pub struct RtmpUrl {
     pub tc_url: String,
 }
 
+/// Aviso si la clave de un destino de Twitch no tiene la forma de una clave de emisión
+/// (`live_…`). Twitch no contesta con un error: corta la conexión, y es fácil acabar con un
+/// token u otra cadena en su lugar (pasó con una clave importada de OBS).
+pub fn twitch_key_warning(name: &str, url: &str, key: &str) -> Option<String> {
+    let key = key.trim();
+    (url.contains("twitch.tv") && !key.is_empty() && !key.starts_with("live_")).then(|| {
+        format!("La clave de «{name}» no empieza por live_, como las claves de emisión de Twitch. Cópiala de dashboard.twitch.tv → Ajustes → Emisión.")
+    })
+}
+
 pub fn parse_url(server: &str) -> Result<RtmpUrl> {
     let server = server.trim();
     let (tls, rest) = if let Some(r) = server.strip_prefix("rtmps://") {
@@ -463,6 +473,9 @@ pub(crate) mod tests {
 
     #[test]
     fn urls() {
+        assert!(twitch_key_warning("Twitch", "rtmp://live.twitch.tv/app", "abcdef0123456789abcdef01234567").is_some());
+        assert!(twitch_key_warning("Twitch", "rtmp://live.twitch.tv/app", " live_1_abc?bandwidthtest=true").is_none());
+        assert!(twitch_key_warning("Kick", "rtmps://x.global-contribute.live-video.net/app", "sk_us-west_abc").is_none());
         let u = parse_url("rtmp://live.twitch.tv/app").unwrap();
         assert_eq!((u.tls, u.host.as_str(), u.port, u.app.as_str()), (false, "live.twitch.tv", 1935, "app"));
         let k = parse_url("rtmps://abc.global-contribute.live-video.net/app/").unwrap();

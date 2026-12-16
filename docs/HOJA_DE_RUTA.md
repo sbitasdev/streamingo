@@ -59,6 +59,8 @@ Objetivo: un directo real en Twitch y Kick hecho solo con NoOBS, con OBS abierto
 - **Twitch rechaza la emisión.** Acepta `connect` y `createStream` y cierra la conexión en `publish`. La clave
   guardada en «Claves y destinos» (importada de OBS) no tiene la forma de una clave de emisión de Twitch (`live_…`).
   Hay que poner la clave actual a mano. Ahora el error lo dice claramente, en vez de «failed to fill whole buffer».
+  El importador lee el campo correcto (`settings.key` del perfil activo), así que la clave mala venía de OBS o de otro
+  perfil. NoOBS avisa ahora al importar, al guardar y en `noobs run` si una clave de Twitch no empieza por `live_`.
 - ~~El audio de las fuentes web no se captura~~ **Falsa alarma:** el audio web funciona. `noobs run` medía el nivel
   mirando solo el último paquete cada 250 ms, y con pitidos cortos casi nunca los veía. Ahora mira cada 10 ms. Lección
   para el equipo: antes de declarar un fallo, comprobar que la medida es fiable.

@@ -256,7 +256,7 @@ fn text_mask(text: &str, style: &crate::text::TextStyle, w: u32, h: u32, calc: b
             let _ = GdiFlush();
             let px = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
             // Blanco sobre negro con suavizado en grises: cualquier canal sirve; el mayor.
-            let mask = px.chunks_exact(4).map(|p| p[0].max(p[1]).max(p[2])).collect();
+            let mask = px.as_chunks::<4>().0.iter().map(|p| p[0].max(p[1]).max(p[2])).collect();
             SelectObject(dc, old_bmp);
             let _ = DeleteObject(bmp.into());
             Ok(mask)

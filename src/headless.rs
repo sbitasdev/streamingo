@@ -212,8 +212,8 @@ fn saved_destinations(names: &[String], bandwidthtest: bool) -> Result<Vec<Desti
             let d = user.destinations.iter().find(|d| d.name.eq_ignore_ascii_case(n)).with_context(|| format!("no hay ningún destino «{n}» en Claves y destinos"))?;
             let mut key = secrets.get(&d.name).with_context(|| format!("«{}» no tiene clave guardada", d.name))?.to_owned();
             let twitch = d.url.contains("twitch.tv");
-            if twitch && !key.starts_with("live_") {
-                println!("Aviso: la clave de «{}» no empieza por live_; las de Twitch sí (dashboard.twitch.tv → Ajustes → Emisión)", d.name);
+            if let Some(w) = crate::rtmp::twitch_key_warning(&d.name, &d.url, &key) {
+                println!("Aviso: {w}");
             }
             if bandwidthtest {
                 anyhow::ensure!(twitch, "«{}» no es Twitch: solo Twitch tiene modo prueba (bandwidthtest)", d.name);
