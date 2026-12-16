@@ -70,8 +70,10 @@ Objetivo: un directo real en Twitch y Kick hecho solo con NoOBS, con OBS abierto
   sesiones de Claude (configuración, claves y el chat con el aspecto de SSN del 14-12) se quedó en esa copia. **El
   NoOBS que abre el usuario no lo tiene.** La clave que rechazó Twitch era la de esa copia, no la del usuario.
   Regla: para probar con la configuración o las claves reales, lanzar NoOBS desde la terminal del usuario
-  (`run_in_terminal`), no con Bash ni PowerShell de la sesión. Queda pendiente comparar las dos configuraciones y
-  pasar a la real lo que falte.
+  (`run_in_terminal`), no con Bash ni PowerShell de la sesión. Comparadas las dos configuraciones: la real tenía los 3
+  chats en pantalla aún en Social Stream Ninja (ya retirado) y los canales de chat vacíos. Se pasaron el chat propio de
+  NoOBS (`127.0.0.1:4466/chat`, con su CSS) y los canales `sbitas`, con copia en `config.json.antes-chat-noobs-20261216`.
+  En lo demás (atajos, transición) la real ya estaba más al día y no se tocó.
 
 **Prueba 1.1 superada (2026-12-16, 14:34–14:44):** con la clave real del usuario, lanzada desde su terminal, Twitch
 aceptó la emisión (`NetStream.Publish.Start`, NVENC a 1920x1080, 60 fps y 6000 kbps). Fueron 10 minutos sin ningún
