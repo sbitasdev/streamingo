@@ -668,7 +668,7 @@ impl Engine {
         *outputs.broadcaster.write() = Some(b);
         *self.inner.stream_since.lock() = Some(Instant::now());
         let st = self.stats();
-        let reopens = self.audio_input_status().into_iter().map(|a| (a.name, a.reopens)).collect();
+        let reopens = self.device_reopens();
         *self.inner.report.lock() = Some(crate::report::SessionReport::start(chrono_like_now(), self.config().video.fps, &st, reopens));
         log::info!("emisión iniciada");
         self.emit(Event::StreamStarted);
@@ -681,6 +681,14 @@ impl Engine {
         Ok(())
     }
 
+    /// Reaperturas de los micros y las salidas de audio (para el informe). Los programas y las
+    /// fuentes web no cuentan: que «se abran» cuando arranca el juego o la página es lo normal.
+    fn device_reopens(&self) -> Vec<(String, u32)> {
+        let cfg = self.config();
+        let is_device = |name: &str| cfg.audio.inputs.iter().any(|i| i.name == name && matches!(i.kind, crate::config::AudioKind::Mic { .. } | crate::config::AudioKind::Desktop));
+        self.audio_input_status().into_iter().filter(|a| is_device(&a.name)).map(|a| (a.name, a.reopens)).collect()
+    }
+
     pub fn stop_stream(&self) {
         self.inner.stop_vertical();
         let b = self.inner.session.lock().as_ref().and_then(|s| s.outputs.broadcaster.write().take());
@@ -689,7 +697,7 @@ impl Engine {
             let dests: Vec<_> = b.statuses().iter().map(|s| dest_summary(s)).collect();
             b.stop();
             if let Some(r) = self.inner.report.lock().take() {
-                let reopens: Vec<_> = self.audio_input_status().into_iter().map(|a| (a.name, a.reopens)).collect();
+                let reopens = self.device_reopens();
                 let (label, text) = r.finish(&dests, &reopens);
                 let path = crate::report::save(&label, &text);
                 match &path {

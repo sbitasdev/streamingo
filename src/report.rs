@@ -200,6 +200,12 @@ impl SessionReport {
     /// Una vez por segundo, desde el bucle de vídeo.
     pub fn sample(&mut self, stats: &Stats) {
         let t = &mut self.totals;
+        // Cada tirón queda en el registro con su hora, para poder cruzarlo con lo que pasaba en
+        // el PC (una compilación, otro programa usando la gráfica…): el informe solo da totales.
+        let new_drops = stats.encoder_dropped.saturating_sub(self.encoder_dropped_start).saturating_sub(t.encoder_dropped);
+        if self.started.elapsed() >= WARMUP && (stats.fps < self.target_fps as f64 * 0.95 || stats.frame_ms_peak > 100.0 || new_drops > 0) {
+            log::warn!("tirón de vídeo: {:.1} fps, frame más lento {:.0} ms, {new_drops} frames perdidos en el codificador", stats.fps, stats.frame_ms_peak);
+        }
         // Los primeros segundos el codificador y las fuentes aún arrancan: no cuentan para los fps.
         if self.started.elapsed() >= WARMUP {
             t.samples += 1;

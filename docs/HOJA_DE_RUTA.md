@@ -51,7 +51,7 @@ Objetivo: un directo real en Twitch y Kick hecho solo con NoOBS, con OBS abierto
 | 1.3 | Multistream Twitch + Kick + grabación durante 1 hora, comprobando la sincronía en el VOD. | Usuario |
 | 1.4 | Iniciar sesión en el chat de Twitch y de Kick y escribir un mensaje. | Usuario |
 | 1.5 ✅ | Añadir un **informe de sesión**: al parar, NoOBS escribe un resumen (duración, frames perdidos por destino, reconexiones, desfase entre audio y vídeo, picos de CPU, GPU y memoria). | Equipo — *motor* |
-| 1.6 | **Prueba de aguante** automática: `noobs run` contra un receptor local durante 4 h. Se comprueba que la memoria se mantiene estable y que el desfase no crece. | Equipo — *calidad* |
+| 1.6 ✅ | **Prueba de aguante** automática: `noobs run` contra un receptor local durante 4 h. Se comprueba que la memoria se mantiene estable y que el desfase no crece. | Equipo — *calidad* |
 
 **1.5 hecho (2026-12-16):** al parar el directo, NoOBS guarda un informe en `%LOCALAPPDATA%\NoOBS\informes`
 y lo copia al registro: duración; por destino, MB enviados, kbps de media, frames descartados, reconexiones y estado
@@ -64,8 +64,14 @@ VOD acabe desincronizado. Ojo: detecta que un reloj deriva, no la sincronía per
 en un VOD. Y el uso de la gráfica por NoOBS (contadores «GPU Engine» de Windows, como el Administrador de tareas):
 en 20 s a 1080p60, 3D 0,8 % y codificador de vídeo 20 % de media. Con esto el 1.5 está completo.
 
-**1.6 en marcha (2026-12-16, desde las 17:11):** `noobs run` 4 h contra `noobs sink --descartar` (receptor local que no
-guarda nada), con la escena de prueba (web animada con sonido + tono). `noobs run` apunta la memoria cada 30 s.
+**1.6 hecha (2026-12-16, 17:11–21:11):** `noobs run` 4 h contra `noobs sink --descartar` (receptor local que no
+guarda nada), con la escena de prueba (web animada con sonido + tono). Resultado: 11 025 MB enviados a 6125 kbps de
+media, **0 frames descartados, 0 reconexiones**, 60,0 fps de media, procesador 0,3 % de media. **Memoria estable**:
+entre 195 y 217 MB durante las 4 h, sin tendencia a subir (sin fugas). Hubo 3 tirones de vídeo sin explicar: 20 frames
+perdidos en el codificador, 7 s por debajo de los fps pedidos y un frame de 506 ms. Durante la prueba se compiló unas
+15 veces y se abrieron otros NoOBS con NVENC, pero al repetirlo (emitir mientras se compila) no salió ningún tirón,
+así que la causa queda abierta. Desde ahora cada tirón queda en el registro con su hora («tirón de vídeo: …») para
+poder cruzarlo. El desfase audio/vídeo y el uso de la gráfica se añadieron al informe después de lanzar esta prueba.
 
 **Corte de conexión (2026-12-16):** con `noobs run` contra un receptor local que se cae 10 s a mitad de emisión,
 NoOBS volvió a publicar 1 s después de que el receptor reapareciera, sin parar la emisión. El informe lo recogió: 1
