@@ -148,7 +148,8 @@ porque, lanzado desde PowerShell, la salida de una app de ventana se pierde.
     «encendida» pero ya no crece) y `DestStatus::failure` (hoy la interfaz enseña «parado»; debería decir «caído» y
     por qué).
   - **Queda:** recrear la GPU en caliente tras un TDR (diseño abajo); una ventana capturada que se cierra se queda con
-    el último frame y no se vuelve a buscar (`capture.rs`); el informe de sesión podría contar las reaperturas.
+    el último frame y no se vuelve a buscar (`capture.rs`); ~~el informe de sesión podría contar las reaperturas~~ (hecho: el informe dice qué entrada de audio se reabrió y
+    cuántas veces durante la sesión; probado con `micro@8+2`: «Micro se reabrió 1 vez»).
     También: **dos NoOBS a la vez comparten la carpeta de WebView2** (`%LOCALAPPDATA%\NoOBS\WebView2`) y WebView2
     reutiliza el navegador del primero, así que el segundo no tiene proceso hijo y su «Sonido web» queda en silencio
     (pasa con o sin esta rama: medido −inf con la versión anterior mientras corría la prueba de aguante, y −12,0 dBFS

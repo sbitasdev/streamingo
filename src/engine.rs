@@ -663,7 +663,8 @@ impl Engine {
         *outputs.broadcaster.write() = Some(b);
         *self.inner.stream_since.lock() = Some(Instant::now());
         let st = self.stats();
-        *self.inner.report.lock() = Some(crate::report::SessionReport::start(chrono_like_now(), self.config().video.fps, &st));
+        let reopens = self.audio_input_status().into_iter().map(|a| (a.name, a.reopens)).collect();
+        *self.inner.report.lock() = Some(crate::report::SessionReport::start(chrono_like_now(), self.config().video.fps, &st, reopens));
         log::info!("emisión iniciada");
         self.emit(Event::StreamStarted);
         if self.config().recording.replay_with_stream && !self.is_replay_active() {
@@ -683,7 +684,8 @@ impl Engine {
             let dests: Vec<_> = b.statuses().iter().map(|s| dest_summary(s)).collect();
             b.stop();
             if let Some(r) = self.inner.report.lock().take() {
-                let (label, text) = r.finish(&dests);
+                let reopens: Vec<_> = self.audio_input_status().into_iter().map(|a| (a.name, a.reopens)).collect();
+                let (label, text) = r.finish(&dests, &reopens);
                 match crate::report::save(&label, &text) {
                     Some(p) => log::info!("informe de sesión en {p}:\n{text}"),
                     None => log::info!("informe de sesión:\n{text}"),

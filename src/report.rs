@@ -79,6 +79,8 @@ pub struct Totals {
     pub av_last: Option<i64>,
     pub av_min: Option<i64>,
     pub av_max: Option<i64>,
+    /// Entradas de audio que se reabrieron solas durante la sesión (nombre, veces).
+    pub audio_reopens: Vec<(String, u32)>,
 }
 
 /// Cuánto puede moverse el desfase entre audio y vídeo antes de avisar.
@@ -93,12 +95,14 @@ pub struct SessionReport {
     started_label: String,
     target_fps: u32,
     encoder_dropped_start: u64,
+    /// Reaperturas de cada entrada de audio al empezar (se cuentan desde que arranca el motor).
+    audio_start: Vec<(String, u32)>,
     cpu: CpuMeter,
     totals: Totals,
 }
 
 impl SessionReport {
-    pub fn start(started_label: String, target_fps: u32, stats: &Stats) -> Self {
+    pub fn start(started_label: String, target_fps: u32, stats: &Stats, audio_reopens: Vec<(String, u32)>) -> Self {
         let mut cpu = CpuMeter::default();
         cpu.sample();
         let mem = private_mb();
@@ -107,6 +111,7 @@ impl SessionReport {
             started_label,
             target_fps,
             encoder_dropped_start: stats.encoder_dropped,
+            audio_start: audio_reopens,
             cpu,
             totals: Totals { mem_start: mem, mem_end: mem, mem_max: mem.unwrap_or(0.0), ..Default::default() },
         }
@@ -147,7 +152,15 @@ impl SessionReport {
         }
     }
 
-    pub fn finish(self, dests: &[DestSummary]) -> (String, String) {
+    /// `audio_reopens`: las reaperturas de cada entrada ahora (se restan las del principio).
+    pub fn finish(mut self, dests: &[DestSummary], audio_reopens: &[(String, u32)]) -> (String, String) {
+        self.totals.audio_reopens = audio_reopens
+            .iter()
+            .filter_map(|(name, now)| {
+                let before = self.audio_start.iter().find(|(n, _)| n == name).map_or(0, |(_, b)| *b);
+                (*now > before).then(|| (name.clone(), now - before))
+            })
+            .collect();
         let text = render(&self.started_label, self.started.elapsed(), self.target_fps, &self.totals, dests);
         (self.started_label, text)
     }
@@ -220,6 +233,14 @@ pub fn render(started: &str, elapsed: Duration, target_fps: u32, t: &Totals, des
     }
     if t.slow_seconds > 0 {
         problems.push(format!("{} s con el lienzo por debajo de los fps pedidos", t.slow_seconds));
+    }
+
+    if !t.audio_reopens.is_empty() {
+        out.push_str("\nAudio\n");
+        for (name, n) in &t.audio_reopens {
+            out.push_str(&format!("  «{name}» se reabrió {n} {} (se desconectó o cambió el dispositivo)\n", if *n == 1 { "vez" } else { "veces" }));
+            problems.push(format!("«{name}» se cortó y se reabrió {n} {}", if *n == 1 { "vez" } else { "veces" }));
+        }
     }
 
     out.push_str("\nEquipo\n");
@@ -301,6 +322,7 @@ mod tests {
             mem_max: 700.0,
             kbps_min: Some(3500),
             kbps_target: 6000,
+            audio_reopens: vec![("Micro".into(), 2)],
             av_first: Some(-20),
             av_last: Some(150),
             av_min: Some(-25),
@@ -308,7 +330,8 @@ mod tests {
             ..Default::default()
         };
         let r = render("x", Duration::from_secs(3600), 60, &t, &[dest(30, 2)]);
-        assert!(r.contains("Resultado: 7 aviso(s)"), "{r}");
+        assert!(r.contains("Resultado: 8 aviso(s)"), "{r}");
+        assert!(r.contains("«Micro» se reabrió 2 veces"), "{r}");
         assert!(r.contains("Desfase vídeo − audio: -20 ms al empezar, 150 ms al acabar (entre -25 y 150)"), "{r}");
         assert!(r.contains("cambió 170 ms"), "{r}");
         assert!(r.contains("Twitch descartó 30 frames"), "{r}");
