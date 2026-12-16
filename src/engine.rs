@@ -205,6 +205,7 @@ impl Engine {
             monitor: Mutex::new(None),
             monitor_separate: AtomicBool::new(false),
             monitor_checked: Mutex::new(None),
+            render_default_seen: AtomicU64::new(audio::default_generation(true) as u64),
             compositor: Mutex::new(compositor),
             studio: Mutex::new(None),
             studio_comp: Mutex::new(None),
@@ -532,6 +533,12 @@ impl Engine {
         self.inner.session.lock().as_ref().is_some_and(|s| s.outputs.broadcaster.read().is_some())
     }
 
+    /// Si la grabación en curso se paró sola (disco lleno, fallo inesperado), el porqué. La
+    /// interfaz debería avisar: el archivo vale hasta ese momento, pero ya no crece.
+    pub fn recording_failure(&self) -> Option<String> {
+        self.inner.session.lock().as_ref().and_then(|s| s.outputs.recorder.lock().as_ref().and_then(|r| r.failure()))
+    }
+
     pub fn is_recording(&self) -> bool {
         self.inner.session.lock().as_ref().is_some_and(|s| s.outputs.recorder.lock().is_some())
     }
@@ -623,11 +630,14 @@ impl Engine {
                 .iter()
                 .map(|s| crate::report::DestSummary {
                     name: s.name.clone(),
-                    state: match &*s.state.lock() {
-                        DestState::Connecting => "conectando".into(),
-                        DestState::Live => "en directo".into(),
-                        DestState::Reconnecting { error, .. } => format!("reconectando ({error})"),
-                        DestState::Stopped => "parado".into(),
+                    state: match (&*s.state.lock(), s.failure.lock().clone()) {
+                        (_, Some(e)) => format!("caído por un fallo inesperado ({e})"),
+                        (st, None) => match st {
+                            DestState::Connecting => "conectando".into(),
+                            DestState::Live => "en directo".into(),
+                            DestState::Reconnecting { error, .. } => format!("reconectando ({error})"),
+                            DestState::Stopped => "parado".into(),
+                        },
                     },
                     bytes_sent: s.bytes_sent.load(Ordering::Relaxed),
                     dropped_frames: s.dropped_frames.load(Ordering::Relaxed),

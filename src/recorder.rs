@@ -19,6 +19,8 @@ pub struct Recorder {
     tx: Option<Sender<MediaPacket>>,
     thread: Option<JoinHandle<Result<PathBuf>>>,
     gate: parking_lot::Mutex<PauseGate>,
+    /// Si el hilo de grabación se paró antes de tiempo (disco lleno, fallo inesperado), el porqué.
+    failure: std::sync::Arc<parking_lot::Mutex<Option<String>>>,
 }
 
 /// Pausa de la grabación sin cortar el archivo: mientras dura no pasa ningún paquete; al
@@ -93,19 +95,40 @@ impl Recorder {
         let file = std::fs::File::create(path).with_context(|| format!("no se pudo crear {}", path.display()))?;
         let (tx, rx) = unbounded::<MediaPacket>();
         let path = path.to_owned();
+        let failure = std::sync::Arc::new(parking_lot::Mutex::new(None));
+        let fail = failure.clone();
         let thread = std::thread::Builder::new().name("grabación".into()).spawn(move || -> Result<PathBuf> {
-            let mut m = Muxer::new(std::io::BufWriter::new(file), width, height, fps, sample_rate, channels);
-            for p in rx {
-                let before = m.t0.is_some();
-                m.push(&p)?;
-                if !before && m.t0.is_some() {
-                    log::info!("tiempos: primer frame en el MP4 a {} ms de pulsar Grabar", pressed.elapsed().as_millis());
+            let shown = path.display().to_string();
+            let body = std::panic::AssertUnwindSafe(move || -> Result<PathBuf> {
+                let mut m = Muxer::new(std::io::BufWriter::new(file), width, height, fps, sample_rate, channels);
+                for p in rx {
+                    let before = m.t0.is_some();
+                    m.push(&p)?;
+                    if !before && m.t0.is_some() {
+                        log::info!("tiempos: primer frame en el MP4 a {} ms de pulsar Grabar", pressed.elapsed().as_millis());
+                    }
+                    if crate::fault::fire_once(&crate::fault::Target::Recording) {
+                        panic!("fallo simulado de la grabación (NOOBS_SIMULAR_FALLOS)");
+                    }
                 }
+                m.finish()?;
+                Ok(path)
+            });
+            // Si se para antes de tiempo, que se sepa ya (estado y registro), no al pulsar Parar.
+            let res = std::panic::catch_unwind(body).unwrap_or_else(|p| Err(anyhow::anyhow!("fallo inesperado: {}", crate::fault::panic_text(p.as_ref()))));
+            if let Err(e) = &res {
+                let msg = format!("{e:#}");
+                log::error!("grabación: se ha parado ({msg}); {shown} se puede reproducir hasta el último fragmento completo");
+                *fail.lock() = Some(msg);
             }
-            m.finish()?;
-            Ok(path)
+            res
         })?;
-        Ok(Self { tx: Some(tx), thread: Some(thread), gate: parking_lot::Mutex::new(PauseGate::new(fps)) })
+        Ok(Self { tx: Some(tx), thread: Some(thread), gate: parking_lot::Mutex::new(PauseGate::new(fps)), failure })
+    }
+
+    /// Por qué se paró la grabación antes de tiempo, si se paró (sigue «grabando» hasta pulsar Parar).
+    pub fn failure(&self) -> Option<String> {
+        self.failure.lock().clone()
     }
 
     pub fn push(&self, p: &MediaPacket) {

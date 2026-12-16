@@ -158,6 +158,12 @@ pub fn run(args: &[String]) -> Result<()> {
                     s.reconnects.load(Relaxed),
                     crate::report::private_mb().unwrap_or(0.0)
                 );
+                if let Some(f) = s.failure.lock().as_deref() {
+                    log::error!("[{el:>4} s] {}: caído por un fallo inesperado ({f})", s.name);
+                }
+            }
+            if let Some(f) = engine.recording_failure() {
+                log::error!("[{el:>4} s] grabación parada: {f}");
             }
         }
         if !switched && start.elapsed() > Duration::from_secs(secs / 2) {

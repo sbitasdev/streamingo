@@ -19,6 +19,7 @@ mod editor;
 mod emotes;
 mod encoder;
 mod engine;
+mod fault;
 mod flv;
 mod gpu;
 mod headless;
