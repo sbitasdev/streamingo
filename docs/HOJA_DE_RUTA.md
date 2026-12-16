@@ -24,7 +24,7 @@ prototipo muy completo, no un producto.
 | ~~Sin integración continua~~ | Hecho: `.github/workflows/ci.yml` (formato, clippy sin avisos y tests en Windows). |
 | Medidas poco fiables en `noobs run` | El nivel de audio era el del último paquete y escondía los sonidos cortos (ya corregido). Hace falta un pico real por entrada. |
 | `src/ui.rs` tiene 4851 líneas | Casi una cuarta parte del código está en un solo archivo. Cualquier cambio de interfaz choca con todo lo demás. |
-| 285 `unwrap()` | Hay que revisarlos en los hilos de vídeo, audio y red: un panic en pleno directo corta la emisión. |
+| ~~285 `unwrap()`~~ | Revisado: casi todos son de tests. En los hilos críticos hay 31 y todos están protegidos (el valor se acaba de rellenar o la llamada de D3D/WIC acaba de salir bien). |
 | ~~Elección del codificador~~ | Ya estaba resuelto desde el 10-12 (se prueba primero el de la gráfica del lienzo); los 58 avisos eran anteriores. Ahora el registro dice qué gráfica dibuja. |
 | La distribución depende de git y cargo | La autoactualización hace `git fetch` y compila. Solo funciona en el PC de quien desarrolla. |
 | Un único equipo de pruebas | Se ha probado con RTX 3080, Windows 11 y un solo usuario. |
@@ -60,7 +60,7 @@ frames perdidos en el codificador; bitrate mínimo del adaptativo; procesador me
 empezar, al acabar y de pico. Termina con «sin problemas» o la lista de avisos. Falta el desfase entre audio y vídeo y
 el uso de la GPU (se añadirán con la prueba de aguante).
 
-**1.6 en marcha (2026-12-16, desde las 17:20):** `noobs run` 4 h contra `noobs sink --descartar` (receptor local que no
+**1.6 en marcha (2026-12-16, desde las 17:11):** `noobs run` 4 h contra `noobs sink --descartar` (receptor local que no
 guarda nada), con la escena de prueba (web animada con sonido + tono). `noobs run` apunta la memoria cada 30 s.
 
 **Se pasa de fase cuando:** hay 3 directos reales completos sin caídas atribuibles a NoOBS.
@@ -96,8 +96,9 @@ porque, lanzado desde PowerShell, la salida de una app de ventana se pierde.
 ### Fase 2 — Robustez (semanas 2–3)
 - ✅ **CI en GitHub Actions** (runner de Windows): `cargo fmt --check`, `clippy --all-targets -D warnings` y tests.
   Los tests de GPU se saltan solos si el runner no tiene. Falta verla pasar en GitHub (se activa con el próximo push).
-- Revisar los `unwrap()` de los hilos críticos (captura, compositor, codificador, mezclador, RTMP y grabación):
-  cambiarlos por errores con recuperación.
+- ✅ Revisar los `unwrap()` de los hilos críticos: 31 en código que no es de tests, ninguno arriesgado. El riesgo real
+  que queda es otro: si un hilo de destino o de grabación cae por un fallo inesperado, hoy se para en silencio.
+  Hay que vigilarlo y avisar en la interfaz.
 - ✅ **Elegir el codificador por adaptador:** ya se usa primero el MFT del mismo fabricante que la gráfica del lienzo.
   Pendiente solo si aparece un equipo con dos gráficas del mismo fabricante (habría que comparar el LUID).
 - Recuperarse sin cortar la emisión cuando se desconecta la cámara o el micro, cambia la salida de audio o se
