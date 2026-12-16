@@ -22,6 +22,7 @@ prototipo muy completo, no un producto.
 | Riesgo | Detalle |
 |---|---|
 | Sin integración continua | No hay CI. Los tests solo se pasan en el PC del usuario, al publicar. |
+| Medidas poco fiables en `noobs run` | El nivel de audio era el del último paquete y escondía los sonidos cortos (ya corregido). Hace falta un pico real por entrada. |
 | `src/ui.rs` tiene 4851 líneas | Casi una cuarta parte del código está en un solo archivo. Cualquier cambio de interfaz choca con todo lo demás. |
 | 285 `unwrap()` | Hay que revisarlos en los hilos de vídeo, audio y red: un panic en pleno directo corta la emisión. |
 | Elección del codificador | Cada arranque intenta primero el codificador de AMD (58 avisos en el registro) antes de usar NVENC. Funciona, pero hace ruido y tarda más en arrancar. |
@@ -58,9 +59,9 @@ Objetivo: un directo real en Twitch y Kick hecho solo con NoOBS, con OBS abierto
 - **Twitch rechaza la emisión.** Acepta `connect` y `createStream` y cierra la conexión en `publish`. La clave
   guardada en «Claves y destinos» (importada de OBS) no tiene la forma de una clave de emisión de Twitch (`live_…`).
   Hay que poner la clave actual a mano. Ahora el error lo dice claramente, en vez de «failed to fill whole buffer».
-- **Fallo encontrado: el audio de las fuentes web no se captura.** La página suena (su `AudioContext` está en
-  `running`), pero la entrada «Fuentes web» marca −∞ dB. Esto afecta a las alertas con sonido de los overlays.
-  Pasa a ser la primera tarea de la sesión *motor*.
+- ~~El audio de las fuentes web no se captura~~ **Falsa alarma:** el audio web funciona. `noobs run` medía el nivel
+  mirando solo el último paquete cada 250 ms, y con pitidos cortos casi nunca los veía. Ahora mira cada 10 ms. Lección
+  para el equipo: antes de declarar un fallo, comprobar que la medida es fiable.
 - El vídeo (60 fps, sin frames perdidos en el codificador) y el audio de las fuentes multimedia funcionan.
 - **Descubrimiento importante para el equipo:** la app de Claude en Windows tiene una copia privada de `%APPDATA%`
   (`%LOCALAPPDATA%\Packages\Claude_…\LocalCache\Roaming\NoOBS`). Todo lo que NoOBS escribió cuando lo lanzaron las

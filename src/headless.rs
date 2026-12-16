@@ -132,8 +132,10 @@ pub fn run(args: &[String]) -> Result<()> {
     let start = Instant::now();
     let mut switched = false;
     let mut peaks: Vec<(String, f32)> = Vec::new();
+    let mut last_report = 0;
     while start.elapsed() < Duration::from_secs(secs) {
-        std::thread::sleep(Duration::from_millis(250));
+        // Cada 10 ms: el nivel es el del último paquete, y con menos un pitido corto pasa sin verse.
+        std::thread::sleep(Duration::from_millis(10));
         for (name, level) in engine.audio_levels() {
             match peaks.iter_mut().find(|(n, _)| *n == name) {
                 Some(p) => p.1 = p.1.max(level),
@@ -141,7 +143,8 @@ pub fn run(args: &[String]) -> Result<()> {
             }
         }
         let el = start.elapsed().as_secs();
-        if el > 0 && el.is_multiple_of(30) && start.elapsed().subsec_millis() < 250 {
+        if el > 0 && el.is_multiple_of(30) && el != last_report {
+            last_report = el;
             for s in engine.stream_statuses() {
                 use std::sync::atomic::Ordering::Relaxed;
                 // También al registro: lanzado desde PowerShell, la salida de una app de ventana se pierde.
