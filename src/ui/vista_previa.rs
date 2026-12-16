@@ -1,0 +1,480 @@
+//! Vista previa (swapchain D3D11 en su propia ventana): dibujo, arrastrar y recortar fuentes,
+//! modo estudio y proyectores.
+
+use super::*;
+
+#[derive(Clone, Copy)]
+enum DragMode {
+    Move,
+    Resize,
+    /// Alt + arrastrar: recorta los bordes agarrados.
+    Crop(editor::CropEdges),
+}
+
+pub(super) struct Drag {
+    item: usize,
+    /// Dónde se pulsó (en píxeles de la vista previa) y si ya se ha movido de verdad: un
+    /// clic sin arrastrar no debe mover la fuente ni un píxel.
+    start_px: (i32, i32),
+    moved: bool,
+    before: editor::Layout,
+    mode: DragMode,
+    start_mouse: (f32, f32),
+    start_rect: Rect,
+    start_crop: [u32; 4],
+    /// Tamaño de la fuente (para recortar en sus píxeles).
+    source_size: Option<(u32, u32)>,
+}
+
+/// Hueco entre la vista previa y el programa en modo estudio.
+const STUDIO_GAP: f32 = 12.0;
+
+/// El lienzo encajado en `area`, centrado (con bandas si no tiene su forma).
+fn fit_rect(area: Rect, canvas: (u32, u32)) -> Rect {
+    let s = (area.w / canvas.0 as f32).min(area.h / canvas.1 as f32);
+    let (cw, ch) = (canvas.0 as f32 * s, canvas.1 as f32 * s);
+    Rect { x: area.x + (area.w - cw) / 2.0, y: area.y + (area.h - ch) / 2.0, w: cw, h: ch }
+}
+
+pub(super) struct Preview {
+    pub(super) hwnd: HWND,
+    swapchain: IDXGISwapChain1,
+    rtv: Option<ID3D11RenderTargetView>,
+    size: (u32, u32),
+    comp: Compositor,
+    outline: ID3D11Texture2D,
+    pub(super) selected: Option<usize>,
+    pub(super) drag: Option<Drag>,
+    /// Fondo alrededor del lienzo (en los proyectores, negro).
+    clear: [f32; 4],
+    /// Proyector: siempre el programa, sin partir en modo estudio.
+    projector: bool,
+    /// Modo estudio en el último dibujo: a la izquierda la vista previa (la que se edita) y a
+    /// la derecha el programa.
+    studio: bool,
+}
+
+impl Preview {
+    pub(super) fn new(engine: &Engine, hwnd: HWND) -> Result<Self> {
+        let gpu = engine.gpu();
+        let factory: IDXGIFactory2 = unsafe { gpu.device.cast::<IDXGIDevice>()?.GetAdapter()?.GetParent()? };
+        let desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: 0,
+            Height: 0,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+            ..Default::default()
+        };
+        let swapchain = unsafe { factory.CreateSwapChainForHwnd(&gpu.device, hwnd, &desc, None, None)? };
+        let red: Vec<u8> = (0..16).flat_map(|_| [40u8, 60, 255, 255]).collect();
+        Ok(Self {
+            hwnd,
+            swapchain,
+            rtv: None,
+            size: (0, 0),
+            comp: Compositor::new(gpu, 2, 2)?,
+            outline: texture_from_pixels(gpu, 4, 4, &red)?,
+            selected: None,
+            drag: None,
+            clear: theme::PREVIEW_CLEAR,
+            projector: false,
+            studio: false,
+        })
+    }
+
+    fn client_size(&self) -> (u32, u32) {
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut r);
+        }
+        ((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32)
+    }
+
+    /// Rectángulo del lienzo dentro de la vista previa (con bandas si no es 16:9).
+    fn canvas_rect(&self, canvas: (u32, u32)) -> Rect {
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        let area = if self.studio { Rect { x: 0.0, y: 0.0, w: (w - STUDIO_GAP) / 2.0, h } } else { Rect { x: 0.0, y: 0.0, w, h } };
+        fit_rect(area, canvas)
+    }
+
+    /// Modo estudio: dónde va el programa (a la derecha).
+    fn program_rect(&self, canvas: (u32, u32)) -> Rect {
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        let half = (w - STUDIO_GAP) / 2.0;
+        fit_rect(Rect { x: half + STUDIO_GAP, y: 0.0, w: half, h }, canvas)
+    }
+
+    fn to_canvas(&self, engine: &Engine, x: i32, y: i32) -> (f32, f32) {
+        let canvas = engine.edit_canvas_size();
+        let r = self.canvas_rect(canvas);
+        ((x as f32 - r.x) / r.w * canvas.0 as f32, (y as f32 - r.y) / r.h * canvas.1 as f32)
+    }
+
+    pub(super) fn present(&mut self, engine: &Engine) -> Result<()> {
+        let size = self.client_size();
+        if size != self.size || self.rtv.is_none() {
+            self.rtv = None;
+            unsafe {
+                self.swapchain.ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+                let back: ID3D11Texture2D = self.swapchain.GetBuffer(0)?;
+                let mut rtv = None;
+                engine.gpu().device.CreateRenderTargetView(&back, None, Some(&mut rtv))?;
+                self.rtv = rtv;
+            }
+            self.size = size;
+        }
+        // Escena vertical en edición: se ve (y se edita) el lienzo vertical, solo.
+        let vertical = if self.projector || !engine.editing_vertical() { None } else { engine.vertical_canvas() };
+        let canvas_size = vertical.as_ref().map_or_else(|| engine.canvas_size(), |(_, s)| *s);
+        let preview = if self.projector || vertical.is_some() { None } else { engine.studio_mode().then(|| engine.preview_canvas()).flatten() };
+        self.studio = preview.is_some();
+        let r = self.canvas_rect(canvas_size);
+        let full = |texture, rect| DrawItem { texture, rect, crop: Crop::default(), opacity: 1.0, filters: Default::default(), xform: Default::default(), mask: None, lut: None };
+        let mut items = match preview {
+            // Modo estudio: lo que se edita a la izquierda; el directo a la derecha, con un
+            // marco rojo para no confundirlos.
+            Some(p) => {
+                let pr = self.program_rect(canvas_size);
+                let t = 3.0;
+                let mut v = vec![full(p, r), full(engine.canvas(), pr)];
+                for edge in [
+                    Rect { x: pr.x - t, y: pr.y - t, w: pr.w + 2.0 * t, h: t },
+                    Rect { x: pr.x - t, y: pr.y + pr.h, w: pr.w + 2.0 * t, h: t },
+                    Rect { x: pr.x - t, y: pr.y, w: t, h: pr.h },
+                    Rect { x: pr.x + pr.w, y: pr.y, w: t, h: pr.h },
+                ] {
+                    v.push(full(self.outline.clone(), edge));
+                }
+                v
+            }
+            None => vec![full(vertical.map_or_else(|| engine.canvas(), |(t, _)| t), r)],
+        };
+        // Contorno del elemento seleccionado y su tirador de tamaño (abajo a la derecha).
+        if let Some(sel) = self.selected {
+            let cfg = engine.config();
+            if let Some(it) = cfg.scene(&cfg.current_scene).and_then(|s| s.items.get(sel)) {
+                let sx = r.w / canvas_size.0 as f32;
+                let (x, y, w, h) = (r.x + it.x * sx, r.y + it.y * sx, it.w * sx, it.h * sx);
+                let t = 2.0;
+                for rect in [
+                    Rect { x, y, w, h: t },
+                    Rect { x, y: y + h - t, w, h: t },
+                    Rect { x, y, w: t, h },
+                    Rect { x: x + w - t, y, w: t, h },
+                    Rect { x: x + w - 6.0, y: y + h - 6.0, w: 12.0, h: 12.0 },
+                ] {
+                    // El contorno gira con el elemento, alrededor de su centro.
+                    let xform = crate::compositor::Xform { rotation: it.rotation, pivot: Some((x + w / 2.0, y + h / 2.0)), ..Default::default() };
+                    items.push(DrawItem { texture: self.outline.clone(), rect, crop: Crop::default(), opacity: 1.0, filters: Default::default(), xform, mask: None, lut: None });
+                }
+            }
+        }
+        let rtv = self.rtv.clone().unwrap();
+        self.comp.render_to(&rtv, size.0, size.1, &items, self.clear)?;
+        unsafe {
+            let _ = self.swapchain.Present(0, DXGI_PRESENT(0));
+        }
+        Ok(())
+    }
+
+    /// Elemento visible bajo el ratón (el de más arriba) y si se pulsó su tirador.
+    fn hit(&self, engine: &Engine, cx: f32, cy: f32) -> Option<(usize, DragMode)> {
+        let cfg = engine.config();
+        let scene = cfg.scene(&cfg.current_scene)?;
+        let handle = 14.0 * engine.edit_canvas_size().0 as f32 / self.canvas_rect(engine.edit_canvas_size()).w;
+        if let Some(sel) = self.selected
+            && let Some(it) = scene.items.get(sel)
+            && (cx - (it.x + it.w)).abs() < handle
+            && (cy - (it.y + it.h)).abs() < handle
+        {
+            return Some((sel, DragMode::Resize));
+        }
+        scene.items.iter().enumerate().rev().find(|(_, it)| it.visible && cx >= it.x && cx <= it.x + it.w && cy >= it.y && cy <= it.y + it.h).map(|(i, _)| (i, DragMode::Move))
+    }
+}
+
+/// Imanes: bordes y centro del lienzo, a menos de `dist` píxeles.
+fn snap(v: f32, size: f32, canvas: f32, dist: f32) -> f32 {
+    for target in [0.0, canvas - size, (canvas - size) / 2.0] {
+        if (v - target).abs() < dist {
+            return target;
+        }
+    }
+    v
+}
+
+const MENU_PROJECTOR: u32 = 4000; // 4000–4099: una por pantalla
+const MENU_PROJECTOR_WINDOW: u32 = 4100;
+const MENU_PROJECTOR_CLOSE: u32 = 4101;
+
+impl App {
+    /// Clic derecho en la vista previa: proyectores.
+    pub(super) fn preview_menu(&mut self, at: (i32, i32)) {
+        let monitors = crate::capture::monitors();
+        let cmd = unsafe {
+            let menu = CreatePopupMenu().unwrap_or_default();
+            let full = CreatePopupMenu().unwrap_or_default();
+            for (i, m) in monitors.iter().enumerate().take(MAX_MENU_ITEMS) {
+                let (w, h) = monitor_size(*m);
+                menu_add(full, MENU_PROJECTOR + i as u32, &format!("Pantalla {} ({w}×{h})", i + 1), true);
+            }
+            let studio = self.engine.studio_mode();
+            menu_add(menu, MENU_STUDIO, "Modo estudio (editar sin que salga)", true);
+            if studio {
+                let _ = CheckMenuItem(menu, MENU_STUDIO, MF_CHECKED.0);
+            }
+            menu_add(menu, MENU_STUDIO_GO, "Pasar a directo", studio);
+            menu_sep(menu);
+            menu_sub(menu, full, "Proyector a pantalla completa");
+            menu_add(menu, MENU_PROJECTOR_WINDOW, "Proyector en ventana", true);
+            menu_sep(menu);
+            menu_add(menu, MENU_PROJECTOR_CLOSE, "Cerrar los proyectores", !self.projectors.is_empty());
+            menu_sep(menu);
+            let sub = CreatePopupMenu().unwrap_or_default();
+            self.add_panel_items(sub, None);
+            menu_sub(menu, sub, "Paneles");
+            popup(self.hwnd, menu, at)
+        };
+        if self.on_panel_cmd(cmd, None) {
+            return;
+        }
+        match cmd {
+            MENU_STUDIO | MENU_STUDIO_GO => {
+                let r = if cmd == MENU_STUDIO { self.engine.set_studio_mode(!self.engine.studio_mode()) } else { self.engine.studio_transition() };
+                if let Err(e) = r {
+                    message_box(self.hwnd, &format!("{e:#}"));
+                }
+                self.refresh_lists();
+            }
+            MENU_PROJECTOR_WINDOW => self.open_projector(None),
+            MENU_PROJECTOR_CLOSE => {
+                for p in self.projectors.drain(..) {
+                    unsafe {
+                        let _ = DestroyWindow(p.hwnd);
+                    }
+                }
+            }
+            _ if (MENU_PROJECTOR..MENU_PROJECTOR + 100).contains(&cmd) => self.open_projector(monitors.get((cmd - MENU_PROJECTOR) as usize).copied()),
+            _ => {}
+        }
+    }
+
+    /// El directo a pantalla completa en `monitor`, o en una ventana normal. Esc lo cierra.
+    fn open_projector(&mut self, monitor: Option<HMONITOR>) {
+        let result: Result<()> = (|| unsafe {
+            let (style, (x, y, w, h)) = match monitor {
+                Some(m) => {
+                    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                    let _ = GetMonitorInfoW(m, &mut mi);
+                    let r = mi.rcMonitor;
+                    // Si ya hay uno en esa pantalla, se cierra y se abre de nuevo.
+                    let at = |p: &Preview| {
+                        let mut wr = RECT::default();
+                        let _ = GetWindowRect(p.hwnd, &mut wr);
+                        wr == r
+                    };
+                    for p in self.projectors.iter().filter(|p| at(p)) {
+                        let _ = DestroyWindow(p.hwnd);
+                    }
+                    (WS_POPUP | WS_VISIBLE, (r.left, r.top, r.right - r.left, r.bottom - r.top))
+                }
+                None => (WS_OVERLAPPEDWINDOW | WS_VISIBLE, (CW_USEDEFAULT, CW_USEDEFAULT, 960, 560)),
+            };
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("NoOBSProjector"),
+                w!("NoOBS · Proyector (Esc para cerrar)"),
+                style,
+                x,
+                y,
+                w,
+                h,
+                None,
+                None,
+                GetModuleHandleW(None).ok().map(|h| HINSTANCE(h.0)),
+                None,
+            )?;
+            theme::dark_window(hwnd);
+            let mut p = Preview::new(&self.engine, hwnd)?;
+            p.clear = [0.0, 0.0, 0.0, 1.0];
+            p.projector = true;
+            self.projectors.push(p);
+            let _ = SetForegroundWindow(hwnd);
+            Ok(())
+        })();
+        if let Err(e) = result {
+            message_box(self.hwnd, &format!("No se pudo abrir el proyector: {e:#}"));
+        }
+    }
+}
+
+/// Proyector: solo se dibuja (desde el temporizador de la ventana principal). Esc, o clic
+/// derecho → Cerrar, lo cierran.
+pub(super) unsafe extern "system" fn projector_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_ERASEBKGND => LRESULT(1),
+            WM_KEYDOWN if wparam.0 == windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE.0 as usize => {
+                let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
+            WM_CONTEXTMENU => {
+                let menu = CreatePopupMenu().unwrap_or_default();
+                menu_add(menu, 1, "Cerrar el proyector", true);
+                let at = ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32);
+                if popup(hwnd, menu, at) == 1 {
+                    let _ = DestroyWindow(hwnd);
+                }
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+pub(super) unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        let parent = GetParent(hwnd).unwrap_or_default();
+        let Some(a) = app(parent) else { return DefWindowProcW(hwnd, msg, wparam, lparam) };
+        let (mx, my) = ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32);
+        match msg {
+            WM_LBUTTONDOWN => {
+                let engine = a.engine.clone();
+                let Some(p) = &mut a.preview else { return LRESULT(0) };
+                // Con el foco, las flechas mueven la fuente elegida.
+                let _ = SetFocus(Some(hwnd));
+                let (cx, cy) = p.to_canvas(&engine, mx, my);
+                match p.hit(&engine, cx, cy) {
+                    Some((i, mode)) => {
+                        let cfg = engine.config();
+                        let it = &cfg.scene(&cfg.current_scene).unwrap().items[i];
+                        let source_size = engine.source_size(&it.source);
+                        let alt = GetKeyState(VK_MENU.0 as i32) < 0;
+                        let mode = if alt && source_size.is_some() { DragMode::Crop(editor::crop_edges((it.x, it.y, it.w, it.h), (cx, cy))) } else { mode };
+                        p.selected = Some(i);
+                        p.drag = Some(Drag {
+                            item: i,
+                            start_px: (mx, my),
+                            moved: false,
+                            before: editor::Layout::of(&cfg),
+                            mode,
+                            start_mouse: (cx, cy),
+                            start_rect: it.rect(),
+                            start_crop: it.crop,
+                            source_size,
+                        });
+                        SetCapture(hwnd);
+                    }
+                    None => p.selected = None,
+                }
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let engine = a.engine.clone();
+                let Some(p) = &mut a.preview else { return LRESULT(0) };
+                let Some(d) = &mut p.drag else { return LRESULT(0) };
+                if !d.moved {
+                    if (mx - d.start_px.0).abs() < 4 && (my - d.start_px.1).abs() < 4 {
+                        return LRESULT(0);
+                    }
+                    d.moved = true;
+                    a.history.borrow_mut().record(d.before.clone());
+                }
+                let Some(d) = &p.drag else { return LRESULT(0) };
+                let (cx, cy) = p.to_canvas(&engine, mx, my);
+                let (dx, dy) = (cx - d.start_mouse.0, cy - d.start_mouse.1);
+                let (cw, ch) = engine.edit_canvas_size();
+                let (cw, ch) = (cw as f32, ch as f32);
+                let r0 = d.start_rect;
+                let free = GetKeyState(VK_SHIFT.0 as i32) < 0;
+                let mut r = r0;
+                let mut crop = d.start_crop;
+                match d.mode {
+                    DragMode::Crop(edges) => {
+                        let ((x, y, w, h), c) = editor::drag_crop((r0.x, r0.y, r0.w, r0.h), d.start_crop, d.source_size.unwrap_or((1, 1)), edges, (dx, dy));
+                        (r.x, r.y, r.w, r.h) = (x, y, w, h);
+                        crop = c;
+                    }
+                    DragMode::Move => {
+                        r.x = snap(r0.x + dx, r0.w, cw, 12.0);
+                        r.y = snap(r0.y + dy, r0.h, ch, 12.0);
+                    }
+                    DragMode::Resize => {
+                        r.w = (r0.w + dx).max(8.0);
+                        r.h = if free { (r0.h + dy).max(8.0) } else { r.w * r0.h / r0.w.max(1.0) };
+                    }
+                }
+                let i = d.item;
+                let mode = d.mode;
+                let _ = engine.update_config_with(
+                    |c| {
+                        let scene = c.current_scene.clone();
+                        if let Some(it) = c.scene_mut(&scene).and_then(|s| s.items.get_mut(i)) {
+                            // Al recortar no se redondea: el borde que no se toca no debe moverse.
+                            if matches!(mode, DragMode::Crop(_)) {
+                                (it.x, it.y, it.w, it.h) = (r.x, r.y, r.w, r.h);
+                            } else {
+                                (it.x, it.y, it.w, it.h) = (r.x.round(), r.y.round(), r.w.round(), r.h.round());
+                            }
+                            it.crop = crop;
+                        }
+                    },
+                    false,
+                );
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                if let Some(p) = &mut a.preview
+                    && let Some(d) = p.drag.take()
+                {
+                    let _ = ReleaseCapture();
+                    a.swallow_alt = matches!(d.mode, DragMode::Crop(_));
+                    if d.moved
+                        && let Err(e) = a.engine.save_config()
+                    {
+                        log::warn!("guardar: {e:#}");
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_KEYDOWN if a.preview.as_ref().is_some_and(|p| p.selected.is_some() && p.drag.is_none()) => {
+                let step = if GetKeyState(VK_SHIFT.0 as i32) < 0 { 10.0 } else { 1.0 };
+                let (dx, dy) = match VIRTUAL_KEY(wparam.0 as u16) {
+                    VK_LEFT => (-step, 0.0),
+                    VK_RIGHT => (step, 0.0),
+                    VK_UP => (0.0, -step),
+                    VK_DOWN => (0.0, step),
+                    _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
+                };
+                let cfg = a.engine.config();
+                // Al mantener la tecla, todo el movimiento cuenta como un solo cambio.
+                if lparam.0 & (1 << 30) == 0 {
+                    a.history.borrow_mut().record(editor::Layout::of(&cfg));
+                }
+                let i = a.preview.as_ref().and_then(|p| p.selected).unwrap();
+                let _ = a.engine.update_config_with(
+                    |c| {
+                        let scene = c.current_scene.clone();
+                        if let Some(it) = c.scene_mut(&scene).and_then(|s| s.items.get_mut(i)) {
+                            it.x = (it.x + dx).round();
+                            it.y = (it.y + dy).round();
+                        }
+                    },
+                    false,
+                );
+                LRESULT(0)
+            }
+            WM_KEYUP if matches!(VIRTUAL_KEY(wparam.0 as u16), VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN) => {
+                if let Err(e) = a.engine.save_config() {
+                    log::warn!("guardar: {e:#}");
+                }
+                LRESULT(0)
+            }
+            WM_ERASEBKGND => LRESULT(1),
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
