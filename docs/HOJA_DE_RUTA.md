@@ -97,12 +97,52 @@ porque, lanzado desde PowerShell, la salida de una app de ventana se pierde.
 - ✅ **CI en GitHub Actions** (runner de Windows): `cargo fmt --check`, `clippy --all-targets -D warnings` y tests.
   Los tests de GPU se saltan solos si el runner no tiene. Falta verla pasar en GitHub (se activa con el próximo push).
 - ✅ Revisar los `unwrap()` de los hilos críticos: 31 en código que no es de tests, ninguno arriesgado. El riesgo real
-  que queda es otro: si un hilo de destino o de grabación cae por un fallo inesperado, hoy se para en silencio.
-  Hay que vigilarlo y avisar en la interfaz.
+  que quedaba (un hilo de destino o de grabación que cae por un fallo inesperado se paraba en silencio) ya está
+  resuelto: ver la recuperación de dispositivos más abajo. Falta enseñarlo en la interfaz.
 - ✅ **Elegir el codificador por adaptador:** ya se usa primero el MFT del mismo fabricante que la gráfica del lienzo.
   Pendiente solo si aparece un equipo con dos gráficas del mismo fabricante (habría que comparar el LUID).
-- Recuperarse sin cortar la emisión cuando se desconecta la cámara o el micro, cambia la salida de audio o se
-  reinicia el controlador de la GPU (TDR).
+- ✅ **Recuperarse sin cortar la emisión cuando falla un dispositivo** (2026-12-16, rama `claude/recuperar-dispositivos-7e6a14`).
+  No se pueden desenchufar cosas de verdad, así que los fallos se simulan con `NOOBS_SIMULAR_FALLOS` (ver `fault.rs`;
+  por ejemplo `micro@10+2,salida@20,camara@30+4,gpu@40,destino@50,grabacion@60`). Cada caso se midió con `noobs run`
+  contra `noobs sink`, contando los paquetes del FLV recibido (el analizador se comprobó quitando a propósito 1 s de
+  audio: lo detecta).
+  - **Micro o entrada que se desconecta:** da silencio, el medidor baja a 0 y se reabre sola (cada 0,5 s los primeros
+    intentos, luego cada 2 s, o al momento si Windows avisa de un dispositivo nuevo). Un micro que pasa 3 s sin
+    entregar datos sin dar error también se reabre. *Medido:* micro invalidado a los 10 s, de vuelta a los 2,0 s;
+    ausente 12 s, de vuelta a los 12,1 s; FLV con 2343/2343 paquetes de audio y 3002/3002 de vídeo, 0 reconexiones.
+  - **Cambio de la salida o la entrada predeterminada:** un vigilante `IMMNotificationClient` avisa y el escritorio,
+    el micro sin elegir y la escucha se reabren en el nuevo; la escucha vuelve a la salida elegida si reaparece, y el
+    motor recalcula si la escucha va aparte. *Medido (simulado):* escritorio en la nueva salida en 6 ms, sin huecos.
+    El aviso real de Windows no se ha visto disparar (no se pueden cambiar los dispositivos del usuario): conviene
+    probarlo una vez a mano cambiando de cascos a altavoces con NoOBS abierto.
+  - **Cámara que deja de entregar frames:** la lectura ahora es asíncrona con tiempo límite (antes un `ReadSample`
+    síncrono colgado bloqueaba el hilo para siempre, y cerrar la fuente con él pendiente también se bloqueaba: se vio al
+    probar). 3 s sin frames (10 s hasta el primero) → se cierra y se reabre, con el último frame en pantalla. *Medido con
+    la webcam real:* detectado a los 3,4 s, imagen de vuelta 2,8 s después, lienzo a 60,0 fps de mínimo, cierre limpio.
+  - **TDR / DXGI_ERROR_DEVICE_REMOVED:** se mira `GetDeviceRemovedReason` cada segundo y tras cada error de dibujo; se
+    registra una vez «GRÁFICA PERDIDA» con el motivo y qué hacer, se deja de dibujar y los fps bajan a 0 (el informe
+    avisa). Audio, emisión y grabación siguen con la imagen congelada. *Medido (simulado):* audio entero (1875/1875
+    paquetes en 40 s), vídeo hasta los 15,1 s, 0 reconexiones, sin colgarse. Los errores de dibujo repetidos ya no
+    escriben 60 líneas por segundo.
+  - **Hilo de destino o de grabación que cae por un panic:** queda en `DestStatus::failure` (estado Parado), en el
+    registro y como aviso del informe; el resto de destinos sigue. La grabación lo registra al momento y lo expone
+    `Engine::recording_failure()`; el MP4 vale hasta el último fragmento. *Medido:* un destino cae a los 10 s y el otro
+    sigue entero (2102/2102 frames); la grabación cae a los 20 s con 10 fragmentos completos.
+  - **Para la interfaz** (no se tocó `ui.rs`): `Engine::audio_input_status()` (entrada que falla y por qué, y cuántas
+    veces se reabrió), `Engine::gpu_lost()` (cartel bien visible), `Engine::recording_failure()` (la grabación sigue
+    «encendida» pero ya no crece) y `DestStatus::failure` (hoy la interfaz enseña «parado»; debería decir «caído» y
+    por qué).
+  - **Queda:** recrear la GPU en caliente tras un TDR (diseño abajo); una ventana capturada que se cierra se queda con
+    el último frame y no se vuelve a buscar (`capture.rs`); el informe de sesión podría contar las reaperturas.
+  - **Diseño de la recuperación completa del TDR:** lo que no depende de la GPU ya sobrevive (mezclador, `Outputs` con
+    destinos, grabación y repetición, y el reparto). Habría que (1) guardar `Gpu` detrás de un `RwLock` con un número
+    de generación, (2) al perderla, quitar el codificador de la sesión y cerrar todas las fuentes, (3) crear un `Gpu`
+    nuevo y con él compositores (principal, estudio, vertical), cachés de máscaras y LUT, texturas de la transición, el
+    `Converter`, el anillo NV12 y un `VideoEncoder` nuevo que mande al mismo canal del reparto, con el reloj
+    `started` de la sesión para que las marcas sigan creciendo (y un keyframe con cabeceras al empezar), y (4) volver
+    a abrir las fuentes con `open_missing_sources`. Lo difícil es la vista previa de la interfaz, que guarda su propio
+    `Gpu` y su swapchain: necesita escuchar la generación y recrearlos, así que hay que hacerlo junto con *interfaz*.
+    Estimado: 1–2 días. Hasta entonces, reiniciar NoOBS tras un TDR.
 - Partir `ui.rs` en módulos (`ui/escenas.rs`, `ui/fuentes.rs`, `ui/mezclador.rs`, `ui/chat.rs`, `ui/emision.rs`,
   `ui/vista_previa.rs`) sin cambiar el comportamiento.
 
