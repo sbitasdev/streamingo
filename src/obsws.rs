@@ -630,6 +630,7 @@ fn event_json(engine: &Engine, ev: &Event) -> Option<(u32, &'static str, Value)>
         Event::ReplayStarted => (SUB_OUTPUTS, "ReplayBufferStateChanged", json!({ "outputActive": true, "outputState": "OBS_WEBSOCKET_OUTPUT_STARTED" })),
         Event::ReplayStopped => (SUB_OUTPUTS, "ReplayBufferStateChanged", json!({ "outputActive": false, "outputState": "OBS_WEBSOCKET_OUTPUT_STOPPED" })),
         Event::ReplaySaved(p) => (SUB_OUTPUTS, "ReplayBufferSaved", json!({ "savedReplayPath": p })),
+        Event::ReportSaved { .. } => return None, // OBS no tiene nada parecido
         Event::InputMute { input, muted } => (SUB_INPUTS, "InputMuteStateChanged", json!({ "inputName": input, "inputUuid": input, "inputMuted": muted })),
         Event::SourceVisibility { scene, source, visible } => {
             let cfg = engine.config();

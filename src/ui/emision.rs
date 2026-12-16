@@ -103,6 +103,13 @@ impl App {
         if e.is_replay_active() {
             parts.push("REPETICIÓN lista".into());
         }
+        // El resultado del informe se queda 2 minutos tras parar (y se va al volver a emitir).
+        if let Some((at, note)) = &self.report_note
+            && at.elapsed() < std::time::Duration::from_secs(120)
+            && e.stream_since().is_none()
+        {
+            parts.push(note.clone());
+        }
         if let Some(d) = e.record_duration().filter(|_| recording_failure.is_none()) {
             let s = d.as_secs();
             let what = if e.is_recording_paused() { "GRABACIÓN EN PAUSA" } else { "GRABANDO" };

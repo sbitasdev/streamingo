@@ -47,6 +47,11 @@ pub enum Event {
     ReplayStarted,
     ReplayStopped,
     ReplaySaved(String),
+    /// Al parar la emisión: el informe de sesión (dónde se guardó y cuántos avisos tiene).
+    ReportSaved {
+        path: Option<String>,
+        problems: usize,
+    },
     SourceVisibility {
         scene: String,
         source: String,
@@ -686,10 +691,12 @@ impl Engine {
             if let Some(r) = self.inner.report.lock().take() {
                 let reopens: Vec<_> = self.audio_input_status().into_iter().map(|a| (a.name, a.reopens)).collect();
                 let (label, text) = r.finish(&dests, &reopens);
-                match crate::report::save(&label, &text) {
+                let path = crate::report::save(&label, &text);
+                match &path {
                     Some(p) => log::info!("informe de sesión en {p}:\n{text}"),
                     None => log::info!("informe de sesión:\n{text}"),
                 }
+                self.emit(Event::ReportSaved { path, problems: crate::report::problem_count(&text) });
             }
             log::info!("emisión detenida");
             self.emit(Event::StreamStopped);

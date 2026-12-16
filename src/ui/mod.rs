@@ -138,6 +138,8 @@ struct App {
     cpu: RefCell<crate::report::CpuMeter>,
     /// Entradas de audio que no capturan ahora mismo (para repintar sus nombres al cambiar).
     audio_failing: RefCell<Vec<String>>,
+    /// Resultado del último informe de sesión, para la barra de estado (un rato tras parar).
+    report_note: Option<(Instant, String)>,
     /// Grabar o parar en marcha en otro hilo: encender el codificador o cerrar el MP4
     /// tarda, y la ventana no debe quedarse congelada mientras tanto.
     record_job: Option<RecordJob>,
@@ -539,6 +541,14 @@ impl App {
                 // También desde obs-websocket: los botones cambian al momento, no en el
                 // siguiente refresco de la barra de estado.
                 Event::StreamStarted | Event::StreamStopped | Event::RecordStarted(_) | Event::RecordStopped(_) => buttons = true,
+                Event::ReportSaved { path, problems } => {
+                    let what = if problems == 0 { "sin problemas".to_owned() } else { format!("{problems} aviso(s)") };
+                    let note = match path {
+                        Some(p) => format!("Informe de la emisión: {what} (en {p})"),
+                        None => format!("Informe de la emisión: {what} (en el registro)"),
+                    };
+                    self.report_note = Some((Instant::now(), note));
+                }
                 _ => {}
             }
         }
@@ -938,6 +948,7 @@ pub fn run() -> Result<()> {
         edit_canvas: Cell::new((0, 0)),
         cpu: RefCell::new(crate::report::CpuMeter::default()),
         audio_failing: RefCell::new(Vec::new()),
+        report_note: None,
         record_job: None,
         chat_out: crate::chat_send::ChatSender::start(engine.config().chat.clone()),
         css_done: crossbeam_channel::unbounded(),

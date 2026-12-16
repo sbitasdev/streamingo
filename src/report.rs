@@ -369,6 +369,11 @@ pub fn render(started: &str, elapsed: Duration, target_fps: u32, t: &Totals, des
     out
 }
 
+/// Cuántos avisos tiene un informe (las líneas «  - …» del final).
+pub fn problem_count(text: &str) -> usize {
+    text.lines().filter(|l| l.starts_with("  - ")).count()
+}
+
 /// Guarda el informe en %LOCALAPPDATA%\NoOBS\informes y devuelve la ruta.
 pub fn save(label: &str, text: &str) -> Option<String> {
     let base = std::env::var_os("LOCALAPPDATA")?;
@@ -436,6 +441,7 @@ mod tests {
         assert!(r.contains("«Micro» se reabrió 2 veces"), "{r}");
         assert!(r.contains("Desfase vídeo − audio: -20 ms al empezar, 150 ms al acabar (entre -25 y 150)"), "{r}");
         assert!(r.contains("cambió 170 ms"), "{r}");
+        assert_eq!(problem_count(&r), 8);
         assert!(r.contains("Twitch descartó 30 frames"), "{r}");
         assert!(r.contains("se reconectó 2 veces"), "{r}");
         assert!(r.contains("hasta 3500 kbps"), "{r}");
