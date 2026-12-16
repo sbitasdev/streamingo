@@ -61,7 +61,8 @@ empezar, al acabar y de pico. Termina con «sin problemas» o la lista de avisos
 desfase entre vídeo y audio de lo que sale (diferencia entre las últimas marcas de tiempo de cada uno en el reparto):
 en una prueba de 30 s, 56 ms fijos con ±10 ms de vaivén. Avisa si se mueve más de 100 ms, que es lo que haría que el
 VOD acabe desincronizado. Ojo: detecta que un reloj deriva, no la sincronía percibida (labios y voz), que solo se ve
-en un VOD. Falta el uso de la GPU.
+en un VOD. Y el uso de la gráfica por NoOBS (contadores «GPU Engine» de Windows, como el Administrador de tareas):
+en 20 s a 1080p60, 3D 0,8 % y codificador de vídeo 20 % de media. Con esto el 1.5 está completo.
 
 **1.6 en marcha (2026-12-16, desde las 17:11):** `noobs run` 4 h contra `noobs sink --descartar` (receptor local que no
 guarda nada), con la escena de prueba (web animada con sonido + tono). `noobs run` apunta la memoria cada 30 s.

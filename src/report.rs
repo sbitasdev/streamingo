@@ -35,6 +35,78 @@ impl CpuMeter {
     }
 }
 
+/// Uso de la gráfica por NoOBS (motor 3D y codificador de vídeo, en %), con los contadores
+/// «GPU Engine» de Windows, los mismos del Administrador de tareas.
+pub struct GpuMeter {
+    query: windows::Win32::System::Performance::PDH_HQUERY,
+    counter: windows::Win32::System::Performance::PDH_HCOUNTER,
+    prefix: String,
+}
+
+unsafe impl Send for GpuMeter {}
+
+impl GpuMeter {
+    pub fn new() -> Option<Self> {
+        use windows::Win32::System::Performance::*;
+        let mut query = PDH_HQUERY::default();
+        let mut counter = PDH_HCOUNTER::default();
+        unsafe {
+            if PdhOpenQueryW(None, 0, &mut query) != 0 {
+                return None;
+            }
+            if PdhAddEnglishCounterW(query, windows::core::w!("\\GPU Engine(*)\\Utilization Percentage"), 0, &mut counter) != 0 {
+                let _ = PdhCloseQuery(query);
+                return None;
+            }
+            PdhCollectQueryData(query); // la primera lectura solo sirve de referencia
+        }
+        Some(Self { query, counter, prefix: format!("pid_{}_", std::process::id()) })
+    }
+
+    /// (3D, codificador de vídeo) desde la llamada anterior.
+    pub fn sample(&mut self) -> Option<(f64, f64)> {
+        use windows::Win32::System::Performance::*;
+        unsafe {
+            if PdhCollectQueryData(self.query) != 0 {
+                return None;
+            }
+            let (mut size, mut count) = (0u32, 0u32);
+            let r = PdhGetFormattedCounterArrayW(self.counter, PDH_FMT_DOUBLE, &mut size, &mut count, None);
+            if r != PDH_MORE_DATA || size == 0 {
+                return None;
+            }
+            // El búfer lleva los elementos y, detrás, sus nombres: se pide en u64 para que quede alineado.
+            let mut buf = vec![0u64; (size as usize).div_ceil(8)];
+            let items = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
+            if PdhGetFormattedCounterArrayW(self.counter, PDH_FMT_DOUBLE, &mut size, &mut count, Some(items)) != 0 {
+                return None;
+            }
+            let (mut d3, mut enc) = (0.0, 0.0);
+            for it in std::slice::from_raw_parts(items, count as usize) {
+                let Ok(name) = it.szName.to_string() else { continue };
+                if !name.starts_with(&self.prefix) || it.FmtValue.CStatus != 0 {
+                    continue;
+                }
+                let v = it.FmtValue.Anonymous.doubleValue;
+                if name.ends_with("engtype_3D") {
+                    d3 += v;
+                } else if name.ends_with("engtype_VideoEncode") {
+                    enc += v;
+                }
+            }
+            Some((d3.min(100.0), enc.min(100.0)))
+        }
+    }
+}
+
+impl Drop for GpuMeter {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::System::Performance::PdhCloseQuery(self.query);
+        }
+    }
+}
+
 /// Memoria privada de NoOBS en MB (la que de verdad es suya; la que crece si hay una fuga).
 pub fn private_mb() -> Option<f64> {
     use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
@@ -81,6 +153,12 @@ pub struct Totals {
     pub av_max: Option<i64>,
     /// Entradas de audio que se reabrieron solas durante la sesión (nombre, veces).
     pub audio_reopens: Vec<(String, u32)>,
+    /// Uso de la gráfica por NoOBS: sumas para la media, picos y número de muestras.
+    pub gpu_3d_sum: f64,
+    pub gpu_3d_max: f64,
+    pub gpu_enc_sum: f64,
+    pub gpu_enc_max: f64,
+    pub gpu_samples: u64,
 }
 
 /// Cuánto puede moverse el desfase entre audio y vídeo antes de avisar.
@@ -98,6 +176,7 @@ pub struct SessionReport {
     /// Reaperturas de cada entrada de audio al empezar (se cuentan desde que arranca el motor).
     audio_start: Vec<(String, u32)>,
     cpu: CpuMeter,
+    gpu: Option<GpuMeter>,
     totals: Totals,
 }
 
@@ -113,6 +192,7 @@ impl SessionReport {
             encoder_dropped_start: stats.encoder_dropped,
             audio_start: audio_reopens,
             cpu,
+            gpu: GpuMeter::new(),
             totals: Totals { mem_start: mem, mem_end: mem, mem_max: mem.unwrap_or(0.0), ..Default::default() },
         }
     }
@@ -134,6 +214,13 @@ impl SessionReport {
             t.cpu_sum += c as f64;
             t.cpu_samples += 1;
             t.cpu_max = t.cpu_max.max(c);
+        }
+        if let Some((d3, enc)) = self.gpu.as_mut().and_then(GpuMeter::sample) {
+            t.gpu_3d_sum += d3;
+            t.gpu_3d_max = t.gpu_3d_max.max(d3);
+            t.gpu_enc_sum += enc;
+            t.gpu_enc_max = t.gpu_enc_max.max(enc);
+            t.gpu_samples += 1;
         }
         if let Some(m) = private_mb() {
             t.mem_end = Some(m);
@@ -247,6 +334,16 @@ pub fn render(started: &str, elapsed: Duration, target_fps: u32, t: &Totals, des
     if t.cpu_samples > 0 {
         out.push_str(&format!("  Procesador (NoOBS): {:.1} % de media, {:.1} % de pico\n", t.cpu_sum / t.cpu_samples as f64, t.cpu_max));
     }
+    if t.gpu_samples > 0 {
+        let n = t.gpu_samples as f64;
+        out.push_str(&format!(
+            "  Gráfica (NoOBS): 3D {:.1} % de media, {:.1} % de pico; codificador de vídeo {:.1} % de media, {:.1} % de pico\n",
+            t.gpu_3d_sum / n,
+            t.gpu_3d_max,
+            t.gpu_enc_sum / n,
+            t.gpu_enc_max
+        ));
+    }
     if let (Some(a), Some(b)) = (t.mem_start, t.mem_end) {
         out.push_str(&format!("  Memoria privada: {a:.0} MB al empezar, {b:.0} MB al acabar, {:.0} MB de pico\n", t.mem_max));
         // Una subida grande y sostenida en una sesión larga apunta a una fuga.
@@ -347,6 +444,15 @@ mod tests {
         let r = render("x", Duration::from_secs(60), 60, &t, &[caido]);
         assert!(r.contains("Resultado: 1 aviso(s)"), "{r}");
         assert!(r.contains("Twitch dejó de enviar por un fallo inesperado (índice fuera de rango)"), "{r}");
+    }
+
+    #[test]
+    fn gpu_line_only_when_measured() {
+        let mut t = Totals { gpu_samples: 2, gpu_3d_sum: 10.0, gpu_3d_max: 7.0, gpu_enc_sum: 30.0, gpu_enc_max: 20.0, ..Default::default() };
+        let r = render("x", Duration::from_secs(60), 60, &t, &[]);
+        assert!(r.contains("Gráfica (NoOBS): 3D 5.0 % de media, 7.0 % de pico; codificador de vídeo 15.0 % de media, 20.0 % de pico"), "{r}");
+        t.gpu_samples = 0;
+        assert!(!render("x", Duration::from_secs(60), 60, &t, &[]).contains("Gráfica"));
     }
 
     #[test]
