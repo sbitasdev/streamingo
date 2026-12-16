@@ -27,7 +27,11 @@ pub struct Destination {
 pub enum DestState {
     Connecting,
     Live,
-    Reconnecting { attempt: u32, error: String },
+    Reconnecting {
+        attempt: u32,
+        error: String,
+    },
+    /// Parado: a petición, o porque su hilo cayó (entonces `DestStatus::failure` dice por qué).
     Stopped,
 }
 
@@ -59,6 +63,8 @@ pub struct DestStatus {
     pub bytes_sent: AtomicU64,
     pub dropped_frames: AtomicU64,
     pub reconnects: AtomicU64,
+    /// Si el hilo del destino cayó por un fallo inesperado (panic), el porqué: ya no envía nada.
+    pub failure: Mutex<Option<String>>,
 }
 
 struct Worker {
@@ -104,9 +110,10 @@ impl Broadcaster {
                     bytes_sent: AtomicU64::new(0),
                     dropped_frames: AtomicU64::new(0),
                     reconnects: AtomicU64::new(0),
+                    failure: Mutex::new(None),
                 });
                 let ctx = WorkerCtx { dest: d, rx, congested: congested.clone(), status: status.clone(), headers: headers.clone(), stop: stop.clone(), backoff };
-                let thread = std::thread::Builder::new().name(format!("destino {}", ctx.dest.name)).spawn(move || ctx.run()).expect("hilo de destino");
+                let thread = std::thread::Builder::new().name(format!("destino {}", ctx.dest.name)).spawn(move || run_guarded(ctx)).expect("hilo de destino");
                 Worker { tx, congested, status, thread: Some(thread) }
             })
             .collect();
@@ -165,6 +172,22 @@ impl Broadcaster {
                 let _ = t.join();
             }
         }
+    }
+}
+
+/// Corre el destino y, si su hilo cae por un panic, lo deja en el estado y en el registro en
+/// vez de pararse en silencio (el resto de destinos y la grabación siguen).
+fn run_guarded(ctx: WorkerCtx) {
+    let status = ctx.status.clone();
+    guarded(&status, || ctx.run());
+}
+
+fn guarded(status: &DestStatus, f: impl FnOnce()) {
+    if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        let msg = crate::fault::panic_text(p.as_ref());
+        log::error!("{}: el envío se ha parado por un fallo inesperado ({msg}); el resto de destinos sigue", status.name);
+        *status.failure.lock() = Some(msg);
+        *status.state.lock() = DestState::Stopped;
     }
 }
 
@@ -231,6 +254,9 @@ impl WorkerCtx {
             if self.stop.load(Ordering::Relaxed) {
                 return Ok(());
             }
+            if crate::fault::fire_once(&crate::fault::Target::Destination) {
+                panic!("fallo simulado del destino (NOOBS_SIMULAR_FALLOS)");
+            }
             if self.congested.swap(false, Ordering::Relaxed) {
                 let mut dropped = 0;
                 while let Ok(p) = self.rx.try_recv() {
@@ -279,6 +305,24 @@ mod tests {
 
     fn pkt(kind: PacketKind, ts: u32, keyframe: bool, header: bool) -> MediaPacket {
         MediaPacket { kind, timestamp_ms: ts, keyframe, is_header: header, data: Bytes::from(vec![ts as u8; 8]) }
+    }
+
+    #[test]
+    fn un_panic_queda_en_el_estado() {
+        let st = DestStatus {
+            name: "prueba".into(),
+            state: Mutex::new(DestState::Live),
+            bytes_sent: AtomicU64::new(0),
+            dropped_frames: AtomicU64::new(0),
+            reconnects: AtomicU64::new(0),
+            failure: Mutex::new(None),
+        };
+        guarded(&st, || {});
+        assert_eq!(*st.state.lock(), DestState::Live);
+        assert!(st.failure.lock().is_none());
+        guarded(&st, || panic!("índice fuera de rango"));
+        assert_eq!(*st.state.lock(), DestState::Stopped);
+        assert_eq!(st.failure.lock().as_deref(), Some("índice fuera de rango"));
     }
 
     #[test]

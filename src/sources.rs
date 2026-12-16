@@ -11,7 +11,7 @@ use parking_lot::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::GENERIC_READ;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
@@ -611,6 +611,43 @@ impl Drop for CameraSource {
     }
 }
 
+/// Lo más que una cámara abierta puede pasar sin entregar un frame antes de reabrirla. Las
+/// cámaras dan frames sin parar (aunque no cambie la imagen): esto es un cuelgue o un cable.
+const CAMERA_STALL: Duration = Duration::from_secs(3);
+/// Hasta el primer frame se espera más: hay cámaras que tardan en arrancar.
+const CAMERA_FIRST_FRAME: Duration = Duration::from_secs(10);
+
+/// Si la cámara lleva demasiado sin dar frames.
+fn camera_stalled(got_frame: bool, last_frame: Instant, now: Instant) -> bool {
+    let limit = if got_frame { CAMERA_STALL } else { CAMERA_FIRST_FRAME };
+    now.saturating_duration_since(last_frame) > limit
+}
+
+/// Lo que entrega una lectura asíncrona: resultado, banderas y la muestra.
+struct ReadResult(windows::core::HRESULT, u32, Option<IMFSample>);
+// Las muestras de Media Foundation se pueden pasar entre hilos (MTA).
+unsafe impl Send for ReadResult {}
+
+/// La lectura de la cámara es asíncrona: así el hilo nunca se queda bloqueado en ReadSample
+/// si la cámara se cuelga (cerrar la fuente con una lectura síncrona pendiente bloquea).
+#[windows::core::implement(IMFSourceReaderCallback)]
+struct ReaderCallback(Mutex<Option<crossbeam_channel::Sender<ReadResult>>>);
+
+impl IMFSourceReaderCallback_Impl for ReaderCallback_Impl {
+    fn OnReadSample(&self, hr: windows::core::HRESULT, _stream: u32, flags: u32, _ts: i64, sample: windows::core::Ref<IMFSample>) -> windows::core::Result<()> {
+        if let Some(tx) = self.0.lock().as_ref() {
+            let _ = tx.send(ReadResult(hr, flags, sample.cloned()));
+        }
+        Ok(())
+    }
+    fn OnFlush(&self, _stream: u32) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn OnEvent(&self, _stream: u32, _event: windows::core::Ref<IMFMediaEvent>) -> windows::core::Result<()> {
+        Ok(())
+    }
+}
+
 fn camera_devices() -> Result<Vec<(String, IMFActivate)>> {
     unsafe {
         let mut attrs = None;
@@ -651,18 +688,19 @@ pub fn camera_source(gpu: &Gpu, name: Option<&str>) -> Result<CameraSource> {
     };
     let latest = Arc::new(Mutex::new(Latest { texture: None, frame_id: 0 }));
     let stop = Arc::new(AtomicBool::new(false));
-    let (l, s, g, w) = (latest.clone(), stop.clone(), gpu.clone(), display.clone());
+    let (l, st, g, w) = (latest.clone(), stop.clone(), gpu.clone(), display.clone());
     let thread = std::thread::Builder::new().name(format!("cámara {display}")).spawn(move || {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let mut warned = false;
-        while !s.load(Ordering::Relaxed) {
-            if let Err(e) = camera_loop(&g, &w, &l, &s) {
-                if !warned {
-                    log::warn!("cámara {w}: {e:#}; reintentando");
-                    warned = true;
+        // Desde cuándo no hay imagen (se queda el último frame en pantalla mientras tanto).
+        let mut lost: Option<Instant> = None;
+        while !st.load(Ordering::Relaxed) {
+            if let Err(e) = camera_loop(&g, &w, &l, &st, &mut lost) {
+                if lost.is_none() {
+                    log::warn!("cámara {w}: {e:#}; se queda el último frame y se reintenta sola");
+                    lost = Some(Instant::now());
                 }
                 for _ in 0..20 {
-                    if s.load(Ordering::Relaxed) {
+                    if st.load(Ordering::Relaxed) {
                         return;
                     }
                     std::thread::sleep(Duration::from_millis(100));
@@ -695,8 +733,11 @@ fn pick_native_type(reader: &IMFSourceReader) -> Option<IMFMediaType> {
     best.map(|(_, t)| t)
 }
 
-fn camera_loop(gpu: &Gpu, name: &str, latest: &Mutex<Latest>, stop: &AtomicBool) -> Result<()> {
+fn camera_loop(gpu: &Gpu, name: &str, latest: &Mutex<Latest>, stop: &AtomicBool, lost: &mut Option<Instant>) -> Result<()> {
     unsafe {
+        if crate::fault::active(&crate::fault::Target::Camera) {
+            bail!("desconectada (fallo simulado)");
+        }
         let (_, activate) = camera_devices()?.into_iter().find(|(n, _)| n == name).ok_or_else(|| anyhow!("desconectada"))?;
         let source: IMFMediaSource = activate.ActivateObject()?;
         let mut token = 0u32;
@@ -705,8 +746,11 @@ fn camera_loop(gpu: &Gpu, name: &str, latest: &Mutex<Latest>, stop: &AtomicBool)
         let manager = manager.unwrap();
         manager.ResetDevice(&gpu.device, token)?;
         let mut attrs = None;
-        MFCreateAttributes(&mut attrs, 3)?;
+        MFCreateAttributes(&mut attrs, 4)?;
         let attrs = attrs.unwrap();
+        let (tx, rx) = crossbeam_channel::unbounded::<ReadResult>();
+        let callback: IMFSourceReaderCallback = ReaderCallback(Mutex::new(Some(tx))).into();
+        attrs.SetUnknown(&MF_SOURCE_READER_ASYNC_CALLBACK, &callback)?;
         attrs.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, &manager)?;
         attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
         attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
@@ -723,16 +767,35 @@ fn camera_loop(gpu: &Gpu, name: &str, latest: &Mutex<Latest>, stop: &AtomicBool)
         let (w, h) = ((size >> 32) as u32, size as u32);
         log::info!("cámara {name}: {w}x{h}");
         let result = (|| -> Result<()> {
+            let (mut pending, mut got_frame, mut last_frame) = (false, false, Instant::now());
             while !stop.load(Ordering::Relaxed) {
-                let mut flags = 0u32;
-                let mut sample = None;
-                reader.ReadSample(stream, 0, None, Some(&mut flags), None, Some(&mut sample))?;
+                // Fallo simulado: no se piden más frames, como una cámara colgada que no responde.
+                if !pending && !crate::fault::active(&crate::fault::Target::Camera) {
+                    reader.ReadSample(stream, 0, None, None, None, None)?;
+                    pending = true;
+                }
+                let ReadResult(hr, flags, sample) = match rx.recv_timeout(Duration::from_millis(200)) {
+                    Ok(r) => r,
+                    Err(_) => {
+                        if camera_stalled(got_frame, last_frame, Instant::now()) {
+                            let secs = if got_frame { CAMERA_STALL } else { CAMERA_FIRST_FRAME }.as_secs();
+                            bail!("no entrega frames desde hace {secs} s");
+                        }
+                        continue;
+                    }
+                };
+                pending = false;
+                hr.ok().context("la cámara falló al leer")?;
                 if flags & (MF_SOURCE_READERF_ERROR.0 as u32 | MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
                     bail!("la cámara dejó de enviar");
                 }
                 let Some(sample) = sample else { continue };
                 let buffer = sample.GetBufferByIndex(0)?;
                 store_frame(gpu, latest, &buffer, w, h)?;
+                (got_frame, last_frame) = (true, Instant::now());
+                if let Some(t) = lost.take() {
+                    log::info!("cámara {name}: vuelve a dar imagen tras {:.1} s", t.elapsed().as_secs_f64());
+                }
             }
             Ok(())
         })();
@@ -817,6 +880,22 @@ pub fn save_png(path: &str, w: u32, h: u32, bgra: &[u8]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn vigilante_de_la_camara() {
+        use super::camera_stalled;
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        // Dando frames: 3 s sin ninguno es un cuelgue.
+        assert!(!camera_stalled(true, t0, at(3_000)));
+        assert!(camera_stalled(true, t0, at(3_001)));
+        // Recién abierta: hasta 10 s para el primer frame.
+        assert!(!camera_stalled(false, t0, at(9_000)));
+        assert!(camera_stalled(false, t0, at(10_001)));
+        // Un último frame «posterior» a ahora no cuenta como atasco.
+        assert!(!camera_stalled(true, at(5_000), t0));
+    }
+
     use super::*;
 
     /// GDI dibuja el texto dentro de la caja; con contorno ocupa más que sin él.

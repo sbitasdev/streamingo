@@ -73,6 +73,16 @@ pub struct Stats {
     pub frame_ms_peak: f64,
 }
 
+/// Estado de una entrada de audio (ver `Engine::audio_input_status`).
+#[derive(Clone, Debug)]
+pub struct AudioInputStatus {
+    pub name: String,
+    /// Por qué no captura ahora mismo (None = captura bien).
+    pub failure: Option<String>,
+    /// Veces que se ha reabierto sola (dispositivo que vuelve, predeterminado que cambia).
+    pub reopens: u32,
+}
+
 /// Codificador y reparto activos (mientras se emite o se graba).
 struct Session {
     encoder: Option<VideoEncoder>,
@@ -128,6 +138,10 @@ struct Inner {
     monitor_separate: AtomicBool,
     /// Para qué salida se miró `monitor_separate` (no se vuelve a preguntar si no cambia).
     monitor_checked: Mutex<Option<Option<String>>>,
+    /// Cambios de la salida predeterminada ya atendidos (ver `audio::default_generation`).
+    render_default_seen: AtomicU64,
+    /// Si se perdió el dispositivo de la gráfica (TDR), el porqué: el vídeo se queda parado.
+    gpu_lost: Mutex<Option<String>>,
     compositor: Mutex<Compositor>,
     /// Modo estudio: la escena en programa (la que sale). `config.current_scene` pasa a
     /// ser la de la vista previa, la que se edita. None = modo normal (las dos son la misma).
@@ -193,6 +207,7 @@ fn db_to_gain(db: f32) -> f32 {
 
 impl Engine {
     pub fn start(config: Config) -> Result<Self> {
+        crate::fault::init();
         crate::encoder::startup()?;
         let gpu = Gpu::new()?;
         let compositor = Compositor::new(&gpu, config.video.width, config.video.height)?;
@@ -205,6 +220,8 @@ impl Engine {
             monitor: Mutex::new(None),
             monitor_separate: AtomicBool::new(false),
             monitor_checked: Mutex::new(None),
+            render_default_seen: AtomicU64::new(audio::default_generation(true) as u64),
+            gpu_lost: Mutex::new(None),
             compositor: Mutex::new(compositor),
             studio: Mutex::new(None),
             studio_comp: Mutex::new(None),
@@ -438,6 +455,18 @@ impl Engine {
         self.inner.audio.lock().iter().map(|(n, s)| (n.clone(), f32::from_bits(s.buffer.peak.load(Ordering::Relaxed)))).collect()
     }
 
+    /// Cómo está cada entrada de audio: si ahora mismo no captura (da silencio) y por qué
+    /// (micro desconectado, programa cerrado…), y cuántas veces se ha reabierto sola. La
+    /// interfaz puede marcar en el mezclador las que fallan.
+    pub fn audio_input_status(&self) -> Vec<AudioInputStatus> {
+        self.inner
+            .audio
+            .lock()
+            .iter()
+            .map(|(n, s)| AudioInputStatus { name: n.clone(), failure: s.buffer.failure.lock().clone(), reopens: s.buffer.reopens.load(Ordering::Relaxed) })
+            .collect()
+    }
+
     pub fn set_audio_muted(&self, input: &str, muted: bool) -> Result<()> {
         if !self.inner.config.read().audio.inputs.iter().any(|i| i.name == input) {
             bail!("no existe la entrada de audio «{input}»");
@@ -532,6 +561,20 @@ impl Engine {
         self.inner.session.lock().as_ref().is_some_and(|s| s.outputs.broadcaster.read().is_some())
     }
 
+    /// Si se perdió el dispositivo de la gráfica (reinicio del controlador, TDR), el porqué. El
+    /// lienzo se queda parado (los espectadores ven la imagen congelada) pero el audio, la
+    /// emisión y la grabación siguen; para recuperar la imagen hay que reiniciar NoOBS. La
+    /// interfaz debería avisar con un cartel bien visible.
+    pub fn gpu_lost(&self) -> Option<String> {
+        self.inner.gpu_lost.lock().clone()
+    }
+
+    /// Si la grabación en curso se paró sola (disco lleno, fallo inesperado), el porqué. La
+    /// interfaz debería avisar: el archivo vale hasta ese momento, pero ya no crece.
+    pub fn recording_failure(&self) -> Option<String> {
+        self.inner.session.lock().as_ref().and_then(|s| s.outputs.recorder.lock().as_ref().and_then(|r| r.failure()))
+    }
+
     pub fn is_recording(&self) -> bool {
         self.inner.session.lock().as_ref().is_some_and(|s| s.outputs.recorder.lock().is_some())
     }
@@ -618,22 +661,7 @@ impl Engine {
         let b = self.inner.session.lock().as_ref().and_then(|s| s.outputs.broadcaster.write().take());
         if let Some(b) = b {
             *self.inner.stream_since.lock() = None;
-            let dests: Vec<_> = b
-                .statuses()
-                .iter()
-                .map(|s| crate::report::DestSummary {
-                    name: s.name.clone(),
-                    state: match &*s.state.lock() {
-                        DestState::Connecting => "conectando".into(),
-                        DestState::Live => "en directo".into(),
-                        DestState::Reconnecting { error, .. } => format!("reconectando ({error})"),
-                        DestState::Stopped => "parado".into(),
-                    },
-                    bytes_sent: s.bytes_sent.load(Ordering::Relaxed),
-                    dropped_frames: s.dropped_frames.load(Ordering::Relaxed),
-                    reconnects: s.reconnects.load(Ordering::Relaxed),
-                })
-                .collect();
+            let dests: Vec<_> = b.statuses().iter().map(|s| dest_summary(s)).collect();
             b.stop();
             if let Some(r) = self.inner.report.lock().take() {
                 let (label, text) = r.finish(&dests);
@@ -771,6 +799,68 @@ impl Engine {
     }
 }
 
+/// Cómo acabó un destino, para el informe de sesión. Cada cerrojo se toma una sola vez y se
+/// suelta en el acto: tomar `failure` dos veces en la misma expresión dejaba la primera guarda
+/// viva como temporal y la segunda se bloqueaba para siempre (los Mutex de parking_lot no son
+/// reentrantes), y `noobs run` se colgaba al parar.
+fn dest_summary(s: &DestStatus) -> crate::report::DestSummary {
+    let failure = s.failure.lock().clone();
+    let state = s.state.lock().clone();
+    let state = match (&failure, state) {
+        (Some(e), _) => format!("caído por un fallo inesperado ({e})"),
+        (None, DestState::Connecting) => "conectando".into(),
+        (None, DestState::Live) => "en directo".into(),
+        (None, DestState::Reconnecting { error, .. }) => format!("reconectando ({error})"),
+        (None, DestState::Stopped) => "parado".into(),
+    };
+    crate::report::DestSummary {
+        name: s.name.clone(),
+        state,
+        bytes_sent: s.bytes_sent.load(Ordering::Relaxed),
+        dropped_frames: s.dropped_frames.load(Ordering::Relaxed),
+        reconnects: s.reconnects.load(Ordering::Relaxed),
+        failure,
+    }
+}
+
+/// Un error que se repite en cada frame se registra la primera vez y luego como mucho cada
+/// 10 s con cuántas veces se repitió (antes eran 60 líneas por segundo).
+struct RepeatedLog {
+    what: &'static str,
+    last: Option<(String, Instant)>,
+    repeats: u64,
+}
+
+impl RepeatedLog {
+    fn new(what: &'static str) -> Self {
+        Self { what, last: None, repeats: 0 }
+    }
+
+    /// Devuelve si se ha escrito en el registro (para los tests).
+    fn report(&mut self, msg: &str) -> bool {
+        self.report_at(msg, Instant::now())
+    }
+
+    fn report_at(&mut self, msg: &str, now: Instant) -> bool {
+        match &self.last {
+            Some((m, t)) if m == msg && now.saturating_duration_since(*t) < Duration::from_secs(10) => {
+                self.repeats += 1;
+                false
+            }
+            _ => {
+                if self.repeats > 0 {
+                    log::error!("{}: {msg} (el error anterior se repitió {} veces más)", self.what, self.repeats);
+                } else {
+                    log::error!("{}: {msg}", self.what);
+                }
+                self.last = Some((msg.to_owned(), now));
+                self.repeats = 0;
+                true
+            }
+        }
+    }
+}
+
 /// Fecha y hora local para nombres de archivo (2026-12-10 17-30-05).
 /// Fecha local como 2026-12-12.
 pub fn today() -> String {
@@ -858,6 +948,33 @@ impl Inner {
             drop(m);
             drop(old);
         }
+    }
+
+    /// Mira si se ha perdido el dispositivo de la gráfica y, si es así, lo deja dicho una vez.
+    fn check_gpu(&self) {
+        let Some(reason) = self.gpu.removed_reason() else { return };
+        let mut lost = self.gpu_lost.lock();
+        if lost.is_none() {
+            log::error!(
+                "GRÁFICA PERDIDA: {reason}. La imagen se queda congelada; el audio, la emisión y la grabación siguen. \
+                 Para recuperar el vídeo hay que reiniciar NoOBS (lo mejor: parar la emisión, cerrar y volver a abrir)."
+            );
+            *lost = Some(reason);
+        }
+    }
+
+    /// Si cambió la salida predeterminada (cascos ↔ altavoces), la captura del escritorio y la
+    /// escucha ya se reabren solas en la nueva; aquí se vuelve a mirar si la salida de escucha
+    /// sigue siendo distinta de la predeterminada (si pasa a ser la misma, escuchar el
+    /// escritorio se oiría a sí mismo).
+    fn follow_default_output(&self) {
+        let now = audio::default_generation(true) as u64;
+        if self.render_default_seen.swap(now, Ordering::Relaxed) == now {
+            return;
+        }
+        *self.monitor_checked.lock() = None;
+        self.apply_audio_settings();
+        log::info!("audio: ha cambiado la salida predeterminada; la escucha {} es aparte", if self.monitor_separate.load(Ordering::Relaxed) { "sí" } else { "no" });
     }
 
     /// Mira si la salida de escucha es distinta de la predeterminada (cuesta preguntar a
@@ -1101,6 +1218,7 @@ impl Inner {
         let mut last_retry = Instant::now();
         let mut window = (Instant::now(), 0u64);
         let mut abr: Option<BitrateController> = None;
+        let mut errors = RepeatedLog::new("vídeo");
         while !self.stop.load(Ordering::Relaxed) {
             let due = start + frame_dur * n as u32;
             let now = Instant::now();
@@ -1114,17 +1232,31 @@ impl Inner {
             if last_retry.elapsed() > Duration::from_secs(2) {
                 last_retry = Instant::now();
                 self.open_missing_sources();
+                self.follow_default_output();
             }
             let t = Instant::now();
-            if let Err(e) = self.tick(&mut last_sig) {
-                log::error!("vídeo: {e:#}");
+            // Sin dispositivo no se dibuja nada más (todo lo creado con él falla o no hace nada);
+            // el reloj sigue, y con él el audio, la emisión y la grabación.
+            if self.gpu_lost.lock().is_none() {
+                let res = self.tick(&mut last_sig);
+                if res.is_err() || window.0.elapsed() >= Duration::from_secs(1) {
+                    self.check_gpu();
+                }
+                if let Err(e) = res
+                    && self.gpu_lost.lock().is_none()
+                {
+                    errors.report(&format!("{e:#}"));
+                }
             }
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             {
                 let mut st = self.stats.lock();
                 st.frame_ms_peak = st.frame_ms_peak.max(ms);
             }
-            window.1 += 1;
+            // Sin gráfica no sale ningún frame: los fps bajan a 0 (y el informe de sesión lo dice).
+            if self.gpu_lost.lock().is_none() {
+                window.1 += 1;
+            }
             if window.0.elapsed() >= Duration::from_secs(1) {
                 self.stats.lock().fps = window.1 as f64 / window.0.elapsed().as_secs_f64();
                 window = (Instant::now(), 0);
@@ -1547,5 +1679,56 @@ fn route(rx: Receiver<MediaPacket>, outputs: &Outputs) {
         if let Some(r) = outputs.replay.lock().as_mut() {
             r.push(&p);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(state: DestState, failure: Option<&str>) -> DestStatus {
+        DestStatus {
+            name: "Twitch".into(),
+            state: Mutex::new(state),
+            bytes_sent: AtomicU64::new(1000),
+            dropped_frames: AtomicU64::new(2),
+            reconnects: AtomicU64::new(1),
+            failure: Mutex::new(failure.map(str::to_owned)),
+        }
+    }
+
+    /// Con un fallo apuntado, antes se bloqueaba para siempre (el test no terminaba).
+    #[test]
+    fn resumen_del_destino_sin_interbloqueo() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let caido = dest_summary(&status(DestState::Stopped, Some("roto")));
+            let vivo = dest_summary(&status(DestState::Live, None));
+            let _ = tx.send((caido, vivo));
+        });
+        let (caido, vivo) = rx.recv_timeout(Duration::from_secs(5)).expect("dest_summary se ha bloqueado");
+        assert_eq!(caido.state, "caído por un fallo inesperado (roto)");
+        assert_eq!(caido.failure.as_deref(), Some("roto"));
+        assert_eq!((vivo.state.as_str(), vivo.failure, vivo.bytes_sent, vivo.dropped_frames, vivo.reconnects), ("en directo", None, 1000, 2, 1));
+        // Los cerrojos quedan libres.
+        let st = status(DestState::Live, Some("x"));
+        dest_summary(&st);
+        assert!(st.failure.try_lock().is_some() && st.state.try_lock().is_some());
+    }
+
+    #[test]
+    fn un_error_repetido_no_llena_el_registro() {
+        let mut r = RepeatedLog::new("prueba");
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        assert!(r.report_at("fallo", t0));
+        // 60 por segundo durante casi 10 s: ninguno más.
+        assert!((1..600).all(|i| !r.report_at("fallo", at(i * 16))));
+        assert_eq!(r.repeats, 599);
+        // Pasados 10 s se vuelve a escribir (con la cuenta) y se empieza de cero.
+        assert!(r.report_at("fallo", at(10_001)));
+        assert_eq!(r.repeats, 0);
+        // Un error distinto se escribe al momento.
+        assert!(r.report_at("otro", at(10_002)));
     }
 }

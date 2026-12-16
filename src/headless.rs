@@ -158,6 +158,15 @@ pub fn run(args: &[String]) -> Result<()> {
                     s.reconnects.load(Relaxed),
                     crate::report::private_mb().unwrap_or(0.0)
                 );
+                if let Some(f) = s.failure.lock().as_deref() {
+                    log::error!("[{el:>4} s] {}: caído por un fallo inesperado ({f})", s.name);
+                }
+            }
+            if let Some(f) = engine.recording_failure() {
+                log::error!("[{el:>4} s] grabación parada: {f}");
+            }
+            if let Some(g) = engine.gpu_lost() {
+                log::error!("[{el:>4} s] gráfica perdida: {g}");
             }
         }
         if !switched && start.elapsed() > Duration::from_secs(secs / 2) {
@@ -187,6 +196,9 @@ pub fn run(args: &[String]) -> Result<()> {
     for s in engine.stream_statuses() {
         use std::sync::atomic::Ordering::Relaxed;
         log::info!("final {}: {} kB, {} descartados, {} reconexiones", s.name, s.bytes_sent.load(Relaxed) / 1000, s.dropped_frames.load(Relaxed), s.reconnects.load(Relaxed));
+    }
+    for a in engine.audio_input_status() {
+        log::info!("final audio «{}»: {} reaperturas, {}", a.name, a.reopens, a.failure.as_deref().unwrap_or("capturando"));
     }
     engine.shutdown();
     for (name, p) in &peaks {

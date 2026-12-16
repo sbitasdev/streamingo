@@ -6,13 +6,19 @@
 //!   programa y sus procesos hijos: el juego, Discord o la música por separado.
 //!
 //! Todas se piden a WASAPI ya en f32 a 48 kHz estéreo (AUTOCONVERTPCM), así el
-//! mezclador no tiene que remuestrear. Si un dispositivo desaparece, se reabre solo.
+//! mezclador no tiene que remuestrear.
+//!
+//! Recuperación: si un dispositivo desaparece (AUDCLNT_E_DEVICE_INVALIDATED) la entrada da
+//! silencio y se reabre sola en cuanto vuelve; las que siguen al predeterminado de Windows
+//! (micro sin elegir, escritorio, escucha) se reabren en el nuevo cuando cambia. El mezclador
+//! no se para nunca: lo que falta lo rellena con silencio.
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -66,6 +72,10 @@ pub struct SourceBuffer {
     /// Escuchar por los cascos: la captura deja una copia aparte para el monitor.
     pub monitor: AtomicBool,
     monitor_samples: Mutex<VecDeque<f32>>,
+    /// Por qué no está capturando (None = captura bien): dispositivo desconectado, programa cerrado…
+    pub failure: Mutex<Option<String>>,
+    /// Veces que se ha vuelto a abrir tras perder el dispositivo o cambiar el predeterminado.
+    pub reopens: AtomicU32,
 }
 
 impl SourceBuffer {
@@ -79,6 +89,8 @@ impl SourceBuffer {
             filters: Mutex::new(Default::default()),
             monitor: AtomicBool::new(false),
             monitor_samples: Mutex::new(VecDeque::new()),
+            failure: Mutex::new(None),
+            reopens: AtomicU32::new(0),
         }
     }
 
@@ -130,6 +142,7 @@ pub struct AudioSource {
 
 impl AudioSource {
     pub fn start(input: Input) -> Self {
+        watch_devices();
         let buffer = Arc::new(SourceBuffer::new());
         let stop = Arc::new(AtomicBool::new(false));
         let label = input.label();
@@ -138,29 +151,167 @@ impl AudioSource {
             .name(format!("audio {label}"))
             .spawn(move || {
                 let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-                let mut warned = false;
+                // Desde cuándo falta (para decir cuánto duró el silencio) y cuántos intentos van.
+                let mut lost: Option<Instant> = None;
+                let mut attempt = 0u32;
+                let mut first = true;
                 while !s.load(Ordering::Relaxed) {
-                    match capture_loop(&input, &b, &s) {
-                        Ok(()) => break,
-                        Err(e) => {
-                            // Programa cerrado, micro desenchufado…: se reintenta cada 2 s.
-                            if !warned {
-                                log::warn!("audio {l}: {e:#}; reintentando");
-                                warned = true;
-                            }
-                            for _ in 0..20 {
-                                if s.load(Ordering::Relaxed) {
-                                    return;
-                                }
-                                std::thread::sleep(Duration::from_millis(100));
-                            }
+                    let res = capture_loop(&input, &b, &s, &mut || {
+                        if let Some(t) = lost.take()
+                            && !first
+                        {
+                            b.reopens.fetch_add(1, Ordering::Relaxed);
+                            log::info!("audio {l}: vuelve a capturar tras {:.1} s sin señal", t.elapsed().as_secs_f64());
                         }
+                        first = false;
+                        attempt = 0;
+                        *b.failure.lock() = None;
+                    });
+                    let e = match res {
+                        Ok(()) => break,
+                        Err(e) => e,
+                    };
+                    if e.downcast_ref::<DefaultChanged>().is_some() {
+                        // Otro predeterminado (cascos ↔ altavoces): se abre ya el nuevo, sin esperar.
+                        log::info!("audio {l}: {e}; se abre el nuevo");
+                        lost.get_or_insert_with(Instant::now);
+                        continue;
+                    }
+                    let msg = describe(&e);
+                    if lost.is_none() || first {
+                        // Una vez por corte, no en cada reintento.
+                        log::warn!("audio {l}: {msg}; da silencio hasta que vuelva (se reintenta solo)");
+                    }
+                    lost.get_or_insert_with(Instant::now);
+                    first = false;
+                    *b.failure.lock() = Some(msg);
+                    // El medidor no se queda congelado en el último nivel.
+                    b.peak.store(0, Ordering::Relaxed);
+                    attempt += 1;
+                    // Se espera un poco, pero si Windows avisa de un dispositivo nuevo se prueba ya.
+                    let devices = devices_generation();
+                    let until = Instant::now() + retry_delay(attempt);
+                    while Instant::now() < until && devices_generation() == devices {
+                        if s.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
                     }
                 }
             })
             .expect("hilo de audio");
         Self { label, buffer, stop, thread: Some(thread) }
     }
+}
+
+/// Espera antes de volver a abrir una entrada que falla: rápido al principio (un cable que se
+/// mueve vuelve enseguida) y luego cada 2 s (un programa cerrado puede tardar en abrirse).
+pub fn retry_delay(attempt: u32) -> Duration {
+    Duration::from_millis(if attempt <= 4 { 500 } else { 2000 })
+}
+
+/// Cambió el dispositivo predeterminado: hay que reabrir la entrada en el nuevo.
+#[derive(Debug)]
+struct DefaultChanged;
+
+impl std::fmt::Display for DefaultChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ha cambiado el dispositivo predeterminado de Windows")
+    }
+}
+
+impl std::error::Error for DefaultChanged {}
+
+/// El error en palabras: los códigos de WASAPI más comunes se explican.
+fn describe(e: &anyhow::Error) -> String {
+    let code = e.chain().find_map(|c| c.downcast_ref::<windows::core::Error>()).map(|w| w.code());
+    match code {
+        Some(c) if c == AUDCLNT_E_DEVICE_INVALIDATED => format!("el dispositivo se ha desconectado (AUDCLNT_E_DEVICE_INVALIDATED; {e:#})"),
+        Some(c) if c == AUDCLNT_E_SERVICE_NOT_RUNNING => format!("el servicio de audio de Windows no está en marcha ({e:#})"),
+        Some(c) if c == AUDCLNT_E_DEVICE_IN_USE => format!("otro programa usa el dispositivo en exclusiva ({e:#})"),
+        _ => format!("{e:#}"),
+    }
+}
+
+// ------------------------------------------------------------------ vigilante de dispositivos
+
+/// Cambios que avisa Windows: del predeterminado de salida, del de entrada y de dispositivos
+/// que aparecen, desaparecen o cambian de estado. Las capturas comparan contadores (gratis).
+static RENDER_DEFAULT_GEN: AtomicU32 = AtomicU32::new(0);
+static CAPTURE_DEFAULT_GEN: AtomicU32 = AtomicU32::new(0);
+static DEVICES_GEN: AtomicU32 = AtomicU32::new(0);
+
+/// Cuántas veces ha cambiado el predeterminado (de salida si `render`), contando los simulados.
+pub fn default_generation(render: bool) -> u32 {
+    let (counter, fault) = if render { (&RENDER_DEFAULT_GEN, crate::fault::Target::DefaultOutput) } else { (&CAPTURE_DEFAULT_GEN, crate::fault::Target::DefaultInput) };
+    counter.load(Ordering::Relaxed) + crate::fault::started(&fault)
+}
+
+/// Sube cuando aparece, desaparece o cambia de estado algún dispositivo de audio.
+pub fn devices_generation() -> u32 {
+    DEVICES_GEN.load(Ordering::Relaxed) + crate::fault::started(&crate::fault::Target::DefaultOutput) + crate::fault::started(&crate::fault::Target::DefaultInput)
+}
+
+#[implement(IMMNotificationClient)]
+struct DeviceWatcher;
+
+impl IMMNotificationClient_Impl for DeviceWatcher_Impl {
+    fn OnDeviceStateChanged(&self, _id: &windows::core::PCWSTR, _state: DEVICE_STATE) -> windows::core::Result<()> {
+        DEVICES_GEN.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+    fn OnDeviceAdded(&self, _id: &windows::core::PCWSTR) -> windows::core::Result<()> {
+        DEVICES_GEN.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+    fn OnDeviceRemoved(&self, _id: &windows::core::PCWSTR) -> windows::core::Result<()> {
+        DEVICES_GEN.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+    fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, _id: &windows::core::PCWSTR) -> windows::core::Result<()> {
+        // NoOBS abre siempre el de la función «consola» (el que se elige en Configuración).
+        if role == eConsole {
+            if flow == eRender {
+                RENDER_DEFAULT_GEN.fetch_add(1, Ordering::Relaxed);
+            } else if flow == eCapture {
+                CAPTURE_DEFAULT_GEN.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        Ok(())
+    }
+    fn OnPropertyValueChanged(&self, _id: &windows::core::PCWSTR, _key: &windows::Win32::Foundation::PROPERTYKEY) -> windows::core::Result<()> {
+        Ok(())
+    }
+}
+
+/// El enumerador y el vigilante registrado viven mientras el programa (Windows llama desde sus hilos).
+struct Registered(#[allow(dead_code)] IMMDeviceEnumerator, #[allow(dead_code)] IMMNotificationClient);
+unsafe impl Send for Registered {}
+unsafe impl Sync for Registered {}
+
+static WATCHER: OnceLock<Option<Registered>> = OnceLock::new();
+
+/// Pide a Windows que avise de los cambios de dispositivos (una vez por programa).
+pub fn watch_devices() {
+    WATCHER.get_or_init(|| {
+        let res = (|| -> Result<Registered> {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+                let client: IMMNotificationClient = DeviceWatcher.into();
+                enumerator.RegisterEndpointNotificationCallback(&client)?;
+                Ok(Registered(enumerator, client))
+            }
+        })();
+        match res {
+            Ok(r) => Some(r),
+            Err(e) => {
+                // Sin avisos se sigue recuperando por errores, solo que no sigue al predeterminado.
+                log::warn!("audio: no se pudo vigilar los cambios de dispositivos: {e:#}");
+                None
+            }
+        }
+    });
 }
 
 impl AudioSource {
@@ -421,7 +572,26 @@ fn open(input: &Input) -> Result<(IAudioClient, bool)> {
     }
 }
 
-fn capture_loop(input: &Input, buf: &SourceBuffer, stop: &AtomicBool) -> Result<()> {
+/// Lo más que un micro puede pasar sin entregar nada: WASAPI da paquetes (aunque sean de
+/// silencio) cada 10 ms, así que esto es un dispositivo colgado. El loopback no cuenta: calla
+/// mientras no suena nada.
+const MIC_STALL: Duration = Duration::from_secs(3);
+
+/// Captura hasta que se pide parar (Ok) o falla el dispositivo (Err). `on_open` se llama al
+/// empezar a capturar.
+fn capture_loop(input: &Input, buf: &SourceBuffer, stop: &AtomicBool, on_open: &mut dyn FnMut()) -> Result<()> {
+    let label = input.label();
+    let simulated = crate::fault::Target::Audio(label.clone());
+    if crate::fault::active(&simulated) {
+        bail!("no está conectado (fallo simulado)");
+    }
+    // Las que siguen al predeterminado miran si cambia mientras capturan.
+    let follows = match input {
+        Input::Mic(None) => Some(false),
+        Input::Desktop => Some(true),
+        _ => None,
+    };
+    let generation = follows.map(default_generation);
     let (client, loopback) = open(input)?;
     let fmt = float_format();
     let mut flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
@@ -435,16 +605,30 @@ fn capture_loop(input: &Input, buf: &SourceBuffer, stop: &AtomicBool) -> Result<
         client.SetEventHandle(event)?;
         let capture: IAudioCaptureClient = client.GetService()?;
         client.Start()?;
-        log::info!("audio {}: capturando", input.label());
+        log::info!("audio {label}: capturando");
+        on_open();
+        let mut last_packet = Instant::now();
         let res = (|| -> Result<()> {
             while !stop.load(Ordering::Relaxed) {
                 // El loopback no avisa mientras no suena nada: se mira cada 20 ms de todos modos.
                 let _ = WaitForSingleObject(event, 20) == WAIT_OBJECT_0;
+                if crate::fault::active(&simulated) {
+                    return Err(windows::core::Error::from(AUDCLNT_E_DEVICE_INVALIDATED)).context("fallo simulado");
+                }
+                if let (Some(render), Some(g)) = (follows, generation)
+                    && default_generation(render) != g
+                {
+                    return Err(DefaultChanged.into());
+                }
+                if !loopback && last_packet.elapsed() > MIC_STALL {
+                    bail!("no llegan datos desde hace {} s", MIC_STALL.as_secs());
+                }
                 loop {
                     let n = capture.GetNextPacketSize()?;
                     if n == 0 {
                         break;
                     }
+                    last_packet = Instant::now();
                     let mut data = std::ptr::null_mut();
                     let mut frames = 0u32;
                     let mut pflags = 0u32;
@@ -617,16 +801,28 @@ pub struct Monitor {
 impl Monitor {
     /// `device`: id o parte del nombre de la salida; `None` = la predeterminada.
     pub fn start(sources: MixList, device: Option<String>) -> Self {
+        watch_devices();
         let stop = Arc::new(AtomicBool::new(false));
         let s = stop.clone();
         let thread = std::thread::Builder::new()
             .name("monitor de audio".into())
             .spawn(move || {
                 let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                let mut failing = false;
                 while !s.load(Ordering::Relaxed) {
-                    if let Err(e) = monitor_loop(&sources, &s, device.as_deref()) {
-                        log::warn!("monitor de audio: {e:#}");
-                        std::thread::sleep(Duration::from_secs(1));
+                    match monitor_loop(&sources, &s, device.as_deref()) {
+                        Ok(()) => failing = false,
+                        Err(e) => {
+                            if !failing {
+                                log::warn!("monitor de audio: {}; se reintenta solo", describe(&e));
+                                failing = true;
+                            }
+                            let devices = devices_generation();
+                            let until = Instant::now() + Duration::from_secs(1);
+                            while Instant::now() < until && devices_generation() == devices && !s.load(Ordering::Relaxed) {
+                                std::thread::sleep(Duration::from_millis(50));
+                            }
+                        }
                     }
                 }
             })
@@ -653,6 +849,11 @@ fn monitor_loop(sources: &MixList, stop: &AtomicBool, wanted: Option<&str>) -> R
             endpoints(eRender).ok()?.into_iter().find(|(_, id, name)| id == w || name.to_lowercase().contains(&needle)).map(|(d, _, _)| d)
         });
         let which = if chosen.is_some() { wanted.unwrap_or_default().to_owned() } else { "la salida predeterminada".to_owned() };
+        // Con la predeterminada se sigue a la nueva si cambia; si la elegida no estaba, se vuelve
+        // a ella en cuanto aparezca.
+        let on_default = chosen.is_none();
+        let fallback = on_default && wanted.is_some();
+        let (render_gen, devices_gen) = (default_generation(true), devices_generation());
         let device = match chosen {
             Some(d) => d,
             None => enumerator.GetDefaultAudioEndpoint(eRender, eConsole).context("no hay salida de audio")?,
@@ -672,6 +873,13 @@ fn monitor_loop(sources: &MixList, stop: &AtomicBool, wanted: Option<&str>) -> R
         let res = (|| -> Result<()> {
             while !stop.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(10));
+                if on_default && default_generation(true) != render_gen {
+                    log::info!("monitor de audio: ha cambiado la salida predeterminada; se pasa a la nueva");
+                    return Ok(());
+                }
+                if fallback && devices_generation() != devices_gen {
+                    return Ok(()); // quizá ha vuelto la salida elegida
+                }
                 let padding = client.GetCurrentPadding()? as usize;
                 let frames = MONITOR_TARGET_FRAMES.min(size).saturating_sub(padding);
                 if frames == 0 {
@@ -731,6 +939,32 @@ mod tests {
         let b = SourceBuffer::new();
         b.samples.lock().extend(samples.iter().copied());
         Arc::new(b)
+    }
+
+    #[test]
+    fn reintentos_rapidos_y_luego_cada_2_s() {
+        let v: Vec<_> = (1..=6).map(|a| retry_delay(a).as_millis()).collect();
+        assert_eq!(v, [500, 500, 500, 500, 2000, 2000]);
+    }
+
+    /// Mientras una entrada falta, el mezclador sigue dando bloques (de silencio) al mismo
+    /// ritmo, y cuando vuelve suena otra vez sin tocar nada.
+    #[test]
+    fn el_mezclador_sigue_si_falta_una_entrada() {
+        let mic = source(&[0.5; 8]);
+        let other = source(&[0.25; 8 * 200]);
+        let mut m = Mixer::new(list(vec![mic.clone(), other.clone()]), 4);
+        assert_eq!(m.mix()[0], (0.75 * i16::MAX as f32) as i16);
+        // El micro se ha desconectado: no llega nada suyo. La otra sigue sonando.
+        let out = m.mix();
+        assert_eq!(out.len(), 8);
+        assert_eq!(out[0], (0.25 * i16::MAX as f32) as i16);
+        for _ in 0..100 {
+            assert_eq!(m.mix().len(), 8, "siempre un bloque entero");
+        }
+        // Vuelve: su audio se oye de nuevo, sumado a la otra.
+        mic.push(&[0.5; 8]);
+        assert_eq!(m.mix()[0], (0.75 * i16::MAX as f32) as i16);
     }
 
     #[test]
