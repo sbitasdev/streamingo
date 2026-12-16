@@ -93,8 +93,13 @@ fn user_data_folder() -> String {
                 use windows::Win32::System::Threading::CreateMutexW;
                 // El mutex con nombre vive mientras viva el proceso (no se cierra a propósito).
                 let name = windows::core::HSTRING::from(format!("Local\\NoOBS-WebView2-{n}"));
-                let m = unsafe { CreateMutexW(None, false, &name) };
-                m.is_ok() && unsafe { GetLastError() } != ERROR_ALREADY_EXISTS
+                let Ok(m) = (unsafe { CreateMutexW(None, false, &name) }) else { return false };
+                if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+                    // Es de otro NoOBS: no hay que quedárselo abierto, o seguiría vivo cuando ese se cierre.
+                    let _ = unsafe { windows::Win32::Foundation::CloseHandle(m) };
+                    return false;
+                }
+                true
             });
             if slot != 1 {
                 log::info!("hay otro NoOBS abierto: las fuentes web usan la carpeta WebView2-{slot}");

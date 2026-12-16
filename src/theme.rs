@@ -746,7 +746,9 @@ pub fn draw_status(dis: &DRAWITEMSTRUCT) {
                 }
                 None => {
                     let low = part.to_lowercase();
-                    let warn = ["perdid", "lenta", "no se ve", "no se pudo", "ya usa", "reconectando", "no existe", "error", "caído", "sin señal", "aviso(s)"].iter().any(|k| low.contains(k));
+                    let warn = ["perdid", "lenta", "no se ve", "no se pudo", "ya usa", "reconectando", "no existe", "error", "caído", "sin señal", "aviso(s)"]
+                        .iter()
+                        .any(|k| low.contains(k));
                     let w = text_width(hdc, part, f.text);
                     let tr = RECT { left: x, top: r.top, right: r.right, bottom: r.bottom };
                     text(hdc, part, tr, f.text, if warn { WARN } else { MUTED }, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
