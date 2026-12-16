@@ -55,6 +55,10 @@ impl Gpu {
             let _ = mt.SetMultithreadProtected(true);
         }
         let dxgi: IDXGIDevice = device.cast()?;
+        if let Ok(desc) = unsafe { dxgi.GetAdapter().and_then(|a| a.GetDesc()) } {
+            let name = String::from_utf16_lossy(&desc.Description).trim_end_matches('\0').to_string();
+            log::info!("gráfica del lienzo: {name} (VEN_{:04X})", desc.VendorId);
+        }
         let winrt_device: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)? }.cast()?;
         Ok(Self { device, context, winrt_device, draw_lock: Arc::new(Mutex::new(())) })
     }

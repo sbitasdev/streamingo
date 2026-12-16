@@ -21,11 +21,11 @@ prototipo muy completo, no un producto.
 **Otros riesgos detectados:**
 | Riesgo | Detalle |
 |---|---|
-| Sin integración continua | No hay CI. Los tests solo se pasan en el PC del usuario, al publicar. |
+| ~~Sin integración continua~~ | Hecho: `.github/workflows/ci.yml` (formato, clippy sin avisos y tests en Windows). |
 | Medidas poco fiables en `noobs run` | El nivel de audio era el del último paquete y escondía los sonidos cortos (ya corregido). Hace falta un pico real por entrada. |
 | `src/ui.rs` tiene 4851 líneas | Casi una cuarta parte del código está en un solo archivo. Cualquier cambio de interfaz choca con todo lo demás. |
 | 285 `unwrap()` | Hay que revisarlos en los hilos de vídeo, audio y red: un panic en pleno directo corta la emisión. |
-| Elección del codificador | Cada arranque intenta primero el codificador de AMD (58 avisos en el registro) antes de usar NVENC. Funciona, pero hace ruido y tarda más en arrancar. |
+| ~~Elección del codificador~~ | Ya estaba resuelto desde el 10-12 (se prueba primero el de la gráfica del lienzo); los 58 avisos eran anteriores. Ahora el registro dice qué gráfica dibuja. |
 | La distribución depende de git y cargo | La autoactualización hace `git fetch` y compila. Solo funciona en el PC de quien desarrolla. |
 | Un único equipo de pruebas | Se ha probado con RTX 3080, Windows 11 y un solo usuario. |
 
@@ -50,8 +50,18 @@ Objetivo: un directo real en Twitch y Kick hecho solo con NoOBS, con OBS abierto
 | 1.2 | Emitir a Kick (RTMPS) en un directo privado o de prueba. | Usuario + equipo |
 | 1.3 | Multistream Twitch + Kick + grabación durante 1 hora, comprobando la sincronía en el VOD. | Usuario |
 | 1.4 | Iniciar sesión en el chat de Twitch y de Kick y escribir un mensaje. | Usuario |
-| 1.5 | Añadir un **informe de sesión**: al parar, NoOBS escribe un resumen (duración, frames perdidos por destino, reconexiones, desfase entre audio y vídeo, picos de CPU, GPU y memoria). | Equipo — *motor* |
+| 1.5 ✅ | Añadir un **informe de sesión**: al parar, NoOBS escribe un resumen (duración, frames perdidos por destino, reconexiones, desfase entre audio y vídeo, picos de CPU, GPU y memoria). | Equipo — *motor* |
 | 1.6 | **Prueba de aguante** automática: `noobs run` contra un receptor local durante 4 h. Se comprueba que la memoria se mantiene estable y que el desfase no crece. | Equipo — *calidad* |
+
+**1.5 hecho (2026-12-16):** al parar el directo, NoOBS guarda un informe en `%LOCALAPPDATA%\NoOBS\informes`
+y lo copia al registro: duración; por destino, MB enviados, kbps de media, frames descartados, reconexiones y estado
+final; fps de media y mínimo (sin los 5 s de arranque) y segundos por debajo del 95 %; pico de tiempo por frame;
+frames perdidos en el codificador; bitrate mínimo del adaptativo; procesador medio y de pico; memoria privada al
+empezar, al acabar y de pico. Termina con «sin problemas» o la lista de avisos. Falta el desfase entre audio y vídeo y
+el uso de la GPU (se añadirán con la prueba de aguante).
+
+**1.6 en marcha (2026-12-16, desde las 17:20):** `noobs run` 4 h contra `noobs sink --descartar` (receptor local que no
+guarda nada), con la escena de prueba (web animada con sonido + tono). `noobs run` apunta la memoria cada 30 s.
 
 **Se pasa de fase cuando:** hay 3 directos reales completos sin caídas atribuibles a NoOBS.
 
@@ -84,12 +94,12 @@ Pendiente de la prueba: `noobs run` ya escribe sus medidas cada 30 s en el regis
 porque, lanzado desde PowerShell, la salida de una app de ventana se pierde.
 
 ### Fase 2 — Robustez (semanas 2–3)
-- **CI en GitHub Actions** (runner de Windows): `cargo fmt --check`, `clippy -D warnings` y tests. Los tests que
-  necesitan GPU o red se marcan con `#[ignore]` y se lanzan a mano.
+- ✅ **CI en GitHub Actions** (runner de Windows): `cargo fmt --check`, `clippy --all-targets -D warnings` y tests.
+  Los tests de GPU se saltan solos si el runner no tiene. Falta verla pasar en GitHub (se activa con el próximo push).
 - Revisar los `unwrap()` de los hilos críticos (captura, compositor, codificador, mezclador, RTMP y grabación):
   cambiarlos por errores con recuperación.
-- **Elegir el codificador por adaptador:** usar el MFT de la misma gráfica que el `ID3D11Device` y probar los demás
-  solo si ese falla.
+- ✅ **Elegir el codificador por adaptador:** ya se usa primero el MFT del mismo fabricante que la gráfica del lienzo.
+  Pendiente solo si aparece un equipo con dos gráficas del mismo fabricante (habría que comparar el LUID).
 - Recuperarse sin cortar la emisión cuando se desconecta la cámara o el micro, cambia la salida de audio o se
   reinicia el controlador de la GPU (TDR).
 - Partir `ui.rs` en módulos (`ui/escenas.rs`, `ui/fuentes.rs`, `ui/mezclador.rs`, `ui/chat.rs`, `ui/emision.rs`,
