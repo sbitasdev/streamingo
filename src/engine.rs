@@ -239,6 +239,8 @@ struct Inner {
     source_errors: Mutex<HashMap<String, String>>,
     /// Con qué ajustes se abrió cada fuente: si cambian (otra URL, otra ventana), se reabre.
     opened_kinds: Mutex<HashMap<String, SourceKind>>,
+    /// Retardo de la imagen aplicado a cada fuente abierta (ver `sources::Delayed`).
+    video_delays: Mutex<HashMap<String, u32>>,
     /// Búfer de audio de cada fuente multimedia (por nombre): lo llena la fuente y lo lee el
     /// mezclador como una entrada más. Existe aunque la fuente esté cerrada.
     media_audio: Mutex<HashMap<String, Arc<audio::SourceBuffer>>>,
@@ -310,6 +312,7 @@ impl Engine {
             record_pause: Mutex::new((None, Duration::ZERO)),
             source_errors: Mutex::new(HashMap::new()),
             opened_kinds: Mutex::new(HashMap::new()),
+            video_delays: Mutex::new(HashMap::new()),
             media_audio: Mutex::new(HashMap::new()),
             masks: Mutex::new(HashMap::new()),
             luts: Mutex::new(HashMap::new()),
@@ -1464,6 +1467,7 @@ impl Inner {
                     self.source_errors.lock().remove(&s.name);
                     self.opened_kinds.lock().insert(s.name.clone(), s.kind.clone());
                     self.sources.write().insert(s.name.clone(), src);
+                    self.video_delays.lock().insert(s.name.clone(), 0);
                 }
                 Err(e) => {
                     let msg = format!("{e:#}");
@@ -1471,6 +1475,23 @@ impl Inner {
                         log::info!("fuente «{}» no disponible: {msg} (se reintenta sola)", s.name);
                     }
                 }
+            }
+        }
+        // Retardo de la imagen: se pone o se quita sobre la fuente ya abierta, sin reabrirla.
+        {
+            let mut applied = self.video_delays.lock();
+            let mut sources = self.sources.write();
+            for s in &cfg.sources {
+                let want = s.delay_ms.min(sources::MAX_VIDEO_DELAY_MS);
+                let Some(cur) = sources.get(&s.name).cloned() else { continue };
+                if applied.get(&s.name).copied().unwrap_or(0) == want {
+                    continue;
+                }
+                let raw = cur.inner_source().unwrap_or(cur);
+                let next: Arc<dyn VideoSource> = if want > 0 { Arc::new(sources::Delayed::new(raw, &self.gpu(), want)) } else { raw };
+                sources.insert(s.name.clone(), next);
+                applied.insert(s.name.clone(), want);
+                log::info!("fuente «{}»: imagen con {want} ms de retardo", s.name);
             }
         }
         // Fuentes que ya no están en la configuración.

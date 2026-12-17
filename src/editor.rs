@@ -286,11 +286,11 @@ pub fn add_vertical_scene(cfg: &mut Config, name: &str, from: Option<&str>) -> R
         flip_v: false,
     };
     let bg = unique_name(cfg.sources.iter().map(|s| s.name.as_str()), "Fondo vertical");
-    cfg.sources.push(SourceConfig { name: bg.clone(), kind: crate::config::SourceKind::Color { bgra: [16, 12, 10, 255] } });
+    cfg.sources.push(SourceConfig { name: bg.clone(), kind: crate::config::SourceKind::Color { bgra: [16, 12, 10, 255] }, delay_ms: 0 });
     let mut items = vec![item(&bg, (0.0, 0.0, w, h))];
     if let Some(from) = from.filter(|f| cfg.scene(f).is_some_and(|s| !s.vertical)) {
         let src = unique_name(cfg.sources.iter().map(|s| s.name.as_str()), &format!("Escena {from}"));
-        cfg.sources.push(SourceConfig { name: src.clone(), kind: crate::config::SourceKind::Scene { scene: from.to_owned() } });
+        cfg.sources.push(SourceConfig { name: src.clone(), kind: crate::config::SourceKind::Scene { scene: from.to_owned() }, delay_ms: 0 });
         let sh = w * cfg.video.height as f32 / cfg.video.width.max(1) as f32;
         items.push(item(&src, (0.0, ((h - sh) * 0.4).round(), w, sh.round())));
     }
@@ -610,7 +610,7 @@ mod tests {
     }
 
     fn color(name: &str) -> SourceConfig {
-        SourceConfig { name: name.into(), kind: SourceKind::Color { bgra: [0, 0, 0, 255] } }
+        SourceConfig { name: name.into(), kind: SourceKind::Color { bgra: [0, 0, 0, 255] }, delay_ms: 0 }
     }
 
     #[test]
@@ -781,9 +781,13 @@ mod tests {
     fn multimedia_con_su_audio() {
         use crate::config::{AudioKind, SourceKind};
         let mut c = cfg();
-        let n =
-            add_source(&mut c, "Escena", SourceConfig { name: "Intro".into(), kind: SourceKind::Media { path: "C:\\intro.mp4".into(), looping: false } }, (0.0, 0.0, 10.0, 10.0))
-                .unwrap();
+        let n = add_source(
+            &mut c,
+            "Escena",
+            SourceConfig { name: "Intro".into(), kind: SourceKind::Media { path: "C:\\intro.mp4".into(), looping: false }, delay_ms: 0 },
+            (0.0, 0.0, 10.0, 10.0),
+        )
+        .unwrap();
         assert!(c.audio.inputs.iter().any(|i| i.name == "Intro" && i.kind == AudioKind::Media { source: n.clone() }));
         rename_source(&mut c, "Intro", "Alerta").unwrap();
         assert!(c.audio.inputs.iter().any(|i| i.name == "Alerta" && i.kind == AudioKind::Media { source: "Alerta".into() }));
@@ -797,12 +801,12 @@ mod tests {
         use crate::config::SourceKind;
         let mut c = cfg();
         add_scene(&mut c, "Cámara", None).unwrap();
-        add_source(&mut c, "Escena", SourceConfig { name: "Cámara".into(), kind: SourceKind::Scene { scene: "Cámara".into() } }, (0.0, 0.0, 960.0, 540.0)).unwrap();
+        add_source(&mut c, "Escena", SourceConfig { name: "Cámara".into(), kind: SourceKind::Scene { scene: "Cámara".into() }, delay_ms: 0 }, (0.0, 0.0, 960.0, 540.0)).unwrap();
         assert!(c.validate().is_ok());
         assert!(c.nests("Escena", "Cámara", 0));
         // Meter «Escena» dentro de «Cámara» haría un bucle.
         let mut bad = c.clone();
-        add_source(&mut bad, "Cámara", SourceConfig { name: "Todo".into(), kind: SourceKind::Scene { scene: "Escena".into() } }, (0.0, 0.0, 10.0, 10.0)).unwrap();
+        add_source(&mut bad, "Cámara", SourceConfig { name: "Todo".into(), kind: SourceKind::Scene { scene: "Escena".into() }, delay_ms: 0 }, (0.0, 0.0, 10.0, 10.0)).unwrap();
         assert!(bad.validate().is_err());
         // Renombrar la escena arrastra la fuente; borrarla la quita de las demás.
         rename_scene(&mut c, "Cámara", "Cam").unwrap();

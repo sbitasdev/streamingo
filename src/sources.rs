@@ -28,6 +28,106 @@ pub trait VideoSource: Send + Sync {
     fn ended(&self) -> bool {
         false
     }
+    /// La fuente de debajo si esta la envuelve (el retardo de la imagen).
+    fn inner_source(&self) -> Option<Arc<dyn VideoSource>> {
+        None
+    }
+}
+
+// ---------------------------------------------------------------- retardo de la imagen
+
+/// Como mucho se retrasa esto (y se guardan como mucho tantos frames: 2 s a 60 fps).
+pub const MAX_VIDEO_DELAY_MS: u32 = 2000;
+const MAX_DELAYED_FRAMES: usize = 130;
+
+/// Una fuente con la imagen retrasada: guarda en la gráfica copias de sus frames nuevos y
+/// enseña el de hace `delay` (para cuadrar una cámara que va adelantada).
+pub struct Delayed {
+    inner: Arc<dyn VideoSource>,
+    gpu: Gpu,
+    delay: Duration,
+    state: Mutex<DelayState>,
+}
+
+#[derive(Default)]
+struct DelayState {
+    last_id: Option<u64>,
+    /// Copias de los frames, la más vieja primero, con cuándo llegaron.
+    queue: std::collections::VecDeque<(Instant, ID3D11Texture2D, u64)>,
+    /// Texturas ya enseñadas, para reutilizarlas.
+    pool: Vec<ID3D11Texture2D>,
+}
+
+unsafe impl Send for DelayState {}
+
+impl Delayed {
+    pub fn new(inner: Arc<dyn VideoSource>, gpu: &Gpu, delay_ms: u32) -> Self {
+        Self { inner, gpu: gpu.clone(), delay: Duration::from_millis(delay_ms.min(MAX_VIDEO_DELAY_MS) as u64), state: Mutex::new(DelayState::default()) }
+    }
+
+    fn copy_of(&self, st: &mut DelayState, tex: &ID3D11Texture2D) -> Option<ID3D11Texture2D> {
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { tex.GetDesc(&mut desc) };
+        let fits = |t: &ID3D11Texture2D| {
+            let mut d = D3D11_TEXTURE2D_DESC::default();
+            unsafe { t.GetDesc(&mut d) };
+            (d.Width, d.Height, d.Format, d.MipLevels, d.ArraySize) == (desc.Width, desc.Height, desc.Format, desc.MipLevels, desc.ArraySize)
+        };
+        let copy = match st.pool.iter().position(fits) {
+            Some(i) => st.pool.swap_remove(i),
+            None => {
+                let d = D3D11_TEXTURE2D_DESC {
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                    CPUAccessFlags: 0,
+                    MiscFlags: 0,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    ..desc
+                };
+                let mut t = None;
+                unsafe { self.gpu.device.CreateTexture2D(&d, None, Some(&mut t)) }.ok()?;
+                t?
+            }
+        };
+        let _g = self.gpu.draw_lock.lock();
+        unsafe { self.gpu.context.CopyResource(&copy, tex) };
+        Some(copy)
+    }
+}
+
+impl VideoSource for Delayed {
+    fn frame(&self) -> Option<(ID3D11Texture2D, u64)> {
+        let mut st = self.state.lock();
+        let now = Instant::now();
+        if let Some((tex, id)) = self.inner.frame()
+            && st.last_id != Some(id)
+        {
+            st.last_id = Some(id);
+            if let Some(copy) = self.copy_of(&mut st, &tex) {
+                st.queue.push_back((now, copy, id));
+            }
+            while st.queue.len() > MAX_DELAYED_FRAMES {
+                if let Some((_, t, _)) = st.queue.pop_front() {
+                    st.pool.push(t);
+                }
+            }
+        }
+        // El más nuevo de los que ya llevan `delay` esperando; los anteriores ya no hacen falta.
+        while st.queue.len() >= 2 && now.duration_since(st.queue[1].0) >= self.delay {
+            if let Some((_, t, _)) = st.queue.pop_front() {
+                st.pool.push(t);
+            }
+        }
+        st.queue.front().map(|(_, t, id)| (t.clone(), *id))
+    }
+
+    fn ended(&self) -> bool {
+        self.inner.ended()
+    }
+
+    fn inner_source(&self) -> Option<Arc<dyn VideoSource>> {
+        Some(self.inner.clone())
+    }
 }
 
 impl VideoSource for Capture {

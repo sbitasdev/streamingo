@@ -129,7 +129,7 @@ impl Choices {
 
         // Imagen: la pantalla elegida, encajada en el lienzo sin deformarla.
         let (x, y, w, h) = fit(self.monitor_size, (preset.width, preset.height));
-        c.sources = vec![SourceConfig { name: "Pantalla".into(), kind: SourceKind::Monitor { index: self.monitor } }];
+        c.sources = vec![SourceConfig { name: "Pantalla".into(), kind: SourceKind::Monitor { index: self.monitor }, delay_ms: 0 }];
         c.scenes = vec![Scene {
             name: "Escena".into(),
             items: vec![SceneItem {

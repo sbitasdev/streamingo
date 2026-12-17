@@ -52,6 +52,7 @@ const MENU_FILTER_MASK_OFF: u32 = 1527;
 const MENU_FILTER_SCROLL: u32 = 1528;
 const MENU_FILTER_BLUR: u32 = 1550;
 const MENU_FILTER_SHARPEN: u32 = 1551;
+const MENU_VIDEO_DELAY: u32 = 1560;
 const MENU_FILTER_LUT: u32 = 1552;
 const MENU_FILTER_LUT_AMOUNT: u32 = 1553;
 const MENU_FILTER_LUT_OFF: u32 = 1554;
@@ -287,6 +288,9 @@ impl App {
             menu_sep(fm);
             menu_add(fm, MENU_FILTER_RESET, "Quitar filtros", !filters.is_neutral());
             menu_sub(menu, fm, if filters.is_neutral() { "Filtros" } else { "Filtros (activos)" });
+            let delay = current.as_ref().and_then(|it| cfg.sources.iter().find(|s| s.name == it.source)).map_or(0, |s| s.delay_ms);
+            let delay_txt = if delay > 0 { format!(" ({delay} ms)") } else { String::new() };
+            menu_add(menu, MENU_VIDEO_DELAY, &format!("Retraso de la imagen…{delay_txt}"), has);
             menu_sep(menu);
             menu_add(menu, MENU_REMOVE, "Quitar de la escena", has);
             popup(self.hwnd, menu, at)
@@ -306,7 +310,7 @@ impl App {
                 _ if (MENU_MONITOR..MENU_MONITOR + 100).contains(&cmd) => {
                     let i = (cmd - MENU_MONITOR) as usize;
                     let rect = editor::fit(canvas, monitor_size(monitors[i]));
-                    add_new(self, SourceConfig { name: format!("Pantalla {}", i + 1), kind: SourceKind::Monitor { index: i } }, rect)?;
+                    add_new(self, SourceConfig { name: format!("Pantalla {}", i + 1), kind: SourceKind::Monitor { index: i }, delay_ms: 0 }, rect)?;
                 }
                 _ if (MENU_WINDOW..MENU_WINDOW + 100).contains(&cmd) => {
                     let (h, exe, title) = &windows[(cmd - MENU_WINDOW) as usize];
@@ -316,7 +320,7 @@ impl App {
                     }
                     let rect = editor::fit(canvas, ((r.right - r.left) as u32, (r.bottom - r.top) as u32));
                     let matches = if exe.is_empty() { title.clone() } else { exe.clone() };
-                    add_new(self, SourceConfig { name: short(title, 30), kind: SourceKind::Window { matches } }, rect)?;
+                    add_new(self, SourceConfig { name: short(title, 30), kind: SourceKind::Window { matches }, delay_ms: 0 }, rect)?;
                 }
                 _ if (MENU_CAMERA..MENU_CAMERA + 100).contains(&cmd) => {
                     let name = &cameras[(cmd - MENU_CAMERA) as usize];
@@ -324,18 +328,18 @@ impl App {
                     let (w, h) = (canvas.0 as f32 / 4.0, canvas.1 as f32 / 4.0);
                     let m = canvas.0 as f32 / 80.0;
                     let rect = ((canvas.0 as f32 - w - m).round(), (canvas.1 as f32 - h - m).round(), w.round(), h.round());
-                    add_new(self, SourceConfig { name: "Cámara".into(), kind: SourceKind::Camera { device: Some(name.clone()) } }, rect)?;
+                    add_new(self, SourceConfig { name: "Cámara".into(), kind: SourceKind::Camera { device: Some(name.clone()) }, delay_ms: 0 }, rect)?;
                 }
                 MENU_IMAGE => {
                     let Some(path) = pick_image(self.hwnd) else { return Ok(()) };
                     let (w, h, _) = crate::sources::load_image(&path)?;
                     let rect = if w <= canvas.0 && h <= canvas.1 { (0.0, 0.0, w as f32, h as f32) } else { editor::fit(canvas, (w, h)) };
                     let stem = std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imagen".into());
-                    add_new(self, SourceConfig { name: stem, kind: SourceKind::Image { path } }, rect)?;
+                    add_new(self, SourceConfig { name: stem, kind: SourceKind::Image { path }, delay_ms: 0 }, rect)?;
                 }
                 MENU_COLOR => {
                     let Some(bgra) = pick_color(self.hwnd, [0, 0, 0, 255]) else { return Ok(()) };
-                    add_new(self, SourceConfig { name: "Color".into(), kind: SourceKind::Color { bgra } }, (0.0, 0.0, canvas.0 as f32, canvas.1 as f32))?;
+                    add_new(self, SourceConfig { name: "Color".into(), kind: SourceKind::Color { bgra }, delay_ms: 0 }, (0.0, 0.0, canvas.0 as f32, canvas.1 as f32))?;
                 }
                 MENU_TEXT => {
                     let Some(t) = self.ask("Texto", "Texto (escribe \\n para saltar de línea):", "Texto") else { return Ok(()) };
@@ -344,7 +348,7 @@ impl App {
                     let (w, h) = crate::sources::measure_text(&text, &style)?;
                     let rect = ((canvas.0 as f32 - w as f32) / 2.0, (canvas.1 as f32 - h as f32) / 2.0, w as f32, h as f32);
                     let name = short(text.lines().next().unwrap_or("Texto"), 24);
-                    add_new(self, SourceConfig { name, kind: SourceKind::Text { text, file: None, style, width: w, height: h } }, rect)?;
+                    add_new(self, SourceConfig { name, kind: SourceKind::Text { text, file: None, style, width: w, height: h }, delay_ms: 0 }, rect)?;
                 }
                 MENU_MEDIA => {
                     let Some(path) = pick_file(self.hwnd, MEDIA_FILTER) else { return Ok(()) };
@@ -355,13 +359,13 @@ impl App {
                         None => (0.0, 0.0, canvas.0 as f32, canvas.1 as f32),
                     };
                     let stem = std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Multimedia".into());
-                    add_new(self, SourceConfig { name: stem, kind: SourceKind::Media { path, looping: true } }, rect)?;
+                    add_new(self, SourceConfig { name: stem, kind: SourceKind::Media { path, looping: true }, delay_ms: 0 }, rect)?;
                 }
                 MENU_MEDIA_RESTART => self.engine.restart_source(&current.clone().unwrap().source),
                 _ if (MENU_NEST..MENU_NEST + 100).contains(&cmd) => {
                     let inner = cfg.scenes[(cmd - MENU_NEST) as usize].name.clone();
                     let kind = SourceKind::Scene { scene: inner.clone() };
-                    add_new(self, SourceConfig { name: inner, kind }, (0.0, 0.0, canvas.0 as f32, canvas.1 as f32))?;
+                    add_new(self, SourceConfig { name: inner, kind, delay_ms: 0 }, (0.0, 0.0, canvas.0 as f32, canvas.1 as f32))?;
                 }
                 MENU_SLIDES => {
                     let Some(folder) = pick_slides_folder(self.hwnd) else { return Ok(()) };
@@ -378,7 +382,7 @@ impl App {
                     };
                     let rect = (((canvas.0 - bw) / 2) as f32, ((canvas.1 - bh) / 2) as f32, bw as f32, bh as f32);
                     let kind = SourceKind::Slideshow { files, interval_ms: 8000, looping: true, random: false, width: bw, height: bh };
-                    add_new(self, SourceConfig { name: "Presentación".into(), kind }, rect)?;
+                    add_new(self, SourceConfig { name: "Presentación".into(), kind, delay_ms: 0 }, rect)?;
                 }
                 MENU_SLIDES_FOLDER | MENU_SLIDES_TIME | MENU_SLIDES_LOOP | MENU_SLIDES_RANDOM | MENU_SLIDES_BOX => {
                     let name = current.clone().unwrap().source;
@@ -422,7 +426,7 @@ impl App {
                 MENU_WEB => {
                     let Some(url) = self.ask("Página web", "Dirección de la página (overlay, alertas, chat…):", "http://localhost:8787/") else { return Ok(()) };
                     let kind = SourceKind::Web { url: url.clone(), width: canvas.0, height: canvas.1, css: None, shutdown: false };
-                    add_new(self, SourceConfig { name: web_name(&url), kind }, (0.0, 0.0, canvas.0 as f32, canvas.1 as f32))?;
+                    add_new(self, SourceConfig { name: web_name(&url), kind, delay_ms: 0 }, (0.0, 0.0, canvas.0 as f32, canvas.1 as f32))?;
                 }
                 MENU_CHAT_OVERLAY => {
                     let url = format!("{}?max=12&fade=60", self.overlay.as_ref().unwrap().url());
@@ -431,7 +435,7 @@ impl App {
                     let (w, h) = ((cw * 0.22).round(), (ch * 0.6).round());
                     let rect = ((cw - w - cw * 0.01).round(), ((ch - h) / 2.0).round(), w, h);
                     let kind = SourceKind::Web { url, width: w as u32, height: h as u32, css: None, shutdown: false };
-                    add_new(self, SourceConfig { name: "Chat en pantalla".into(), kind }, rect)?;
+                    add_new(self, SourceConfig { name: "Chat en pantalla".into(), kind, delay_ms: 0 }, rect)?;
                     if self.chat.is_none() {
                         message_box(
                             self.hwnd,
@@ -609,6 +613,25 @@ impl App {
                     })?;
                 }
                 MENU_CSS => self.edit_css(&current.clone().unwrap().source)?,
+                MENU_VIDEO_DELAY => {
+                    let name = current.clone().unwrap().source;
+                    let now = self.engine.config().sources.iter().find(|s| s.name == name).map_or(0, |s| s.delay_ms);
+                    let label = format!(
+                        "Retraso de la imagen de «{name}», en milisegundos (0 = sin retraso, máximo {}). Sirve para cuadrar una cámara que llega antes que el juego o que tu voz:",
+                        crate::sources::MAX_VIDEO_DELAY_MS
+                    );
+                    let Some(v) = self.ask("Retraso de la imagen", &label, &now.to_string()) else { return Ok(()) };
+                    let ms: u32 = v.trim().trim_end_matches("ms").trim().parse().map_err(|_| anyhow::anyhow!("«{v}» no es un número de milisegundos"))?;
+                    if ms > crate::sources::MAX_VIDEO_DELAY_MS {
+                        anyhow::bail!("como mucho {} ms", crate::sources::MAX_VIDEO_DELAY_MS);
+                    }
+                    self.edit(|c| {
+                        if let Some(s) = c.sources.iter_mut().find(|s| s.name == name) {
+                            s.delay_ms = ms;
+                        }
+                        Ok(())
+                    })?;
+                }
                 MENU_SHUTDOWN => {
                     let name = current.clone().unwrap().source;
                     self.edit(|c| {

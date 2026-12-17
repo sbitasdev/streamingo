@@ -266,6 +266,10 @@ pub struct SourceConfig {
     pub name: String,
     #[serde(flatten)]
     pub kind: SourceKind,
+    /// Retardo de la imagen en milisegundos (como el filtro «Retraso de renderizado» de OBS),
+    /// para cuadrar una cámara que va adelantada respecto al juego o al audio. Máximo 2000.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub delay_ms: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -401,7 +405,7 @@ impl Default for Config {
         Self {
             video: VideoSettings::default(),
             audio: AudioSettings::default(),
-            sources: vec![SourceConfig { name: "Pantalla".into(), kind: SourceKind::Monitor { index: 0 } }],
+            sources: vec![SourceConfig { name: "Pantalla".into(), kind: SourceKind::Monitor { index: 0 }, delay_ms: 0 }],
             scenes: vec![Scene {
                 name: "Escena".into(),
                 items: vec![SceneItem {
@@ -646,7 +650,7 @@ mod tests {
     #[test]
     fn json_ida_y_vuelta() {
         let mut cfg = Config::default();
-        cfg.sources.push(SourceConfig { name: "Cam".into(), kind: SourceKind::Camera { device: Some("NVIDIA".into()) } });
+        cfg.sources.push(SourceConfig { name: "Cam".into(), kind: SourceKind::Camera { device: Some("NVIDIA".into()) }, delay_ms: 0 });
         cfg.audio.inputs.push(AudioInputConfig {
             name: "Juego".into(),
             kind: AudioKind::App { exe: "League of Legends.exe".into() },

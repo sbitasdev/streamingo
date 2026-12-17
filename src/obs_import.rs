@@ -663,7 +663,7 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
     }
     for name in &used {
         if let Some(kind) = obs.source_config(name) {
-            cfg.sources.push(SourceConfig { name: name.clone(), kind });
+            cfg.sources.push(SourceConfig { name: name.clone(), kind, delay_ms: 0 });
         }
     }
     for s in &mut cfg.scenes {
