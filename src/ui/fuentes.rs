@@ -54,6 +54,9 @@ const MENU_FILTER_BLUR: u32 = 1550;
 const MENU_FILTER_SHARPEN: u32 = 1551;
 const MENU_VIDEO_DELAY: u32 = 1560;
 const MENU_ITEM_FADE: u32 = 1561;
+const MENU_GROUP: u32 = 1562;
+const MENU_UNGROUP: u32 = 1563;
+const MENU_GROUP_EDIT: u32 = 1564;
 const MENU_FILTER_LUT: u32 = 1552;
 const MENU_FILTER_LUT_AMOUNT: u32 = 1553;
 const MENU_FILTER_LUT_OFF: u32 = 1554;
@@ -89,8 +92,20 @@ impl App {
             let r = unsafe { SendMessageW(lv, LVM_HITTEST, None, Some(LPARAM(&mut hit as *mut _ as isize))) }.0;
             (r >= 0).then_some(r as usize)
         };
+        // Varias seleccionadas (Ctrl o Mayús + clic): se conservan si el clic cae en una de ellas.
+        let mut selected_rows = Vec::new();
+        let mut r = -1isize;
+        loop {
+            r = unsafe { SendMessageW(lv, LVM_GETNEXTITEM, Some(WPARAM(r as usize)), Some(LPARAM(LVNI_SELECTED as isize))) }.0;
+            if r < 0 {
+                break;
+            }
+            selected_rows.push(r as usize);
+        }
         let index = row.and_then(|r| self.source_row_to_index(r));
-        if index.is_some() {
+        let multi = row.is_some_and(|r| selected_rows.len() > 1 && selected_rows.contains(&r));
+        let group_indices: Vec<usize> = if multi { selected_rows.iter().filter_map(|&r| self.source_row_to_index(r)).collect() } else { Vec::new() };
+        if index.is_some() && !multi {
             self.select_item(index);
         }
         let cfg = self.engine.config();
@@ -295,6 +310,18 @@ impl App {
             let fade = current.as_ref().map_or(0, |it| it.fade_ms);
             let fade_txt = if fade > 0 { format!(" ({fade} ms)") } else { String::new() };
             menu_add(menu, MENU_ITEM_FADE, &format!("Fundido al mostrar u ocultar…{fade_txt}"), has);
+            menu_sep(menu);
+            let is_group = current.as_ref().is_some_and(|it| editor::is_group_item(&cfg, it));
+            menu_add(
+                menu,
+                MENU_GROUP,
+                &if group_indices.len() > 1 { format!("Agrupar las {} seleccionadas", group_indices.len()) } else { "Agrupar (elige varias con Ctrl + clic)".to_owned() },
+                group_indices.len() > 1,
+            );
+            if is_group {
+                menu_add(menu, MENU_GROUP_EDIT, "Editar el grupo", true);
+                menu_add(menu, MENU_UNGROUP, "Desagrupar", true);
+            }
             menu_sep(menu);
             menu_add(menu, MENU_REMOVE, "Quitar de la escena", has);
             popup(self.hwnd, menu, at)
@@ -617,6 +644,24 @@ impl App {
                     })?;
                 }
                 MENU_CSS => self.edit_css(&current.clone().unwrap().source)?,
+                MENU_GROUP => {
+                    let Some(name) = self.ask("Agrupar", "Nombre del grupo:", "Grupo") else { return Ok(()) };
+                    let indices = group_indices.clone();
+                    self.edit(|c| editor::group_items(c, &scene, &indices, name.trim()).map(|_| ()))?;
+                }
+                MENU_UNGROUP => {
+                    let i = index.unwrap();
+                    self.edit(|c| editor::ungroup(c, &scene, i))?;
+                }
+                MENU_GROUP_EDIT => {
+                    let source = current.clone().unwrap().source;
+                    let group = match self.engine.config().sources.iter().find(|s| s.name == source).map(|s| s.kind.clone()) {
+                        Some(SourceKind::Scene { scene }) => scene,
+                        _ => return Ok(()),
+                    };
+                    self.engine.set_scene(&group)?;
+                    self.flash(&format!("Editando el grupo «{group}»: pulsa una escena para volver"));
+                }
                 MENU_ITEM_FADE => {
                     let i = index.unwrap();
                     let it = current.clone().unwrap();

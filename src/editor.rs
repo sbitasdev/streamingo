@@ -164,12 +164,79 @@ pub fn add_scene(cfg: &mut Config, name: &str, copy_of: Option<&str>) -> Result<
         None => (Vec::new(), false),
     };
     let name = unique_name(cfg.scenes.iter().map(|s| s.name.as_str()), name);
-    cfg.scenes.push(Scene { name: name.clone(), items, vertical, pair: None });
+    cfg.scenes.push(Scene { name: name.clone(), items, vertical, pair: None, group: false });
     Ok(name)
 }
 
-/// Escena vertical nueva con algo dentro para empezar: un fondo oscuro y la escena
-/// horizontal `from` entera, a lo ancho, un poco por encima del centro. Devuelve su nombre.
+/// Agrupa los elementos `indices` de `scene`: pasan a una escena-grupo (mismo lienzo, así no
+/// se mueven) y en su lugar queda un solo elemento, encima de donde estaba el más alto.
+/// Devuelve el nombre del grupo.
+pub fn group_items(cfg: &mut Config, scene: &str, indices: &[usize], name: &str) -> Result<String> {
+    let mut idx: Vec<usize> = indices.to_vec();
+    idx.sort_unstable();
+    idx.dedup();
+    let s = cfg.scene(scene).ok_or_else(|| anyhow!("no existe la escena «{scene}»"))?;
+    if idx.len() < 2 {
+        bail!("elige al menos dos fuentes (Ctrl + clic) para agruparlas");
+    }
+    if idx.iter().any(|&i| i >= s.items.len()) {
+        bail!("esa fuente ya no está en la escena");
+    }
+    let vertical = s.vertical;
+    let (cw, ch) = cfg.canvas_of(scene);
+    let group = unique_name(cfg.scenes.iter().map(|s| s.name.as_str()).chain(cfg.sources.iter().map(|s| s.name.as_str())), name);
+    let parent = scene_mut(cfg, scene)?;
+    let top = *idx.last().unwrap();
+    let moved: Vec<SceneItem> = idx.iter().map(|&i| parent.items[i].clone()).collect();
+    let mut kept = Vec::new();
+    for (i, it) in std::mem::take(&mut parent.items).into_iter().enumerate() {
+        if i == top {
+            kept.push(SceneItem { source: group.clone(), x: 0.0, y: 0.0, w: cw as f32, h: ch as f32, ..new_item(&group, (0.0, 0.0, cw as f32, ch as f32)) });
+        }
+        if !idx.contains(&i) {
+            kept.push(it);
+        }
+    }
+    parent.items = kept;
+    cfg.scenes.push(Scene { name: group.clone(), items: moved, vertical, pair: None, group: true });
+    cfg.sources.push(SourceConfig { name: group.clone(), kind: crate::config::SourceKind::Scene { scene: group.clone() }, delay_ms: 0 });
+    Ok(group)
+}
+
+/// Deshace un grupo: sus elementos vuelven a la escena donde estaba, en su sitio, con la
+/// posición, escala, giro, volteo y opacidad que tenía el grupo ya aplicados.
+pub fn ungroup(cfg: &mut Config, scene: &str, index: usize) -> Result<()> {
+    let it = cfg.scene(scene).and_then(|s| s.items.get(index)).cloned().ok_or_else(|| anyhow!("ese elemento ya no está"))?;
+    let group = match cfg.sources.iter().find(|s| s.name == it.source).map(|s| &s.kind) {
+        Some(crate::config::SourceKind::Scene { scene: g }) if cfg.scene(g).is_some_and(|s| s.group) => g.clone(),
+        _ => bail!("«{}» no es un grupo", it.source),
+    };
+    let (cw, ch) = cfg.canvas_of(&group);
+    let inner = cfg.scene(&group).map(|s| s.items.clone()).unwrap_or_default();
+    let placed: Vec<SceneItem> = inner
+        .iter()
+        .map(|c| {
+            let mut n = nest(&it, c, (cw as f32, ch as f32));
+            n.visible = c.visible && it.visible;
+            n
+        })
+        .collect();
+    let parent = scene_mut(cfg, scene)?;
+    parent.items.splice(index..=index, placed);
+    // El grupo ya no lo usa nadie más (si otra escena lo usaba, se queda).
+    let used = cfg.scenes.iter().any(|s| s.items.iter().any(|i| i.source == it.source));
+    if !used {
+        cfg.scenes.retain(|s| s.name != group);
+        cfg.sources.retain(|s| s.name != it.source);
+    }
+    Ok(())
+}
+
+/// Si el elemento es un grupo (para el menú).
+pub fn is_group_item(cfg: &Config, item: &SceneItem) -> bool {
+    matches!(cfg.sources.iter().find(|s| s.name == item.source).map(|s| &s.kind), Some(crate::config::SourceKind::Scene { scene }) if cfg.scene(scene).is_some_and(|s| s.group))
+}
+
 /// Qué es cada fila de la lista de escenas (en árbol: una horizontal con versión vertical
 /// sale como grupo con sus dos formatos debajo).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,7 +275,7 @@ pub fn scene_rows(cfg: &Config) -> Vec<SceneRow> {
     let paired = |s: &crate::config::Scene| s.vertical && s.pair.as_deref().is_some_and(|h| cfg.scene(h).is_some_and(|hs| !hs.vertical));
     let mut rows = Vec::new();
     for s in &cfg.scenes {
-        if paired(s) {
+        if paired(s) || s.group {
             continue;
         }
         match (!s.vertical).then(|| cfg.paired_vertical(&s.name)).flatten() {
@@ -269,6 +336,8 @@ pub fn set_pair(cfg: &mut Config, vertical: &str, horizontal: Option<&str>) -> R
     Ok(())
 }
 
+/// Escena vertical nueva con algo dentro para empezar: un fondo oscuro y la escena
+/// horizontal `from` entera, a lo ancho, un poco por encima del centro. Devuelve su nombre.
 pub fn add_vertical_scene(cfg: &mut Config, name: &str, from: Option<&str>) -> Result<String> {
     let name = add_scene(cfg, name, None)?;
     let (w, h) = (cfg.vertical.width as f32, cfg.vertical.height as f32);
@@ -638,6 +707,39 @@ mod tests {
         assert!(set_pair(&mut c, "Partida", Some("Charla")).is_err());
         delete_scene(&mut c, "Partida").unwrap();
         assert!(c.scene("Charla vertical").unwrap().pair.is_none());
+    }
+
+    #[test]
+    fn agrupar_y_desagrupar_sin_mover_nada() {
+        let mut c = cfg();
+        for (n, x) in [("A", 100.0), ("B", 300.0), ("C", 500.0)] {
+            add_source(&mut c, "Escena", color(n), (x, 50.0, 100.0, 100.0)).unwrap();
+        }
+        // Pantalla, A, B, C → agrupar A y C.
+        let g = group_items(&mut c, "Escena", &[3, 1], "Grupo").unwrap();
+        c.validate().unwrap();
+        let names = |c: &Config, s: &str| c.scene(s).unwrap().items.iter().map(|i| i.source.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&c, "Escena"), ["Pantalla", "B", "Grupo"]);
+        assert_eq!(names(&c, &g), ["A", "C"]);
+        assert!(c.scene(&g).unwrap().group);
+        // No sale en la lista de escenas.
+        assert!(scene_rows(&c).iter().all(|r| r.scene != g));
+        let gi = c.scene("Escena").unwrap().items[2].clone();
+        assert!(is_group_item(&c, &gi));
+        assert_eq!((gi.x, gi.y, gi.w, gi.h), (0.0, 0.0, 1920.0, 1080.0));
+        // Mover y encoger el grupo a la mitad, y desagrupar: las fuentes quedan donde se veían.
+        {
+            let it = &mut c.scenes.iter_mut().find(|s| s.name == "Escena").unwrap().items[2];
+            (it.x, it.y, it.w, it.h) = (10.0, 20.0, 960.0, 540.0);
+        }
+        ungroup(&mut c, "Escena", 2).unwrap();
+        c.validate().unwrap();
+        let s = c.scene("Escena").unwrap();
+        assert_eq!(names(&c, "Escena"), ["Pantalla", "B", "A", "C"]);
+        assert_eq!((s.items[2].x, s.items[2].y, s.items[2].w, s.items[2].h), (60.0, 45.0, 50.0, 50.0));
+        assert!(c.scene(&g).is_none() && !c.sources.iter().any(|s| s.name == g));
+        // Con menos de dos no se agrupa.
+        assert!(group_items(&mut c, "Escena", &[1], "G").is_err());
     }
 
     #[test]

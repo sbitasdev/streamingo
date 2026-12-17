@@ -369,7 +369,13 @@ impl Engine {
     /// Si se está editando una escena vertical.
     pub fn editing_vertical(&self) -> bool {
         let cfg = self.inner.config.read();
-        cfg.is_vertical(&cfg.current_scene)
+        cfg.is_vertical(&cfg.current_scene) && !cfg.is_group(&cfg.current_scene)
+    }
+
+    /// Si se está editando un grupo de fuentes (se ve aparte, sin que salga).
+    pub fn editing_group(&self) -> bool {
+        let cfg = self.inner.config.read();
+        cfg.is_group(&cfg.current_scene)
     }
 
     pub fn canvas_size(&self) -> (u32, u32) {
@@ -485,8 +491,9 @@ impl Engine {
         self.update_config(|c| {
             c.current_scene = name.to_owned();
             // Una escena vertical elegida pasa a ser la que sale en vertical; una horizontal con
-            // versión vertical se lleva también esa.
-            if c.is_vertical(name) {
+            // versión vertical se lleva también esa. Un grupo solo se edita.
+            if c.is_group(name) {
+            } else if c.is_vertical(name) {
                 c.vertical.scene = Some(name.to_owned());
             } else if let Some(v) = c.paired_vertical(name).map(str::to_owned) {
                 c.vertical.scene = Some(v);
@@ -1335,16 +1342,18 @@ impl Inner {
     /// La escena que sale: la de programa en modo estudio, si no la actual.
     fn program(&self, cfg: &Config) -> String {
         let p = self.studio.lock().clone().filter(|p| cfg.scene(p).is_some()).unwrap_or_else(|| cfg.current_scene.clone());
-        // Una escena vertical no sale por el lienzo horizontal: sigue la última horizontal.
-        if !cfg.is_vertical(&p) {
+        // Una escena vertical no sale por el lienzo horizontal, ni un grupo que se edita: sigue
+        // saliendo la última horizontal.
+        let normal = |s: &str| cfg.scene(s).is_some_and(|s| !s.vertical && !s.group);
+        if normal(&p) {
             *self.last_horizontal.lock() = p.clone();
             return p;
         }
         let last = self.last_horizontal.lock().clone();
-        if cfg.scene(&last).is_some_and(|s| !s.vertical) {
+        if normal(&last) {
             return last;
         }
-        cfg.scenes.iter().find(|s| !s.vertical).map(|s| s.name.clone()).unwrap_or(p)
+        cfg.scenes.iter().find(|s| !s.vertical && !s.group).map(|s| s.name.clone()).unwrap_or(p)
     }
 
     /// Si hay que dibujar el lienzo vertical: se emite en vertical o se está editando una.
@@ -1651,8 +1660,11 @@ impl Inner {
         let scene_name = self.program(&cfg);
         scene_name.hash(&mut hasher);
         let items = self.scene_items(&cfg, &scene_name, &sources, time, Some(&mut hasher));
-        // Modo estudio: la escena que se edita, aparte, para la vista previa.
-        let preview = self.studio.lock().is_some().then(|| self.scene_items(&cfg, &cfg.current_scene, &sources, time, None));
+        // Modo estudio, o un grupo en edición: la escena que se edita, aparte, para la vista
+        // previa (en su lienzo: el de un grupo vertical es el vertical).
+        let editing_group = cfg.is_group(&cfg.current_scene);
+        let preview =
+            (self.studio.lock().is_some() || editing_group).then(|| (self.scene_items(&cfg, &cfg.current_scene, &sources, time, None), cfg.canvas_of(&cfg.current_scene)));
         let vertical = if self.vertical_needed(&cfg) {
             cfg.vertical_program().map(|v| (self.scene_items(&cfg, v, &sources, time, None), (cfg.vertical.width, cfg.vertical.height)))
         } else {
@@ -1678,13 +1690,9 @@ impl Inner {
         } else {
             self.stats.lock().frames_skipped_unchanged += 1;
         }
-        if let Some(items) = preview {
+        if let Some((items, (w, h))) = preview {
             let mut sc = self.studio_comp.lock();
-            if sc.is_none() {
-                let (w, h) = {
-                    let c = self.compositor.lock();
-                    (c.width, c.height)
-                };
+            if sc.as_ref().is_none_or(|c| (c.width, c.height) != (w, h)) {
                 *sc = Some(Compositor::new(&self.gpu(), w, h)?);
             }
             sc.as_mut().unwrap().render(&items, [0.0, 0.0, 0.0, 1.0])?;

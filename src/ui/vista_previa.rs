@@ -170,8 +170,10 @@ impl Preview {
             }
             self.size = size;
         }
-        // Escena vertical en edición: se ve (y se edita) el lienzo vertical, solo.
-        let vertical = if self.projector || !engine.editing_vertical() { None } else { engine.vertical_canvas() };
+        // Escena vertical en edición: se ve (y se edita) el lienzo vertical, solo. Un grupo en
+        // edición: su lienzo aparte, solo (lo que sale no cambia).
+        let group = if self.projector || !engine.editing_group() { None } else { engine.preview_canvas().map(|t| (t, engine.edit_canvas_size())) };
+        let vertical = if self.projector || !engine.editing_vertical() { group } else { engine.vertical_canvas() };
         let canvas_size = vertical.as_ref().map_or_else(|| engine.canvas_size(), |(_, s)| *s);
         let preview = if self.projector || vertical.is_some() { None } else { engine.studio_mode().then(|| engine.preview_canvas()).flatten() };
         self.studio = preview.is_some();

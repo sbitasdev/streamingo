@@ -224,7 +224,7 @@ impl App {
         // LBS_OWNERDRAWFIXED | LBS_HASSTRINGS: filas propias con la escena actual resaltada.
         let scenes = child(h, w!("LISTBOX"), "", WS_VSCROLL | WINDOW_STYLE((LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS) as u32), ID_SCENES);
         theme::dark_control(scenes);
-        let lv = child(h, WC_LISTVIEWW, "", WINDOW_STYLE(LVS_REPORT | LVS_NOCOLUMNHEADER | LVS_SINGLESEL | LVS_SHOWSELALWAYS), ID_SOURCES);
+        let lv = child(h, WC_LISTVIEWW, "", WINDOW_STYLE(LVS_REPORT | LVS_NOCOLUMNHEADER | LVS_SHOWSELALWAYS), ID_SOURCES);
         theme::dark_control(lv);
         unsafe {
             SendMessageW(lv, LVM_SETEXTENDEDLISTVIEWSTYLE, Some(WPARAM(0)), Some(LPARAM((LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize)));

@@ -283,6 +283,10 @@ pub struct Scene {
     /// en vertical (la misma escena en los dos formatos).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pair: Option<String>,
+    /// Un grupo de fuentes: una escena interna, puesta dentro de otra como un solo elemento.
+    /// No sale en la lista de escenas.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub group: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -431,6 +435,7 @@ impl Default for Config {
                 }],
                 vertical: false,
                 pair: None,
+                group: false,
             }],
             current_scene: "Escena".into(),
             destinations: vec![
@@ -581,6 +586,11 @@ impl Config {
     /// Tamaño del lienzo en el que se coloca una escena.
     pub fn canvas_of(&self, scene: &str) -> (u32, u32) {
         if self.is_vertical(scene) { (self.vertical.width, self.vertical.height) } else { (self.video.width, self.video.height) }
+    }
+
+    /// Si `scene` es un grupo de fuentes (una escena interna que no sale por sí sola).
+    pub fn is_group(&self, scene: &str) -> bool {
+        self.scene(scene).is_some_and(|s| s.group)
     }
 
     /// La versión vertical de una escena horizontal, si tiene.
