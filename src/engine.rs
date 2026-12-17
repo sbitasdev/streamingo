@@ -763,8 +763,18 @@ impl Engine {
 
     /// Emite a destinos concretos (también para pruebas y para `noobs run`).
     pub fn start_with_destinations(&self, dests: Vec<Destination>) -> Result<()> {
+        let delay = Duration::from_secs(self.config().stream_delay_secs as u64);
+        self.start_broadcast(dests, delay)
+    }
+
+    /// Lo que falta para que la emisión con retardo empiece a salir (None si ya sale o no hay).
+    pub fn stream_delay_remaining(&self) -> Option<Duration> {
+        self.inner.session.lock().as_ref().and_then(|s| s.outputs.broadcaster.read().as_ref().and_then(|b| b.delay_remaining()))
+    }
+
+    fn start_broadcast(&self, dests: Vec<Destination>, delay: Duration) -> Result<()> {
         let outputs = self.inner.ensure_session()?;
-        let b = Broadcaster::start(dests);
+        let b = Broadcaster::start_delayed(dests, delay);
         for h in outputs.headers.lock().iter() {
             b.push(h);
         }
@@ -789,7 +799,8 @@ impl Engine {
         if self.is_streaming() {
             bail!("ya se está emitiendo");
         }
-        self.start_with_destinations(vec![dest])?;
+        // Sin retardo: la prueba mide la conexión ahora.
+        self.start_broadcast(vec![dest], Duration::ZERO)?;
         *self.inner.report.lock() = None;
         // Con la imagen quieta el codificador apenas manda nada: se rellena hasta el bitrate
         // configurado para medir de verdad si la conexión lo aguanta.
@@ -1653,7 +1664,8 @@ impl Inner {
         if outputs.broadcaster.read().is_some() {
             return Ok(());
         }
-        let b = Broadcaster::start(dests);
+        let delay = Duration::from_secs(self.config.read().stream_delay_secs as u64);
+        let b = Broadcaster::start_delayed(dests, delay);
         for h in outputs.headers.lock().iter() {
             b.push(h);
         }

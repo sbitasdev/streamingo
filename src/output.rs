@@ -85,15 +85,29 @@ struct Worker {
     vod: bool,
     congested: Arc<AtomicBool>,
     status: Arc<DestStatus>,
+}
+
+/// El reparto a los destinos (lo que comparte el hilo del retardo).
+struct Fanout {
+    headers: Arc<Mutex<Headers>>,
+    workers: Vec<Worker>,
+    /// Prueba de conexión: bytes a los que se rellena cada frame de vídeo (0 = sin relleno).
+    pad_frame_bytes: AtomicU32,
+}
+
+/// Retardo de la emisión: los paquetes esperan aquí y salen pasado `delay`.
+struct DelayLine {
+    tx: Option<Sender<(Instant, MediaPacket)>>,
     thread: Option<JoinHandle<()>>,
+    started: Instant,
+    delay: Duration,
 }
 
 pub struct Broadcaster {
-    headers: Arc<Mutex<Headers>>,
-    workers: Vec<Worker>,
+    fanout: Arc<Fanout>,
+    threads: Vec<(String, JoinHandle<()>)>,
     stop: Arc<AtomicBool>,
-    /// Prueba de conexión: bytes a los que se rellena cada frame de vídeo (0 = sin relleno).
-    pad_frame_bytes: AtomicU32,
+    delay: Option<DelayLine>,
 }
 
 /// Espera entre reintentos: 1, 2, 4, 8 y luego 10 s.
@@ -109,10 +123,17 @@ pub fn backoff(attempt: u32) -> Duration {
 
 impl Broadcaster {
     pub fn start(dests: Vec<Destination>) -> Self {
-        Self::start_with(dests, backoff)
+        Self::start_with(dests, backoff, Duration::ZERO)
     }
 
-    fn start_with(dests: Vec<Destination>, backoff: fn(u32) -> Duration) -> Self {
+    /// Con retardo: lo que llega sale a los destinos `delay` después (contra el «stream
+    /// sniping»). Los destinos no se conectan hasta que sale lo primero, para que el servidor
+    /// no vea una conexión callada durante minutos.
+    pub fn start_delayed(dests: Vec<Destination>, delay: Duration) -> Self {
+        Self::start_with(dests, backoff, delay)
+    }
+
+    fn start_with(dests: Vec<Destination>, backoff: fn(u32) -> Duration, delay: Duration) -> Self {
         let headers = Arc::new(Mutex::new(Headers::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let workers = dests
@@ -129,49 +150,108 @@ impl Broadcaster {
                     failure: Mutex::new(None),
                 });
                 let vod = wants_vod_track(&d.url);
-                let ctx = WorkerCtx { dest: d, rx, congested: congested.clone(), status: status.clone(), headers: headers.clone(), stop: stop.clone(), backoff, vod };
-                let thread = std::thread::Builder::new().name(format!("destino {}", ctx.dest.name)).spawn(move || run_guarded(ctx)).expect("hilo de destino");
-                Worker { tx, vod, congested, status, thread: Some(thread) }
+                let lazy = !delay.is_zero();
+                let ctx = WorkerCtx { dest: d, rx, congested: congested.clone(), status: status.clone(), headers: headers.clone(), stop: stop.clone(), backoff, vod, lazy };
+                let name = format!("destino {}", ctx.dest.name);
+                let thread = std::thread::Builder::new().name(name.clone()).spawn(move || run_guarded(ctx)).expect("hilo de destino");
+                (Worker { tx, vod, congested, status }, (name, thread))
             })
-            .collect();
-        Self { headers, workers, stop, pad_frame_bytes: AtomicU32::new(0) }
+            .collect::<Vec<_>>();
+        let (workers, threads): (Vec<_>, Vec<_>) = workers.into_iter().unzip();
+        let fanout = Arc::new(Fanout { headers, workers, pad_frame_bytes: AtomicU32::new(0) });
+        let delay = (!delay.is_zero()).then(|| {
+            let (tx, rx) = crossbeam_channel::unbounded::<(Instant, MediaPacket)>();
+            let (f, stop2) = (fanout.clone(), stop.clone());
+            let thread = std::thread::Builder::new()
+                .name("retardo de la emisión".into())
+                .spawn(move || {
+                    for (at, p) in rx {
+                        let due = at + delay;
+                        while Instant::now() < due {
+                            if stop2.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            std::thread::sleep((due - Instant::now()).min(Duration::from_millis(100)));
+                        }
+                        f.dispatch(&p);
+                    }
+                })
+                .expect("hilo del retardo");
+            DelayLine { tx: Some(tx), thread: Some(thread), started: Instant::now(), delay }
+        });
+        if let Some(d) = &delay {
+            log::info!("emisión con {} s de retardo", d.delay.as_secs());
+        }
+        Self { fanout, threads, stop, delay }
+    }
+
+    /// Con retardo: cuánto falta para que empiece a salir (None si ya sale o no hay retardo).
+    pub fn delay_remaining(&self) -> Option<Duration> {
+        let d = self.delay.as_ref()?;
+        d.delay.checked_sub(d.started.elapsed()).filter(|r| !r.is_zero())
     }
 
     pub fn statuses(&self) -> Vec<Arc<DestStatus>> {
-        self.workers.iter().map(|w| w.status.clone()).collect()
+        self.fanout.workers.iter().map(|w| w.status.clone()).collect()
     }
 
     /// Paquetes esperando en la cola del destino en directo más atascado.
     /// (Los que están reconectando no cuentan: su cola se vacía sola.)
     pub fn worst_backlog(&self) -> usize {
-        self.workers.iter().filter(|w| matches!(*w.status.state.lock(), DestState::Live)).map(|w| w.tx.len()).max().unwrap_or(0)
+        self.fanout.workers.iter().filter(|w| matches!(*w.status.state.lock(), DestState::Live)).map(|w| w.tx.len()).max().unwrap_or(0)
     }
 
     /// Frames de vídeo tirados en total por todos los destinos.
     pub fn total_dropped(&self) -> u64 {
-        self.workers.iter().map(|w| w.status.dropped_frames.load(Ordering::Relaxed)).sum()
+        self.fanout.workers.iter().map(|w| w.status.dropped_frames.load(Ordering::Relaxed)).sum()
     }
 
     /// Rellena los frames de vídeo hasta `kbps` (prueba de conexión). 0 lo apaga.
     pub fn set_padding(&self, kbps: u32, fps: u32) {
-        self.pad_frame_bytes.store(kbps * 125 / fps.max(1), Ordering::Relaxed);
+        self.fanout.pad_frame_bytes.store(kbps * 125 / fps.max(1), Ordering::Relaxed);
     }
 
     /// Si hay relleno, lo ajusta al bitrate en uso (el adaptativo puede haberlo bajado).
     pub fn follow_padding(&self, kbps: u32, fps: u32) {
-        if self.pad_frame_bytes.load(Ordering::Relaxed) > 0 {
+        if self.fanout.pad_frame_bytes.load(Ordering::Relaxed) > 0 {
             self.set_padding(kbps, fps);
         }
     }
 
     pub fn push(&self, p: &MediaPacket) {
+        match self.delay.as_ref().and_then(|d| d.tx.as_ref()) {
+            Some(tx) => {
+                let _ = tx.send((Instant::now(), p.clone()));
+            }
+            None => self.fanout.dispatch(p),
+        }
+    }
+
+    pub fn stop(mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        // Lo que aún esperaba en el retardo no sale (pararía la emisión minutos después).
+        if let Some(mut d) = self.delay.take() {
+            d.tx = None;
+            if let Some(t) = d.thread.take() {
+                crate::threads::join_timeout(t, Duration::from_secs(2), "retardo de la emisión");
+            }
+        }
+        for (name, t) in self.threads.drain(..) {
+            // Un servidor que no contesta no debe colgar el botón de parar.
+            crate::threads::join_timeout(t, Duration::from_secs(5), &name);
+        }
+    }
+}
+
+impl Fanout {
+    fn dispatch(&self, p: &MediaPacket) {
         let pad = self.pad_frame_bytes.load(Ordering::Relaxed) as usize;
         if pad > 0
             && p.kind == PacketKind::Video
             && !p.is_header
             && let Some(data) = crate::flv::pad_avc(&p.data, pad)
         {
-            return self.push(&MediaPacket { data, ..p.clone() });
+            return self.dispatch(&MediaPacket { data, ..p.clone() });
         }
         if p.is_header {
             // NVENC repite SPS/PPS en cada keyframe: solo se reenvía si cambió.
@@ -196,16 +276,6 @@ impl Broadcaster {
                     }
                 }
                 Err(TrySendError::Disconnected(_)) => {}
-            }
-        }
-    }
-
-    pub fn stop(mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        for w in &mut self.workers {
-            if let Some(t) = w.thread.take() {
-                // Un servidor que no contesta no debe colgar el botón de parar.
-                crate::threads::join_timeout(t, Duration::from_secs(5), &format!("destino {}", w.status.name));
             }
         }
     }
@@ -236,6 +306,8 @@ struct WorkerCtx {
     stop: Arc<AtomicBool>,
     backoff: fn(u32) -> Duration,
     vod: bool,
+    /// Con retardo: no conectar hasta que llegue lo primero.
+    lazy: bool,
 }
 
 impl WorkerCtx {
@@ -244,6 +316,16 @@ impl WorkerCtx {
     }
 
     fn run(self) {
+        if self.lazy {
+            // Esperar a lo primero que sale del retardo (sin consumirlo).
+            while self.rx.is_empty() {
+                if self.stop.load(Ordering::Relaxed) {
+                    self.set_state(DestState::Stopped);
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
         let mut attempt = 0u32;
         while !self.stop.load(Ordering::Relaxed) {
             self.set_state(if attempt == 0 { DestState::Connecting } else { self.status.state.lock().clone() });
@@ -385,9 +467,40 @@ mod tests {
     /// El servidor corta la primera conexión; el destino debe volver solo, reenviar
     /// las cabeceras y retomar en un keyframe.
     #[test]
+    fn con_retardo_no_conecta_ni_envia_hasta_que_toca() {
+        let server = FakeServer::start(1, |_, _| false);
+        let delay = Duration::from_millis(600);
+        let b = Broadcaster::start_with(vec![Destination { name: "prueba".into(), url: server.url(), key: "k".into() }], |_| Duration::from_millis(50), delay);
+        let st = b.statuses()[0].clone();
+        let t0 = Instant::now();
+        b.push(&pkt(PacketKind::Script, 0, false, true));
+        b.push(&pkt(PacketKind::Video, 0, true, true));
+        for i in 0..10u32 {
+            b.push(&pkt(PacketKind::Video, i * 50, i % 5 == 0, false));
+        }
+        assert!(b.delay_remaining().is_some());
+        // Durante el retardo ni siquiera se conecta.
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(*st.state.lock(), DestState::Connecting);
+        assert_eq!(st.bytes_sent.load(Ordering::Relaxed), 0);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while st.bytes_sent.load(Ordering::Relaxed) == 0 {
+            assert!(Instant::now() < deadline, "no envió nada");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(t0.elapsed() >= delay, "salió antes del retardo: {:?}", t0.elapsed());
+        assert!(b.delay_remaining().is_none());
+        std::thread::sleep(Duration::from_millis(200));
+        b.stop();
+        let events = server.finish();
+        let frames = events.iter().filter(|e| matches!(e, ServerEvent::Media { kind: 9, .. })).count();
+        assert!(frames >= 10, "llegaron {frames} paquetes de vídeo");
+    }
+
+    #[test]
     fn reconecta_y_reenvia_cabeceras() {
         let server = FakeServer::start(2, |conn, msg_index| conn == 0 && msg_index == 2);
-        let b = Broadcaster::start_with(vec![Destination { name: "prueba".into(), url: server.url(), key: "k".into() }], |_| Duration::from_millis(50));
+        let b = Broadcaster::start_with(vec![Destination { name: "prueba".into(), url: server.url(), key: "k".into() }], |_| Duration::from_millis(50), Duration::ZERO);
         let st = b.statuses()[0].clone();
         b.push(&pkt(PacketKind::Script, 0, false, true));
         b.push(&pkt(PacketKind::Video, 0, true, true));

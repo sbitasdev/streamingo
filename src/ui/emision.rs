@@ -16,6 +16,7 @@ const ID_KEY_TEST: i32 = 803;
 const ID_SET_RES: i32 = 1100;
 const ID_SET_REC_VERT: i32 = 1120;
 const ID_SET_REC_NOLIVE: i32 = 1121;
+const ID_SET_DELAY: i32 = 1122;
 const ID_SET_FPS: i32 = 1101;
 const ID_SET_VKBPS: i32 = 1102;
 const ID_SET_ADAPTIVE: i32 = 1103;
@@ -89,6 +90,13 @@ impl App {
         } else if let Some(since) = e.stream_since() {
             let s = since.elapsed().as_secs();
             parts.push(format!("EN DIRECTO {:02}:{:02}:{:02}{}", s / 3600, s / 60 % 60, s % 60, if e.is_streaming_vertical() { " + 9:16" } else { "" }));
+            let delay = e.config().stream_delay_secs;
+            if let Some(left) = e.stream_delay_remaining() {
+                let l = left.as_secs() + 1;
+                parts.push(format!("con retardo de {}:{:02}: empieza a verse en {}:{:02}", delay / 60, delay % 60, l / 60, l % 60));
+            } else if delay > 0 {
+                parts.push(format!("retardo {}:{:02}", delay / 60, delay % 60));
+            }
             for d in &statuses {
                 if d.failure.lock().is_some() {
                     continue; // ya sale arriba como CAÍDO
@@ -318,6 +326,7 @@ impl App {
             Row::Field("Fotogramas por segundo", ID_SET_FPS, &form.fps, "30 o 60"),
             Row::Field("Bitrate de vídeo (kbps)", ID_SET_VKBPS, &form.video_kbps, "Twitch admite hasta 6000"),
             Row::Toggle("Bajar el bitrate si la conexión no da abasto", ID_SET_ADAPTIVE, form.adaptive),
+            Row::Field("Retardo de la emisión (s)", ID_SET_DELAY, &form.stream_delay, "0 = sin retardo; contra el stream sniping"),
             Row::Field("Transición entre escenas (ms)", ID_SET_FADE, &form.transition_ms, "0 = corte seco"),
             Row::Section("EMISIÓN VERTICAL (9:16)"),
             Row::Field("Resolución vertical", ID_SET_VRES, &form.vertical_resolution, "1080x1920"),
@@ -427,6 +436,7 @@ impl App {
             replay_with_stream: theme::is_on(item(dlg, ID_SET_REPLAY_AUTO)),
             record_vertical: theme::is_on(item(dlg, ID_SET_REC_VERT)),
             record_without_live_only: theme::is_on(item(dlg, ID_SET_REC_NOLIVE)),
+            stream_delay: text(ID_SET_DELAY),
         };
         let mut cfg = self.engine.config().clone();
         let restart = match form.apply(&mut cfg) {

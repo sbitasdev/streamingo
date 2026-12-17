@@ -20,6 +20,7 @@ pub struct Form {
     pub vertical_kbps: String,
     pub record_vertical: bool,
     pub record_without_live_only: bool,
+    pub stream_delay: String,
 }
 
 impl Form {
@@ -38,6 +39,7 @@ impl Form {
             vertical_kbps: c.vertical.kbps.to_string(),
             record_vertical: c.recording.vertical,
             record_without_live_only: c.recording.without_live_only,
+            stream_delay: c.stream_delay_secs.to_string(),
         }
     }
 
@@ -52,6 +54,7 @@ impl Form {
         let replay_secs = number(&self.replay_secs, "Repetición instantánea", 5, 600)?;
         let (vw, vh) = parse_resolution(&self.vertical_resolution)?;
         let vertical_kbps = number(&self.vertical_kbps, "Bitrate de la emisión vertical", 500, 50_000)?;
+        let stream_delay = number(&self.stream_delay, "Retardo de la emisión", 0, 900)?;
         let folder = self.folder.trim();
         if folder.is_empty() {
             bail!("Elige una carpeta para las grabaciones.");
@@ -72,6 +75,7 @@ impl Form {
         c.vertical.kbps = vertical_kbps;
         c.recording.vertical = self.record_vertical;
         c.recording.without_live_only = self.record_without_live_only;
+        c.stream_delay_secs = stream_delay;
         Ok(restart)
     }
 }

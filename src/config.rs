@@ -23,6 +23,10 @@ pub struct Config {
     pub vertical: VerticalSettings,
     /// Cambiar de escena sola al abrir o cerrar un programa (el juego, su lanzador…).
     pub auto_scenes: AutoScenes,
+    /// Retardo de la emisión en segundos (0 = sin retardo), contra el «stream sniping». La
+    /// grabación y la repetición no se retrasan.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub stream_delay_secs: u32,
 }
 
 /// Escenas automáticas (ver `autoscene.rs`).
@@ -427,6 +431,7 @@ impl Default for Config {
             hotkeys: Vec::new(),
             vertical: VerticalSettings::default(),
             auto_scenes: AutoScenes::default(),
+            stream_delay_secs: 0,
         }
     }
 }
