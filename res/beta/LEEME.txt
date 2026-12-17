@@ -37,5 +37,6 @@ Mándanos el informe de la sesión que falló (y el registro, si puedes) y cuén
 estabas haciendo. Pega esas rutas en la barra de direcciones del Explorador para abrirlas.
 
 ACTUALIZAR
-Cuando haya versión nueva, NoOBS lo avisa con un botón «Actualizar». Se descarga sola,
-se comprueba y sustituye a la anterior.
+Te avisaremos cuando haya versión nueva. Descarga su zip de la página de Releases del
+repositorio de NoOBS en GitHub (con tu cuenta), cierra NoOBS y sustituye noobs.exe por el
+nuevo. Tu configuración, escenas y claves se conservan: no están en esta carpeta.

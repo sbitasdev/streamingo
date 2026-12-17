@@ -212,7 +212,12 @@ porque, lanzado desde PowerShell, la salida de una app de ventana se pierde.
     dibuja el lienzo y `update --check` dice que no sabe de dónde actualizarse, como debe.
   - **Decidido por el dueño (2026-12-17):** la beta va **sin firmar** (se decide antes de abrirla al público) y se
     entrega como **zip portable**, sin instalador.
-  - **Decisiones del dueño antes de seguir:** dónde se alojan los binarios (el repositorio es privado: una release de
+  - **Decidido por el dueño (2026-12-17): de momento, los testers son de confianza y tienen acceso al repositorio
+    privado.** `publicar.ps1` crea con `gh` una release `vX.Y.Z` en el propio repositorio con el zip (y el .exe y
+    `latest.json`), y los testers la descargan con su cuenta; actualizar es sustituir `noobs.exe` (lo explica el
+    LEEME). La autoactualización por binario no puede bajar de un repositorio privado: queda para cuando se abra la
+    beta (ver abajo). Hay que darles acceso de lectura al repositorio en GitHub (Settings → Collaborators).
+  - **Pendiente para abrir la beta más allá:** dónde se alojan los binarios (el repositorio es privado: una release de
     GitHub privada no se descarga sin cuenta; opciones: repositorio público solo para releases, o cualquier
     alojamiento estático), si se firma el ejecutable (un certificado de firma de código cuesta dinero al año; sin él,
     SmartScreen avisa al abrirlo) y el instalador (un .zip portable basta para la beta).

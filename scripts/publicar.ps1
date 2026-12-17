@@ -47,5 +47,18 @@ git add Cargo.toml Cargo.lock
 git commit -q -m "versión $Version"
 git tag -a "v$Version" -m "NoOBS $Version"
 git push -q origin HEAD --follow-tags
+
+# Release en GitHub con el zip: los testers (con acceso al repositorio) la descargan de ahí.
+# gh guarda la sesión donde diga GH_CONFIG_DIR (variable de usuario).
+$gh = Join-Path $env:ProgramFiles 'GitHub CLI\gh.exe'
+if (-not (Test-Path $gh)) { $gh = (Get-Command gh -ErrorAction SilentlyContinue).Source }
+$zip = Join-Path $dist "NoOBS-$Version.zip"
+if ($gh) {
+  $notes = "Zip portable para la beta: descomprímelo y abre noobs.exe (ver LEEME.txt). Para actualizar, sustituye noobs.exe por el de este zip: la configuración se conserva."
+  & $gh release create "v$Version" $zip $bin (Join-Path $dist 'latest.json') --title "NoOBS $Version" --notes $notes
+  if ($LASTEXITCODE -ne 0) { Write-Warning "No se pudo crear la release en GitHub; sube $zip a mano." }
+} else {
+  Write-Warning "No está gh (GitHub CLI): sube $zip a una release de GitHub a mano."
+}
 Write-Host "Publicada v$Version. Los NoOBS instalados la verán en unos minutos (o con: noobs update)."
 Write-Host "Binario en $bin (SHA-256 $sha), dist\latest.json y dist\NoOBS-$Version.zip: súbelos donde apunte NOOBS_UPDATE_URL."
