@@ -18,10 +18,12 @@ pub enum TransitionKind {
     Slide,
     /// La nueva entra por encima de la vieja, que se queda quieta.
     Swipe,
+    /// Un vídeo por encima («stinger»): la escena cambia de golpe en su punto de corte.
+    Stinger,
 }
 
 impl TransitionKind {
-    pub const ALL: [TransitionKind; 4] = [Self::Cut, Self::Fade, Self::Slide, Self::Swipe];
+    pub const ALL: [TransitionKind; 5] = [Self::Cut, Self::Fade, Self::Slide, Self::Swipe, Self::Stinger];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -29,6 +31,7 @@ impl TransitionKind {
             Self::Fade => "Fundido",
             Self::Slide => "Deslizar",
             Self::Swipe => "Barrido",
+            Self::Stinger => "Vídeo (stinger)",
         }
     }
 
@@ -39,6 +42,7 @@ impl TransitionKind {
             Self::Fade => "fade_transition",
             Self::Slide => "slide_transition",
             Self::Swipe => "swipe_transition",
+            Self::Stinger => "obs_stinger_transition",
         }
     }
 
@@ -54,6 +58,7 @@ impl TransitionKind {
             "fade" => Some(Self::Fade),
             "slide" => Some(Self::Slide),
             "swipe" => Some(Self::Swipe),
+            "stinger" => Some(Self::Stinger),
             _ => None,
         })
     }
@@ -139,7 +144,15 @@ pub fn layers(kind: TransitionKind, dir: Direction, p: f32, w: f32, h: f32) -> V
         // La vieja avanza en la dirección y la nueva llega desde detrás.
         TransitionKind::Slide => vec![at(false, e, 1.0), at(true, e - 1.0, 1.0)],
         TransitionKind::Swipe => vec![at(false, 0.0, 1.0), at(true, e - 1.0, 1.0)],
+        // Sin el punto de corte, a la mitad (el motor usa `stinger_layer` con el de verdad).
+        TransitionKind::Stinger => vec![stinger_layer(p, 0.5)],
     }
+}
+
+/// Stinger: la escena vieja hasta el punto de corte (`cut`, 0–1) y la nueva desde ahí; el vídeo
+/// va encima de las dos.
+pub fn stinger_layer(p: f32, cut: f32) -> Layer {
+    Layer { new: p >= cut, x: 0.0, y: 0.0, opacity: 1.0 }
 }
 
 /// Fundido de un elemento al mostrarlo u ocultarlo: cuánto se ve (0–1). `state` recuerda si
@@ -187,7 +200,8 @@ mod tests {
         assert_eq!(TransitionKind::from_name("Fade"), Some(TransitionKind::Fade));
         assert_eq!(TransitionKind::from_name("corte"), Some(TransitionKind::Cut));
         assert_eq!(TransitionKind::from_obs_kind("slide_transition"), Some(TransitionKind::Slide));
-        assert_eq!(TransitionKind::from_obs_kind("obs_stinger_transition"), None);
+        assert_eq!(TransitionKind::from_obs_kind("obs_stinger_transition"), Some(TransitionKind::Stinger));
+        assert!(!stinger_layer(0.3, 0.4).new && stinger_layer(0.4, 0.4).new);
         let v: crate::transition::TransitionKind = serde_json::from_str("\"swipe\"").unwrap();
         assert_eq!(v, TransitionKind::Swipe);
     }

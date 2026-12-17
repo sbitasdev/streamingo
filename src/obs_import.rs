@@ -510,6 +510,21 @@ fn import_transition(j: &Value, cfg: &mut Config, warnings: &mut Vec<String>) {
             if let Some(d) = added.and_then(|t| t["settings"]["direction"].as_str()).and_then(Direction::from_obs) {
                 cfg.video.transition_dir = d;
             }
+            // Stinger: su vídeo y su punto de corte (OBS lo da en ms o en frames; aquí, en ms).
+            if k == TransitionKind::Stinger
+                && let Some(st) = added.map(|t| &t["settings"])
+            {
+                match st["path"].as_str().filter(|p| !p.is_empty()) {
+                    Some(path) => {
+                        let cut = st["transition_point"].as_u64().unwrap_or(500) as u32;
+                        cfg.video.stinger = Some(crate::config::Stinger { path: path.to_owned(), cut_ms: cut });
+                    }
+                    None => {
+                        cfg.video.transition = TransitionKind::Fade;
+                        warnings.push(format!("transición «{name}»: el stinger no tiene vídeo; se usa fundido"));
+                    }
+                }
+            }
         }
         None => warnings.push(format!("transición «{name}»: NoOBS aún no la tiene; se usa fundido")),
     }
@@ -971,6 +986,11 @@ mod tests {
         let j = serde_json::json!({"current_transition":"Logo","transitions":[{"name":"Logo","id":"obs_stinger_transition"}]});
         import_transition(&j, &mut cfg, &mut w);
         assert_eq!(w.len(), 1);
+        assert_eq!(cfg.video.transition, TransitionKind::Fade);
+        let j = serde_json::json!({"current_transition":"Logo","transitions":[{"name":"Logo","id":"obs_stinger_transition","settings":{"path":"C:/logo.webm","transition_point":700}}]});
+        import_transition(&j, &mut cfg, &mut w);
+        assert_eq!(cfg.video.transition, TransitionKind::Stinger);
+        assert_eq!(cfg.video.stinger, Some(crate::config::Stinger { path: "C:/logo.webm".into(), cut_ms: 700 }));
     }
 
     #[test]

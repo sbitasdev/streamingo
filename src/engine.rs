@@ -198,6 +198,16 @@ impl Outputs {
 /// Un elemento de una escena: (escena, fuente, posición).
 type ItemKey = (String, String, usize);
 
+/// El vídeo de un stinger en marcha: de qué transición es (cuándo empezó), la fuente que lo
+/// reproduce y su sonido, que entra en la mezcla mientras dura.
+struct StingerPlay {
+    started: Instant,
+    media: Arc<dyn VideoSource>,
+    audio: Arc<audio::SourceBuffer>,
+    /// Punto de corte (0–1 de la transición).
+    cut: f32,
+}
+
 struct Inner {
     /// El dispositivo de la gráfica. Tras un TDR se cambia por uno nuevo (ver `recover_gpu`).
     gpu: RwLock<Gpu>,
@@ -251,6 +261,8 @@ struct Inner {
     video_delays: Mutex<HashMap<String, u32>>,
     /// Fundido al mostrar u ocultar: si estaba visible y desde cuándo, por (escena, fuente, posición).
     item_fades: Mutex<HashMap<ItemKey, (bool, Instant)>>,
+    /// El vídeo de la transición «stinger» mientras suena.
+    stinger: Mutex<Option<StingerPlay>>,
     /// Búfer de audio de cada fuente multimedia (por nombre): lo llena la fuente y lo lee el
     /// mezclador como una entrada más. Existe aunque la fuente esté cerrada.
     media_audio: Mutex<HashMap<String, Arc<audio::SourceBuffer>>>,
@@ -324,6 +336,7 @@ impl Engine {
             opened_kinds: Mutex::new(HashMap::new()),
             video_delays: Mutex::new(HashMap::new()),
             item_fades: Mutex::new(HashMap::new()),
+            stinger: Mutex::new(None),
             media_audio: Mutex::new(HashMap::new()),
             masks: Mutex::new(HashMap::new()),
             luts: Mutex::new(HashMap::new()),
@@ -493,6 +506,7 @@ impl Engine {
             // Una escena vertical elegida pasa a ser la que sale en vertical; una horizontal con
             // versión vertical se lleva también esa. Un grupo solo se edita.
             if c.is_group(name) {
+                // Un grupo solo se edita: no cambia lo que sale en vertical.
             } else if c.is_vertical(name) {
                 c.vertical.scene = Some(name.to_owned());
             } else if let Some(v) = c.paired_vertical(name).map(str::to_owned) {
@@ -1670,12 +1684,23 @@ impl Inner {
         } else {
             None
         };
-        let (kind, dir) = (cfg.video.transition, cfg.video.transition_dir);
+        let (mut kind, dir) = (cfg.video.transition, cfg.video.transition_dir);
+        // Un stinger sin vídeo elegido hace de fundido.
+        let stinger = cfg.video.stinger.clone().filter(|_| kind == crate::transition::TransitionKind::Stinger);
+        if kind == crate::transition::TransitionKind::Stinger && stinger.is_none() {
+            kind = crate::transition::TransitionKind::Fade;
+        }
         let ms = if kind.animated() { cfg.video.transition_ms.min(5000) } else { 0 };
         let fade = Duration::from_millis(ms as u64);
         drop(sources);
         drop(cfg);
         let progress = self.transition_progress(&scene_name, fade)?;
+        self.follow_stinger(progress.is_some(), stinger.as_ref(), ms);
+        if let Some(st) = self.stinger.lock().as_ref()
+            && let Some((_, id)) = st.media.frame()
+        {
+            id.hash(&mut hasher);
+        }
         if let Some(p) = progress {
             p.to_bits().hash(&mut hasher); // en pleno fundido se redibuja cada frame
         }
@@ -1877,6 +1902,33 @@ impl Inner {
         })
     }
 
+    /// Arranca el vídeo del stinger al empezar su transición y lo quita al acabar.
+    fn follow_stinger(&self, running: bool, cfg: Option<&crate::config::Stinger>, total_ms: u32) {
+        let started = self.transition.lock().started;
+        let mut st = self.stinger.lock();
+        let wanted = match (running, cfg, started) {
+            (true, Some(c), Some(t0)) => Some((c, t0)),
+            _ => None,
+        };
+        if st.as_ref().map(|s| s.started) == wanted.map(|(_, t0)| t0) {
+            return;
+        }
+        if let Some(old) = st.take() {
+            let ptr = Arc::as_ptr(&old.audio);
+            self.mix_list.lock().retain(|b| Arc::as_ptr(b) != ptr);
+        }
+        let Some((c, t0)) = wanted else { return };
+        let audio = Arc::new(audio::SourceBuffer::new());
+        match sources::media_source(&self.gpu(), &c.path, false, audio.clone()) {
+            Ok(m) => {
+                self.mix_list.lock().push(audio.clone());
+                let cut = (c.cut_ms as f32 / total_ms.max(1) as f32).clamp(0.0, 1.0);
+                *st = Some(StingerPlay { started: t0, media: Arc::new(m), audio, cut });
+            }
+            Err(e) => log::warn!("stinger {}: {e:#}", c.path),
+        }
+    }
+
     fn render_frame(&self, items: &[DrawItem], fade: Option<f32>, kind: crate::transition::TransitionKind, dir: crate::transition::Direction) -> Result<()> {
         let mut comp = self.compositor.lock();
         comp.render(items, [0.0, 0.0, 0.0, 1.0])?;
@@ -1885,7 +1937,12 @@ impl Inner {
         let (Some(frozen), Some(next)) = (tr.frozen.clone(), tr.next.clone()) else { return Ok(()) };
         unsafe { self.gpu().context.CopyResource(&next, &comp.canvas) };
         let (w, h) = (comp.width as f32, comp.height as f32);
-        let layers: Vec<DrawItem> = crate::transition::layers(kind, dir, p, w, h)
+        let stinger = self.stinger.lock().as_ref().map(|s| (s.cut, s.media.frame().map(|(t, _)| t)));
+        let geometry = match (kind, &stinger) {
+            (crate::transition::TransitionKind::Stinger, Some((cut, _))) => vec![crate::transition::stinger_layer(p, *cut)],
+            _ => crate::transition::layers(kind, dir, p, w, h),
+        };
+        let mut layers: Vec<DrawItem> = geometry
             .into_iter()
             .map(|l| DrawItem {
                 texture: if l.new { next.clone() } else { frozen.clone() },
@@ -1898,6 +1955,19 @@ impl Inner {
                 lut: None,
             })
             .collect();
+        // El vídeo del stinger, encima de todo, a lienzo completo.
+        if let Some((_, Some(video))) = stinger {
+            layers.push(DrawItem {
+                texture: video,
+                rect: crate::compositor::Rect { x: 0.0, y: 0.0, w, h },
+                crop: Default::default(),
+                opacity: 1.0,
+                filters: Default::default(),
+                xform: Default::default(),
+                mask: None,
+                lut: None,
+            });
+        }
         comp.render(&layers, [0.0, 0.0, 0.0, 1.0])
     }
 

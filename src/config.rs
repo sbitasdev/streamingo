@@ -121,6 +121,16 @@ pub struct VideoSettings {
     pub transition: crate::transition::TransitionKind,
     /// Hacia dónde se mueve la imagen al deslizar o en el barrido.
     pub transition_dir: crate::transition::Direction,
+    /// El vídeo de la transición «stinger» y cuándo cambia la escena.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stinger: Option<Stinger>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Stinger {
+    pub path: String,
+    /// Punto de corte: a los cuántos ms del vídeo cambia la escena por debajo.
+    pub cut_ms: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -380,7 +390,17 @@ pub struct RecordingSettings {
 
 impl Default for VideoSettings {
     fn default() -> Self {
-        Self { width: 1920, height: 1080, fps: 60, kbps: 6000, adaptive: true, transition_ms: 300, transition: Default::default(), transition_dir: Default::default() }
+        Self {
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            kbps: 6000,
+            adaptive: true,
+            transition_ms: 300,
+            transition: Default::default(),
+            transition_dir: Default::default(),
+            stinger: None,
+        }
     }
 }
 
