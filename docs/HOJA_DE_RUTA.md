@@ -265,6 +265,33 @@ los testers de la beta.
   vertical a la vez, emitiendo en vertical, 720 frames en 12 s en cada una (1920×1080 y 1080×1920), audio entero.
   Arreglado de paso: el nombre con «:» creaba un archivo vacío en Windows, y `config.json` con BOM se rechazaba.
 
+**Lo que faltaba de OBS (2026-12-17), por orden de interés y dificultad:**
+- ✅ Retardo de la emisión (Ajustes): los destinos esperan N s y no conectan hasta que sale lo primero; la grabación
+  no se retrasa. *Probado:* con 5 s conecta a los 5,0 s y recibe desde el principio, sin huecos.
+- ✅ Captura del lienzo a PNG (clic derecho en la vista previa, o atajo; se importa el de OBS).
+- ✅ Retraso de la imagen por fuente (hasta 2 s), sin reabrirla. *Probado:* 1500 ms → el reloj de la página va 1,51 s
+  por detrás.
+- ✅ Fundido al mostrar u ocultar una fuente. *Probado:* a mitad del fundido, 51 % de opacidad.
+- ✅ Ecualizador de 3 bandas, expansor y limitador por entrada (y se importan de OBS). *Probado:* limitador a −20 dB
+  → la grabación da −19,8 dBFS.
+- ✅ Cada entrada de audio en su pista del MP4 (hasta 5 + la mezcla), con su nombre.
+- ✅ Grupos de fuentes (Ctrl + clic → Agrupar; Desagrupar; Editar el grupo sin que salga).
+- ✅ Transición con vídeo (stinger), con su sonido y punto de corte; se importa de OBS.
+- ✅ Ventana de estadísticas. ✅ Colecciones de escenas. ✅ Multiview con clic para cambiar de escena.
+- `noobs run` gana `--ocultar`, `--captura` y `--multiview` para probar todo esto sin ventanas.
+
+**Queda (cada uno, una sesión propia):**
+- **Cámara virtual:** Windows 11 tiene `MFCreateVirtualCamera`, pero pide una DLL COM (un `IMFMediaSource`) registrada
+  en el sistema, que carga el servicio Frame Server en otro proceso; los frames le llegarían por memoria compartida.
+  Hay que registrar la DLL (toca el registro: pedir permiso al dueño) y probar con Discord y la cámara de Windows.
+  Estimado: 3–4 días.
+- **SRT y WHIP:** SRT necesita libsrt (C, con su compilación en Windows) o un crate maduro; WHIP es WebRTC (mucho
+  más). Solo merece la pena si un destino lo pide.
+- **HEVC/AV1:** el codificador de Media Foundation los da en NVIDIA/AMD/Intel modernas, y Enhanced RTMP los admite
+  (`hvc1`/`av01`). YouTube los acepta; Twitch solo dentro de Enhanced Broadcasting (varias calidades, con su API).
+  Encaja con la fase 4.
+- **Plugins y scripts:** cuando haya testers que los pidan.
+
 ## Cómo se reparte el trabajo
 
 | Línea de trabajo | Sesión | Archivos |
