@@ -230,6 +230,17 @@ pub fn rename_scene(cfg: &mut Config, old: &str, new: &str) -> Result<()> {
             *scene = new.to_owned();
         }
     }
+    if cfg.vertical.scene.as_deref() == Some(old) {
+        cfg.vertical.scene = Some(new.to_owned());
+    }
+    for r in &mut cfg.auto_scenes.rules {
+        if r.scene == old {
+            r.scene = new.to_owned();
+        }
+    }
+    if cfg.auto_scenes.fallback.as_deref() == Some(old) {
+        cfg.auto_scenes.fallback = Some(new.to_owned());
+    }
     Ok(())
 }
 
@@ -241,6 +252,13 @@ pub fn delete_scene(cfg: &mut Config, name: &str) -> Result<()> {
     let pos = cfg.scenes.iter().position(|s| s.name == name).ok_or_else(|| anyhow!("no existe la escena «{name}»"))?;
     let removed = cfg.scenes.remove(pos);
     cfg.hotkeys.retain(|h| h.action != crate::hotkeys::HotkeyAction::Scene { scene: name.to_owned() });
+    cfg.auto_scenes.rules.retain(|r| r.scene != name);
+    if cfg.auto_scenes.fallback.as_deref() == Some(name) {
+        cfg.auto_scenes.fallback = None;
+    }
+    if cfg.vertical.scene.as_deref() == Some(name) {
+        cfg.vertical.scene = None;
+    }
     // Las fuentes que eran esta escena desaparecen de las demás.
     let gone: Vec<String> = cfg.sources.iter().filter(|s| matches!(&s.kind, crate::config::SourceKind::Scene { scene } if scene == name)).map(|s| s.name.clone()).collect();
     cfg.sources.retain(|s| !gone.contains(&s.name));

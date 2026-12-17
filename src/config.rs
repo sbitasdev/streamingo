@@ -21,6 +21,27 @@ pub struct Config {
     pub hotkeys: Vec<crate::hotkeys::Hotkey>,
     /// Lienzo vertical (9:16) para TikTok, Shorts…: sus escenas llevan `vertical: true`.
     pub vertical: VerticalSettings,
+    /// Cambiar de escena sola al abrir o cerrar un programa (el juego, su lanzador…).
+    pub auto_scenes: AutoScenes,
+}
+
+/// Escenas automáticas (ver `autoscene.rs`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AutoScenes {
+    pub enabled: bool,
+    /// En orden: gana la primera cuyo programa está abierto.
+    pub rules: Vec<AutoSceneRule>,
+    /// Escena a la que volver cuando ya no hay abierto ningún programa de las reglas.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct AutoSceneRule {
+    /// Ejecutable, como «League of Legends.exe».
+    pub exe: String,
+    pub scene: String,
 }
 
 /// Segunda emisión en vertical: su tamaño, su bitrate y la escena vertical que sale.
@@ -389,6 +410,7 @@ impl Default for Config {
             chat: ChatSettings::default(),
             hotkeys: Vec::new(),
             vertical: VerticalSettings::default(),
+            auto_scenes: AutoScenes::default(),
         }
     }
 }

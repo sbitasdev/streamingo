@@ -9,6 +9,7 @@ mod abr;
 mod amf;
 mod audio;
 mod audio_fx;
+mod autoscene;
 mod capture;
 mod chat;
 mod chat_send;

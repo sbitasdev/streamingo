@@ -366,6 +366,31 @@ fn snapshot() -> Vec<(u32, u32, String)> {
     procs
 }
 
+/// Los programas abiertos cuyo ejecutable está en `wanted` (normalizados, ver
+/// `autoscene::normalize`), con cuándo se abrió cada uno (para las escenas automáticas).
+pub fn running_programs(wanted: &[String]) -> Vec<crate::autoscene::Running> {
+    use windows::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    snapshot()
+        .into_iter()
+        .filter_map(|(pid, _, name)| {
+            let name = crate::autoscene::normalize(&name);
+            if !wanted.contains(&name) {
+                return None;
+            }
+            let started = unsafe {
+                OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok().map_or(0, |h| {
+                    let (mut c, mut e, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+                    let t = if GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u).is_ok() { ((c.dwHighDateTime as u64) << 32) | c.dwLowDateTime as u64 } else { 0 };
+                    let _ = CloseHandle(h);
+                    t
+                })
+            };
+            Some((name, started))
+        })
+        .collect()
+}
+
 /// Busca el proceso raíz de un ejecutable (el que no tiene por padre a otro igual).
 pub fn find_process(exe: &str) -> Option<u32> {
     let procs = snapshot();

@@ -319,7 +319,10 @@ impl Engine {
         inner.open_missing_sources();
         let i2 = inner.clone();
         let thread = std::thread::Builder::new().name("vídeo".into()).spawn(move || i2.video_loop())?;
-        Ok(Self { inner, thread: Arc::new(Mutex::new(Some(thread))) })
+        let engine = Self { inner, thread: Arc::new(Mutex::new(Some(thread))) };
+        let e2 = engine.clone();
+        std::thread::Builder::new().name("escenas automáticas".into()).spawn(move || e2.auto_scene_loop())?;
+        Ok(engine)
     }
 
     /// El dispositivo actual (cambia si se recupera la gráfica tras un TDR).
@@ -429,6 +432,31 @@ impl Engine {
     /// La escena que sale en el directo.
     pub fn program_scene(&self) -> String {
         self.inner.program(&self.inner.config.read())
+    }
+
+    /// Escenas automáticas: una vez por segundo mira qué programas hay abiertos (ver `autoscene.rs`).
+    fn auto_scene_loop(&self) {
+        let mut switcher = crate::autoscene::AutoSwitcher::default();
+        let mut errors = RepeatedLog::new("escenas automáticas");
+        while !self.inner.stop.load(Ordering::Relaxed) {
+            let auto = self.inner.config.read().auto_scenes.clone();
+            let wanted: Vec<String> = auto.rules.iter().map(|r| crate::autoscene::normalize(&r.exe)).collect();
+            let running = if auto.enabled && !wanted.is_empty() { audio::running_programs(&wanted) } else { Vec::new() };
+            if let Some(scene) = switcher.tick(&auto, &running) {
+                match self.set_program_scene(&scene) {
+                    Ok(()) => log::info!("escena automática: «{scene}»"),
+                    Err(e) => {
+                        errors.report(&format!("{e:#}"));
+                    }
+                }
+            }
+            for _ in 0..10 {
+                if self.inner.stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
     }
 
     /// Cambia la escena que se edita: en modo normal sale ya; en modo estudio queda en la

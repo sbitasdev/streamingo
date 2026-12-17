@@ -15,6 +15,13 @@ const MENU_SCENE_NEW_VERTICAL: u32 = 2009;
 const MENU_TRANS_KIND: u32 = 2200;
 const MENU_TRANS_DIR: u32 = 2210;
 const MENU_STUDIO_HOTKEY: u32 = 2222;
+// Escenas automáticas.
+const MENU_AUTO_ON: u32 = 2300;
+const MENU_AUTO_ADD: u32 = 2301;
+const MENU_AUTO_FALLBACK: u32 = 2302;
+const MENU_AUTO_RULE: u32 = 2310;
+const MENU_AUTO_PICK: u32 = 2400;
+const MENU_AUTO_TYPE: u32 = 2399;
 
 impl App {
     /// Menú contextual de la lista de escenas.
@@ -78,6 +85,28 @@ impl App {
             menu_add(menu, MENU_STUDIO_GO, &format!("Pasar a directo{}", go_keys.as_ref().map(|k| format!(" ({k})")).unwrap_or_default()), studio);
             menu_add(menu, MENU_STUDIO_HOTKEY, "Atajo para pasar a directo…", true);
             menu_sep(menu);
+            let auto = &cfg.auto_scenes;
+            let am = CreatePopupMenu().unwrap_or_default();
+            menu_add(am, MENU_AUTO_ON, "Activadas", !auto.rules.is_empty());
+            if auto.enabled {
+                let _ = CheckMenuItem(am, MENU_AUTO_ON, MF_CHECKED.0);
+            }
+            menu_sep(am);
+            let t = target.as_deref().unwrap_or("esta escena");
+            menu_add(am, MENU_AUTO_ADD, &format!("Poner «{t}» al abrir un programa…"), has);
+            menu_add(am, MENU_AUTO_FALLBACK, &format!("Volver a «{t}» al cerrarlos"), has);
+            if has && auto.fallback == target {
+                let _ = CheckMenuItem(am, MENU_AUTO_FALLBACK, MF_CHECKED.0);
+            }
+            if !auto.rules.is_empty() {
+                menu_sep(am);
+                for (i, r) in auto.rules.iter().enumerate().take(80) {
+                    menu_add(am, MENU_AUTO_RULE + i as u32, &format!("Quitar: {} → «{}»", r.exe, r.scene), true);
+                }
+            }
+            let title = if auto.enabled { format!("Escenas automáticas ({})", auto.rules.len()) } else { "Escenas automáticas".to_owned() };
+            menu_sub(menu, am, &title);
+            menu_sep(menu);
             menu_add(menu, MENU_SCENE_IMPORT, "Importar de OBS…", crate::obs_import::current().is_some());
             popup(self.hwnd, menu, at)
         };
@@ -114,6 +143,42 @@ impl App {
                     self.edit(|c| editor::rename_scene(c, &old, &new))?;
                 }
                 MENU_SCENE_IMPORT => self.import_obs(false),
+                MENU_AUTO_ON => self.edit(|c| {
+                    c.auto_scenes.enabled = !c.auto_scenes.enabled;
+                    Ok(())
+                })?,
+                MENU_AUTO_ADD => {
+                    let scene = target.clone().unwrap();
+                    let Some(exe) = self.pick_program(at) else { return Ok(()) };
+                    self.edit(|c| {
+                        let a = &mut c.auto_scenes;
+                        a.rules.retain(|r| crate::autoscene::normalize(&r.exe) != crate::autoscene::normalize(&exe));
+                        a.rules.push(crate::config::AutoSceneRule { exe: exe.clone(), scene: scene.clone() });
+                        a.enabled = true;
+                        Ok(())
+                    })?;
+                    self.flash(&format!("Escena automática: al abrir {exe} → «{scene}»"));
+                }
+                MENU_AUTO_FALLBACK => {
+                    let scene = target.clone().unwrap();
+                    self.edit(|c| {
+                        let a = &mut c.auto_scenes;
+                        a.fallback = if a.fallback.as_deref() == Some(scene.as_str()) { None } else { Some(scene.clone()) };
+                        Ok(())
+                    })?;
+                }
+                c if (MENU_AUTO_RULE..MENU_AUTO_RULE + 80).contains(&c) => {
+                    let i = (c - MENU_AUTO_RULE) as usize;
+                    self.edit(|c| {
+                        if i < c.auto_scenes.rules.len() {
+                            c.auto_scenes.rules.remove(i);
+                        }
+                        if c.auto_scenes.rules.is_empty() {
+                            c.auto_scenes.enabled = false;
+                        }
+                        Ok(())
+                    })?;
+                }
                 MENU_SCENE_FADE => {
                     let Some(v) = self.ask(
                         "Transición",
@@ -182,6 +247,40 @@ impl App {
 
     /// Trae el montaje de OBS (escenas, fuentes, audio, destinos y vídeo), preguntando antes.
     /// `first_run`: es la primera vez que se abre NoOBS (aún no hay nada que perder).
+    /// Elegir un programa para una escena automática: los que tienen ventana abierta, o
+    /// escribir el nombre (el juego no tiene por qué estar abierto al configurarlo).
+    fn pick_program(&mut self, at: (i32, i32)) -> Option<String> {
+        let mut programs: Vec<(String, String)> = Vec::new();
+        for (_, exe, title) in crate::capture::list_windows() {
+            if exe.is_empty() || exe.eq_ignore_ascii_case("noobs.exe") || programs.iter().any(|(e, _)| e.eq_ignore_ascii_case(&exe)) {
+                continue;
+            }
+            programs.push((exe, title));
+        }
+        programs.sort_by_key(|(e, _)| e.to_lowercase());
+        programs.truncate(60);
+        let cmd = unsafe {
+            let menu = CreatePopupMenu().unwrap_or_default();
+            menu_add(menu, MENU_AUTO_TYPE, "Escribir el nombre del programa…", true);
+            if !programs.is_empty() {
+                menu_sep(menu);
+            }
+            for (i, (exe, title)) in programs.iter().enumerate() {
+                menu_add(menu, MENU_AUTO_PICK + i as u32, &format!("{exe} — {}", short(title, 40)), true);
+            }
+            popup(self.hwnd, menu, at)
+        };
+        match cmd {
+            MENU_AUTO_TYPE => {
+                let name = self.ask("Escena automática", "Ejecutable del programa (por ejemplo «League of Legends.exe»):", "")?;
+                let name = name.trim().to_owned();
+                (!name.is_empty()).then_some(name)
+            }
+            c if c >= MENU_AUTO_PICK => programs.get((c - MENU_AUTO_PICK) as usize).map(|(e, _)| e.clone()),
+            _ => None,
+        }
+    }
+
     pub(super) fn import_obs(&mut self, first_run: bool) {
         let Some((collection, profile)) = crate::obs_import::current() else { return };
         let owner = self.hwnd;
