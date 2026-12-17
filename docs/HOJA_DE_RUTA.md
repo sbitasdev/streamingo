@@ -203,8 +203,11 @@ porque, lanzado desde PowerShell, la salida de una app de ventana se pierde.
   - Software como último recurso: **aparcado**. El codificador H.264 por software de Windows es síncrono (todo el
     bucle actual es para los asíncronos de hardware) y difícilmente aguanta 1080p60 con calidad. Casi todas las
     gráficas desde 2012, también las integradas, traen uno por hardware. Si un tester lo necesita, se retoma.
-- **Asistente del primer arranque:** importar de OBS, elegir micro, configurar destinos y hacer una prueba de
-  conexión con `bandwidthtest`.
+- **Asistente del primer arranque:** ✅ ventana «Primeros pasos» antes de arrancar el motor (el lienzo nace con la
+  resolución elegida, sin reiniciar): plataforma (Twitch, Kick, YouTube u otro servidor) y su clave, dónde sacarla,
+  micro, sonido del PC, pantalla (encajada sin deformar) y calidad propuesta según la pantalla. Si hay OBS, un botón
+  trae sus escenas. Falta: la prueba de conexión con `bandwidthtest` de Twitch (emitir sin salir en directo y medir
+  la subida real para proponer la calidad).
 - **Decisiones del dueño:** licencia, nombre (marca), si el repositorio será público y política de privacidad del chat y las alertas.
 - **Beta cerrada** con 2 o 3 streamers de confianza y un formulario para enviar el informe de sesión.
 

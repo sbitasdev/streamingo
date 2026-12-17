@@ -186,17 +186,15 @@ impl App {
         let Some((collection, profile)) = crate::obs_import::current() else { return };
         let owner = self.hwnd;
         let ask = |text: &str| unsafe { MessageBoxW(Some(owner), &HSTRING::from(text), w!("NoOBS"), MB_YESNO | MB_ICONQUESTION) } == IDYES;
-        let intro = if first_run {
-            format!("Tienes OBS con la colección de escenas «{collection}». ¿Traer a NoOBS tus escenas, fuentes, audio y destinos?")
-        } else {
-            format!(
-                "¿Sustituir tus escenas, fuentes, audio y destinos por los de OBS (colección «{collection}»)? Antes se guarda una copia de lo actual en config.json.antes-de-importar."
-            )
-        };
         if self.engine.is_streaming() || self.engine.is_recording() {
             return message_box(self.hwnd, "Termina antes la emisión y la grabación.");
         }
-        if !ask(&intro) {
+        // La primera vez ya lo eligió en «Primeros pasos»: no se vuelve a preguntar.
+        if !first_run
+            && !ask(&format!(
+                "¿Sustituir tus escenas, fuentes, audio y destinos por los de OBS (colección «{collection}»)? Antes se guarda una copia de lo actual en config.json.antes-de-importar."
+            ))
+        {
             return;
         }
         let imported = match crate::obs_import::import(&collection, &profile) {

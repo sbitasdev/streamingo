@@ -31,6 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, w};
 
 mod actualizacion;
+mod asistente;
 mod atajos;
 mod chat;
 mod dialogos;
@@ -879,6 +880,16 @@ pub fn run() -> Result<()> {
         log::warn!("copia de la configuración: {e:#}");
     }
     let first_run = !crate::config::config_dir().join("config.json").exists();
+    // La primera vez, «Primeros pasos» antes de arrancar el motor: así el lienzo nace con la
+    // resolución elegida.
+    let mut import_obs = false;
+    if first_run {
+        let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
+        theme::init(scale);
+        register(w!("NoOBSWizard"), Some(asistente::wizard_proc), theme::brush(theme::PANEL))?;
+        let obs = crate::obs_import::current();
+        import_obs = asistente::run(scale, obs.as_ref().map(|(c, _)| c.as_str())) == asistente::Outcome::ImportObs;
+    }
     let (config, recovered) = Config::load_or_recover()?;
     let engine = Engine::start(config)?;
     let ws_cfg = crate::obsws::obs_config();
@@ -992,7 +1003,7 @@ pub fn run() -> Result<()> {
     if let Some(msg) = recovered {
         message_box(hwnd, &msg);
     }
-    if first_run {
+    if import_obs {
         a.import_obs(true);
     }
     if let Some(e) = ws_error {

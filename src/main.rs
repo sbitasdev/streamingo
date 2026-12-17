@@ -48,6 +48,7 @@ mod transition;
 mod ui;
 mod update;
 mod web;
+mod wizard;
 mod ws;
 
 const HELP: &str = "Uso:
