@@ -50,17 +50,21 @@ impl Headers {
         [&self.metadata, &self.video, &self.audio, if vod { &self.vod_audio } else { &None }].into_iter().flatten()
     }
 
-    fn slot(&mut self, kind: PacketKind) -> &mut Option<MediaPacket> {
+    /// Dónde se guarda la cabecera de ese tipo (las pistas solo para grabar no tienen).
+    fn slot(&mut self, kind: PacketKind) -> Option<&mut Option<MediaPacket>> {
         match kind {
-            PacketKind::Script => &mut self.metadata,
-            PacketKind::Video => &mut self.video,
-            PacketKind::Audio => &mut self.audio,
-            PacketKind::VodAudio => &mut self.vod_audio,
+            PacketKind::Script => Some(&mut self.metadata),
+            PacketKind::Video => Some(&mut self.video),
+            PacketKind::Audio => Some(&mut self.audio),
+            PacketKind::VodAudio => Some(&mut self.vod_audio),
+            PacketKind::TrackAudio(_) => None,
         }
     }
 
     fn update(&mut self, p: &MediaPacket) {
-        *self.slot(p.kind) = Some(p.clone());
+        if let Some(slot) = self.slot(p.kind) {
+            *slot = Some(p.clone());
+        }
     }
 }
 
@@ -245,6 +249,10 @@ impl Broadcaster {
 
 impl Fanout {
     fn dispatch(&self, p: &MediaPacket) {
+        // Las pistas de audio aparte son solo para la grabación.
+        if matches!(p.kind, PacketKind::TrackAudio(_)) {
+            return;
+        }
         let pad = self.pad_frame_bytes.load(Ordering::Relaxed) as usize;
         if pad > 0
             && p.kind == PacketKind::Video
@@ -256,7 +264,7 @@ impl Fanout {
         if p.is_header {
             // NVENC repite SPS/PPS en cada keyframe: solo se reenvía si cambió.
             let mut h = self.headers.lock();
-            if h.slot(p.kind).as_ref().is_some_and(|c| c.data == p.data) {
+            if h.slot(p.kind).is_some_and(|c| c.as_ref().is_some_and(|c| c.data == p.data)) {
                 return;
             }
             h.update(p);

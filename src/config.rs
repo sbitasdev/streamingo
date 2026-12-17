@@ -369,6 +369,9 @@ pub struct RecordingSettings {
     /// La grabación y la repetición sin las entradas «solo en directo» (como el VOD de Twitch).
     #[serde(default = "yes")]
     pub without_live_only: bool,
+    /// Grabar además cada entrada de audio en su propia pista (para editar).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub separate_tracks: bool,
 }
 
 impl Default for VideoSettings {
@@ -399,7 +402,7 @@ impl Default for AudioSettings {
 impl Default for RecordingSettings {
     fn default() -> Self {
         let videos = std::env::var("USERPROFILE").map(|p| format!("{p}\\Videos")).unwrap_or_else(|_| ".".into());
-        Self { folder: videos, replay_secs: 30, replay_with_stream: true, vertical: false, without_live_only: true }
+        Self { folder: videos, replay_secs: 30, replay_with_stream: true, vertical: false, without_live_only: true, separate_tracks: false }
     }
 }
 

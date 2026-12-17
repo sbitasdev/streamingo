@@ -91,7 +91,9 @@ impl PauseGate {
 
 impl Recorder {
     /// `pressed`: cuándo se pidió grabar, para medir cuánto tarda en entrar el primer frame.
-    pub fn create(path: &Path, width: u32, height: u32, fps: u32, sample_rate: u32, channels: u16, pressed: std::time::Instant) -> Result<Self> {
+    /// `tracks`: una pista de audio aparte por cada nombre, además de la mezcla.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create(path: &Path, width: u32, height: u32, fps: u32, sample_rate: u32, channels: u16, pressed: std::time::Instant, tracks: Vec<String>) -> Result<Self> {
         let file = std::fs::File::create(path).with_context(|| format!("no se pudo crear {}", path.display()))?;
         let (tx, rx) = unbounded::<MediaPacket>();
         let path = path.to_owned();
@@ -100,7 +102,7 @@ impl Recorder {
         let thread = std::thread::Builder::new().name("grabación".into()).spawn(move || -> Result<PathBuf> {
             let shown = path.display().to_string();
             let body = std::panic::AssertUnwindSafe(move || -> Result<PathBuf> {
-                let mut m = Muxer::new(std::io::BufWriter::new(file), width, height, fps, sample_rate, channels);
+                let mut m = Muxer::with_tracks(std::io::BufWriter::new(file), width, height, fps, sample_rate, channels, &tracks);
                 for p in rx {
                     let before = m.t0.is_some();
                     m.push(&p)?;
@@ -207,6 +209,16 @@ impl ReplayBuffer {
     }
 }
 
+/// Una pista de audio del archivo: su nombre y lo acumulado para el próximo fragmento.
+#[derive(Default)]
+struct AudioTrack {
+    name: String,
+    frames: Vec<Vec<u8>>,
+    /// Primera muestra (en muestras desde el principio del archivo) y las ya escritas.
+    base: Option<u64>,
+    written: u64,
+}
+
 struct VideoSample {
     dts_ms: u32,
     cts: i32,
@@ -227,9 +239,8 @@ pub struct Muxer<W: Write + Seek> {
     /// Marca del primer keyframe: el archivo empieza en 0 a partir de ahí.
     t0: Option<u32>,
     video: Vec<VideoSample>,
-    audio: Vec<Vec<u8>>,
-    audio_base: Option<u64>,
-    audio_written: u64,
+    /// Pistas de audio: la 0 es la mezcla; las demás, una por entrada (si se graban aparte).
+    audio: Vec<AudioTrack>,
     sequence: u32,
     /// Fin del último frame escrito (ms), para la duración total.
     end_ms: u32,
@@ -263,6 +274,13 @@ fn u32s(v: &[u32]) -> Vec<u8> {
 
 impl<W: Write + Seek> Muxer<W> {
     pub fn new(out: W, width: u32, height: u32, fps: u32, sample_rate: u32, channels: u16) -> Self {
+        Self::with_tracks(out, width, height, fps, sample_rate, channels, &[])
+    }
+
+    /// Con pistas de audio aparte (una por entrada), además de la mezcla.
+    pub fn with_tracks(out: W, width: u32, height: u32, fps: u32, sample_rate: u32, channels: u16, extra: &[String]) -> Self {
+        let mut audio = vec![AudioTrack { name: "Mezcla".into(), ..Default::default() }];
+        audio.extend(extra.iter().map(|n| AudioTrack { name: n.clone(), ..Default::default() }));
         Self {
             out,
             width,
@@ -275,9 +293,7 @@ impl<W: Write + Seek> Muxer<W> {
             wrote_header: false,
             t0: None,
             video: Vec::new(),
-            audio: Vec::new(),
-            audio_base: None,
-            audio_written: 0,
+            audio,
             sequence: 0,
             end_ms: 0,
             duration_fields: None,
@@ -311,15 +327,21 @@ impl<W: Write + Seek> Muxer<W> {
                 let cts = ((((c[0] as u32) << 16) | ((c[1] as u32) << 8) | c[2] as u32) << 8) as i32 >> 8;
                 self.video.push(VideoSample { dts_ms: p.timestamp_ms.saturating_sub(self.t0.unwrap()), cts, key, data: p.data[5..].to_vec() });
             }
-            (PacketKind::Audio, false) if p.data.len() > 2 => {
+            (PacketKind::Audio | PacketKind::TrackAudio(_), false) if p.data.len() > 2 => {
+                let index = match p.kind {
+                    PacketKind::TrackAudio(i) => i as usize + 1,
+                    _ => 0,
+                };
                 let Some(t0) = self.t0 else { return Ok(()) };
+                let rate = self.sample_rate as u64;
+                let Some(track) = self.audio.get_mut(index) else { return Ok(()) };
                 if p.timestamp_ms < t0 {
                     return Ok(());
                 }
-                if self.audio_base.is_none() {
-                    self.audio_base = Some((p.timestamp_ms - t0) as u64 * self.sample_rate as u64 / 1000);
+                if track.base.is_none() {
+                    track.base = Some((p.timestamp_ms - t0) as u64 * rate / 1000);
                 }
-                self.audio.push(p.data[2..].to_vec());
+                track.frames.push(p.data[2..].to_vec());
             }
             _ => {}
         }
@@ -328,25 +350,31 @@ impl<W: Write + Seek> Muxer<W> {
 
     fn header(&self) -> Vec<u8> {
         let ftyp = bx(b"ftyp", &[b"isom".as_slice(), &0x200u32.to_be_bytes(), b"isom", b"iso6", b"avc1", b"mp41"].concat());
-        let mvhd =
-            full(b"mvhd", 0, 0, &cat(&[u32s(&[0, 0, VIDEO_TIMESCALE, 0, 0x0001_0000]), vec![0x01, 0x00, 0, 0], vec![0; 8], u32s(&MATRIX), vec![0; 24], u32s(&[AUDIO_TRACK + 1])]));
-        let has_audio = self.asc.is_some();
+        let tracks = if self.asc.is_some() { self.audio.len() as u32 } else { 0 };
+        let mvhd = full(
+            b"mvhd",
+            0,
+            0,
+            &cat(&[u32s(&[0, 0, VIDEO_TIMESCALE, 0, 0x0001_0000]), vec![0x01, 0x00, 0, 0], vec![0; 8], u32s(&MATRIX), vec![0; 24], u32s(&[AUDIO_TRACK + tracks])]),
+        );
         let mut moov = vec![mvhd, self.video_trak()];
-        if has_audio {
-            moov.push(self.audio_trak());
+        for i in 0..tracks {
+            moov.push(self.audio_trak(i));
         }
         let trex = |id: u32| full(b"trex", 0, 0, &u32s(&[id, 1, 0, 0, 0]));
         // mehd: duración total, que se rellena al cerrar (si no, los reproductores la estiman mal).
         let mut mvex = vec![full(b"mehd", 1, 0, &0u64.to_be_bytes()), trex(VIDEO_TRACK)];
-        if has_audio {
-            mvex.push(trex(AUDIO_TRACK));
+        for i in 0..tracks {
+            mvex.push(trex(AUDIO_TRACK + i));
         }
         moov.push(bx(b"mvex", &cat(&mvex)));
         cat(&[ftyp, bx(b"moov", &cat(&moov))])
     }
 
-    fn tkhd(id: u32, volume: u16, w: u32, h: u32) -> Vec<u8> {
-        full(b"tkhd", 0, 3, &cat(&[u32s(&[0, 0, id, 0, 0]), vec![0; 8], vec![0, 0, 0, 0], volume.to_be_bytes().to_vec(), vec![0, 0], u32s(&MATRIX), u32s(&[w << 16, h << 16])]))
+    /// `group`: grupo alternativo (las pistas de audio comparten el 1: un reproductor suena una).
+    fn tkhd(id: u32, volume: u16, w: u32, h: u32, group: u16) -> Vec<u8> {
+        let layer_group = cat(&[vec![0, 0], group.to_be_bytes().to_vec()]);
+        full(b"tkhd", 0, 3, &cat(&[u32s(&[0, 0, id, 0, 0]), vec![0; 8], layer_group, volume.to_be_bytes().to_vec(), vec![0, 0], u32s(&MATRIX), u32s(&[w << 16, h << 16])]))
     }
 
     fn mdia(timescale: u32, handler: &[u8; 4], name: &str, header: Vec<u8>, stsd_entry: Vec<u8>) -> Vec<u8> {
@@ -375,10 +403,10 @@ impl<W: Write + Seek> Muxer<W> {
         avc1.extend_from_slice(&avcc);
         let vmhd = full(b"vmhd", 0, 1, &[0; 8]);
         let mdia = Self::mdia(VIDEO_TIMESCALE, b"vide", "NoOBS video", vmhd, bx(b"avc1", &avc1));
-        bx(b"trak", &cat(&[Self::tkhd(VIDEO_TRACK, 0, self.width, self.height), mdia]))
+        bx(b"trak", &cat(&[Self::tkhd(VIDEO_TRACK, 0, self.width, self.height, 0), mdia]))
     }
 
-    fn audio_trak(&self) -> Vec<u8> {
+    fn audio_trak(&self, index: u32) -> Vec<u8> {
         let asc = self.asc.clone().unwrap_or_default();
         let dsi = cat(&[vec![0x05, asc.len() as u8], asc]);
         let mut dcd = vec![0x40, 0x15, 0, 0, 0];
@@ -393,8 +421,17 @@ impl<W: Write + Seek> Muxer<W> {
         mp4a.extend_from_slice(&(self.sample_rate << 16).to_be_bytes());
         mp4a.extend_from_slice(&esds);
         let smhd = full(b"smhd", 0, 0, &[0; 4]);
-        let mdia = Self::mdia(self.sample_rate, b"soun", "NoOBS audio", smhd, bx(b"mp4a", &mp4a));
-        bx(b"trak", &cat(&[Self::tkhd(AUDIO_TRACK, 0x0100, 0, 0), mdia]))
+        // El nombre de la pista (la mezcla o la entrada) es el que enseñan los editores de vídeo.
+        let name = if index == 0 { "NoOBS audio".to_owned() } else { format!("NoOBS {}", self.audio[index as usize].name) };
+        let mdia = Self::mdia(self.sample_rate, b"soun", &name, smhd, bx(b"mp4a", &mp4a));
+        // Las pistas aparte, en el mismo grupo que la mezcla y desactivadas: un reproductor
+        // normal suena solo la mezcla; el editor las ve todas.
+        let volume = if index == 0 { 0x0100 } else { 0 };
+        let mut trak = Self::tkhd(AUDIO_TRACK + index, volume, 0, 0, 1);
+        if index > 0 {
+            trak[11] = 2; // flags: en la película pero no activada
+        }
+        bx(b"trak", &cat(&[trak, mdia]))
     }
 
     /// Escribe un fragmento con lo acumulado. `next_dts` da la duración del último frame.
@@ -414,7 +451,9 @@ impl<W: Write + Seek> Muxer<W> {
         }
         self.sequence += 1;
         let video = std::mem::take(&mut self.video);
-        let audio = std::mem::take(&mut self.audio);
+        let audio: Vec<Vec<Vec<u8>>> = self.audio.iter_mut().map(|t| std::mem::take(&mut t.frames)).collect();
+        let bases: Vec<u64> = self.audio.iter().map(|t| t.base.unwrap_or(0) + t.written).collect();
+        let has_audio = self.asc.is_some();
         let frame_ms = 1000 / self.fps;
         let durations: Vec<u32> = (0..video.len())
             .map(|i| {
@@ -424,6 +463,7 @@ impl<W: Write + Seek> Muxer<W> {
             .collect();
 
         let video_bytes: usize = video.iter().map(|s| s.data.len()).sum();
+        let audio_sizes: Vec<usize> = audio.iter().map(|frames| frames.iter().map(Vec::len).sum()).collect();
         let build = |data_offset_v: i32, data_offset_a: i32| -> Vec<u8> {
             let mfhd = full(b"mfhd", 0, 0, &u32s(&[self.sequence]));
             let mut trun_v = u32s(&[video.len() as u32, data_offset_v as u32]);
@@ -436,31 +476,43 @@ impl<W: Write + Seek> Muxer<W> {
                 &cat(&[full(b"tfhd", 0, 0x02_0000, &u32s(&[VIDEO_TRACK])), full(b"tfdt", 1, 0, &(video[0].dts_ms as u64).to_be_bytes()), full(b"trun", 1, 0x0F01, &trun_v)]),
             );
             let mut parts = vec![mfhd, traf_v];
-            if !audio.is_empty() && self.asc.is_some() {
-                let mut trun_a = u32s(&[audio.len() as u32, data_offset_a as u32]);
-                for a in &audio {
+            // En el mdat: el vídeo y luego cada pista de audio, una detrás de otra.
+            let mut offset = data_offset_a;
+            for (i, frames) in audio.iter().enumerate() {
+                if !has_audio || frames.is_empty() {
+                    continue;
+                }
+                let mut trun_a = u32s(&[frames.len() as u32, offset as u32]);
+                for a in frames {
                     trun_a.extend_from_slice(&u32s(&[1024, a.len() as u32]));
                 }
-                let base = self.audio_base.unwrap_or(0) + self.audio_written;
-                parts.push(bx(b"traf", &cat(&[full(b"tfhd", 0, 0x02_0000, &u32s(&[AUDIO_TRACK])), full(b"tfdt", 1, 0, &base.to_be_bytes()), full(b"trun", 0, 0x0301, &trun_a)])));
+                let id = AUDIO_TRACK + i as u32;
+                parts.push(bx(b"traf", &cat(&[full(b"tfhd", 0, 0x02_0000, &u32s(&[id])), full(b"tfdt", 1, 0, &bases[i].to_be_bytes()), full(b"trun", 0, 0x0301, &trun_a)])));
+                offset += audio_sizes[i] as i32;
             }
             bx(b"moof", &cat(&parts))
         };
         // Primero con desplazamientos falsos para saber el tamaño del moof; luego los reales.
         let moof_len = build(0, 0).len() as i32;
         let moof = build(moof_len + 8, moof_len + 8 + video_bytes as i32);
-        let audio_bytes: usize = audio.iter().map(Vec::len).sum();
+        let audio_bytes: usize = if has_audio { audio_sizes.iter().sum() } else { 0 };
         self.out.write_all(&moof)?;
         self.out.write_all(&((video_bytes + audio_bytes + 8) as u32).to_be_bytes())?;
         self.out.write_all(b"mdat")?;
         for s in &video {
             self.out.write_all(&s.data)?;
         }
-        for a in &audio {
-            self.out.write_all(a)?;
+        if has_audio {
+            for frames in &audio {
+                for a in frames {
+                    self.out.write_all(a)?;
+                }
+            }
         }
         self.out.flush()?;
-        self.audio_written += audio.len() as u64 * 1024;
+        for (t, frames) in self.audio.iter_mut().zip(&audio) {
+            t.written += frames.len() as u64 * 1024;
+        }
         if let (Some(last), Some(d)) = (video.last(), durations.last()) {
             self.end_ms = last.dts_ms + d;
         }
@@ -525,6 +577,42 @@ mod tests {
         assert!((5000..=7200).contains(&dur), "{dur}");
         let _ = std::fs::remove_dir_all(dir);
         assert!(ReplayBuffer::new(5).save(Path::new("x.mp4"), &headers, 1, 1, 1, 1, 1).is_err());
+    }
+
+    #[test]
+    fn pistas_de_audio_aparte_con_su_nombre() {
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut m = Muxer::with_tracks(&mut out, 640, 360, 30, 48000, 2, &["Micro".into(), "Juego".into()]);
+        let p = |kind, ts, key, header, data: Vec<u8>| MediaPacket { kind, timestamp_ms: ts, keyframe: key, is_header: header, data: Bytes::from(data) };
+        m.push(&p(PacketKind::Video, 0, true, true, vec![0x17, 0, 0, 0, 0, 1, 2, 3])).unwrap();
+        m.push(&p(PacketKind::Audio, 0, false, true, vec![0xAF, 0, 0x11, 0x90])).unwrap();
+        for i in 0..60u32 {
+            let key = i % 30 == 0;
+            m.push(&p(PacketKind::Video, i * 33, key, false, vec![if key { 0x17 } else { 0x27 }, 1, 0, 0, 0, 9])).unwrap();
+            m.push(&p(PacketKind::Audio, i * 33, false, false, vec![0xAF, 1, 1])).unwrap();
+            m.push(&p(PacketKind::TrackAudio(0), i * 33, false, false, vec![0xAF, 1, 2, 2])).unwrap();
+            m.push(&p(PacketKind::TrackAudio(1), i * 33, false, false, vec![0xAF, 1, 3, 3, 3])).unwrap();
+            // Una pista que no existe se ignora.
+            m.push(&p(PacketKind::TrackAudio(7), i * 33, false, false, vec![0xAF, 1, 4])).unwrap();
+        }
+        m.finish().unwrap();
+        let buf = out.into_inner();
+        assert_eq!(find(&buf, b"trak").len(), 4, "vídeo + mezcla + 2 pistas");
+        assert_eq!(find(&buf, b"trex").len(), 4);
+        let has = |t: &[u8]| buf.windows(t.len()).any(|w| w == t);
+        assert!(has(b"NoOBS Micro") && has(b"NoOBS Juego"));
+        // Cada fragmento lleva un traf por pista con datos: 2 fragmentos x (vídeo + 3 audio).
+        assert_eq!(find(&buf, b"traf").len(), 8);
+        // Y el mdat lleva las muestras de todas (1 + 2 + 3 bytes por bloque de audio).
+        let (mut pos, mut mdat) = (0, 0);
+        while pos + 8 <= buf.len() {
+            let size = u32::from_be_bytes(buf[pos..pos + 4].try_into().unwrap()) as usize;
+            if &buf[pos + 4..pos + 8] == b"mdat" {
+                mdat += size - 8;
+            }
+            pos += size.max(8);
+        }
+        assert_eq!(mdat, 60 + 60 * (1 + 2 + 3));
     }
 
     #[test]

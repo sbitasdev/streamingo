@@ -108,7 +108,12 @@ struct Session {
     /// Hacia el reparto: con él se conecta un codificador nuevo si se recupera la gráfica.
     /// Se suelta al cerrar la sesión (si no, el reparto no terminaría nunca).
     video_tx: Option<Sender<MediaPacket>>,
+    /// Entradas que se graban cada una en su pista (fijas al empezar la sesión).
+    track_names: Vec<String>,
 }
+
+/// Pistas de audio aparte como mucho (además de la mezcla).
+const MAX_AUDIO_TRACKS: usize = 5;
 
 unsafe impl Send for Session {}
 
@@ -870,7 +875,11 @@ impl Engine {
         let outputs = self.inner.ensure_session()?;
         outputs.record_vod.store(cfg.recording.without_live_only, Ordering::Relaxed);
         let t = Instant::now();
-        let rec = Recorder::create(&path, cfg.video.width, cfg.video.height, cfg.video.fps, SAMPLE_RATE, CHANNELS as u16, pressed)?;
+        let tracks = self.inner.session.lock().as_ref().map(|s| s.track_names.clone()).unwrap_or_default();
+        let rec = Recorder::create(&path, cfg.video.width, cfg.video.height, cfg.video.fps, SAMPLE_RATE, CHANNELS as u16, pressed, tracks.clone())?;
+        if !tracks.is_empty() {
+            log::info!("grabación con pistas aparte: {}", tracks.join(", "));
+        }
         log::info!("tiempos: Recorder::create {} ms", t.elapsed().as_millis());
         for h in outputs.headers.lock().iter() {
             rec.push(h);
@@ -900,7 +909,8 @@ impl Engine {
         let outputs = self.inner.ensure_vertical()?;
         outputs.record_vod.store(cfg.recording.without_live_only, Ordering::Relaxed);
         let path = std::path::Path::new(&cfg.recording.folder).join(format!("NoOBS {name} (vertical).mp4"));
-        let rec = Recorder::create(&path, cfg.vertical.width, cfg.vertical.height, cfg.video.fps, SAMPLE_RATE, CHANNELS as u16, pressed)?;
+        let tracks = self.inner.session.lock().as_ref().map(|s| s.track_names.clone()).unwrap_or_default();
+        let rec = Recorder::create(&path, cfg.vertical.width, cfg.vertical.height, cfg.video.fps, SAMPLE_RATE, CHANNELS as u16, pressed, tracks)?;
         for h in outputs.headers.lock().iter() {
             rec.push(h);
         }
@@ -1908,6 +1918,9 @@ impl Inner {
         log::info!("tiempos: VideoEncoder::start {} ms", t_encoder.elapsed().as_millis());
         let stop_audio = Arc::new(AtomicBool::new(false));
         let audio_taps: Arc<Mutex<Vec<Sender<MediaPacket>>>> = Default::default();
+        // Pistas aparte en la grabación: las entradas de audio al empezar la sesión (como mucho
+        // 5: con la mezcla son las 6 pistas de OBS).
+        let track_names: Vec<String> = if cfg.recording.separate_tracks { cfg.audio.inputs.iter().take(MAX_AUDIO_TRACKS).map(|i| i.name.clone()).collect() } else { Vec::new() };
         // El mezclador corre siempre (silencio si no hay entradas): así se pueden añadir en directo.
         let mixer = {
             let mut aac = AacEncoder::new(SAMPLE_RATE, CHANNELS as u32, cfg.audio.kbps)?;
@@ -1916,10 +1929,12 @@ impl Inner {
             // aparecer y desaparecer la pista).
             let mut vod_aac: Option<AacEncoder> = None;
             let audio_kbps = cfg.audio.kbps;
+            // Pistas aparte para la grabación: una por entrada, fijas para toda la sesión.
+            let mut track_aac = track_names.iter().map(|n| Ok((n.clone(), AacEncoder::new(SAMPLE_RATE, CHANNELS as u32, audio_kbps)?))).collect::<Result<Vec<_>>>()?;
             let audio_tx = tx.clone();
             let taps = audio_taps.clone();
             let block = (AAC_FRAME as i64 * 10_000_000) / SAMPLE_RATE as i64;
-            Some(audio::run_mixer(self.mix_list.clone(), AAC_FRAME, started, stop_audio.clone(), move |mix, pts| {
+            Some(audio::run_mixer(self.mix_list.clone(), AAC_FRAME, started, stop_audio.clone(), !track_aac.is_empty(), move |mix, pts| {
                 let send = |p: MediaPacket| {
                     for t in taps.lock().iter() {
                         let _ = t.send(p.clone());
@@ -1951,6 +1966,26 @@ impl Inner {
                         });
                     }
                 }
+                for (i, (name, enc)) in track_aac.iter_mut().enumerate() {
+                    // Si la entrada no ha dado nada en este bloque (no está, o aún no suena), silencio.
+                    let silence;
+                    let pcm = match mix.per_input.iter().find(|(n, _)| n == name) {
+                        Some((_, pcm)) => pcm,
+                        None => {
+                            silence = vec![0i16; mix.main.len()];
+                            &silence
+                        }
+                    };
+                    for f in enc.encode(pcm, pts, block)? {
+                        send(MediaPacket {
+                            kind: PacketKind::TrackAudio(i as u8),
+                            timestamp_ms: (f.pts_100ns / 10_000) as u32,
+                            keyframe: false,
+                            is_header: false,
+                            data: flv::aac_frame(&f.data),
+                        });
+                    }
+                }
                 Ok(())
             })?)
         };
@@ -1970,6 +2005,7 @@ impl Inner {
             outputs: outputs.clone(),
             audio_taps,
             video_tx: Some(video_tx),
+            track_names: track_names.clone(),
         });
         log::info!("tiempos: ensure_session {} ms", t_session.elapsed().as_millis());
         Ok(outputs)
@@ -2010,6 +2046,7 @@ fn apply_input(buf: &audio::SourceBuffer, input: &crate::config::AudioInputConfi
     buf.muted.store(input.muted, Ordering::Relaxed);
     buf.delay_frames.store(audio::delay_frames(input.delay_ms), Ordering::Relaxed);
     buf.live_only.store(input.live_only, Ordering::Relaxed);
+    *buf.label.lock() = input.name.clone();
     *buf.filters.lock() = input.filters;
     // El escritorio solo si se escucha por otra salida: si no, se oiría a sí mismo (lo que
     // suena por los cascos volvería a entrar).

@@ -15,12 +15,15 @@ pub enum PacketKind {
     /// Segunda pista de audio para el VOD de Twitch (sin lo marcado «solo en directo»), en
     /// formato Enhanced RTMP multipista, pista 1 (como la «pista VOD de Twitch» de OBS).
     VodAudio,
+    /// Una entrada de audio sola, para grabarla en su propia pista (índice de la entrada
+    /// grabada aparte). Solo va a la grabación, nunca a los destinos.
+    TrackAudio(u8),
 }
 
 impl PacketKind {
     pub fn rtmp_type(self) -> u8 {
         match self {
-            PacketKind::Audio | PacketKind::VodAudio => 8,
+            PacketKind::Audio | PacketKind::VodAudio | PacketKind::TrackAudio(_) => 8,
             PacketKind::Video => 9,
             PacketKind::Script => 18,
         }

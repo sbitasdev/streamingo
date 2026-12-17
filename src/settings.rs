@@ -21,6 +21,7 @@ pub struct Form {
     pub record_vertical: bool,
     pub record_without_live_only: bool,
     pub stream_delay: String,
+    pub separate_tracks: bool,
 }
 
 impl Form {
@@ -40,6 +41,7 @@ impl Form {
             record_vertical: c.recording.vertical,
             record_without_live_only: c.recording.without_live_only,
             stream_delay: c.stream_delay_secs.to_string(),
+            separate_tracks: c.recording.separate_tracks,
         }
     }
 
@@ -76,6 +78,7 @@ impl Form {
         c.recording.vertical = self.record_vertical;
         c.recording.without_live_only = self.record_without_live_only;
         c.stream_delay_secs = stream_delay;
+        c.recording.separate_tracks = self.separate_tracks;
         Ok(restart)
     }
 }

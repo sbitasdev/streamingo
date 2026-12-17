@@ -78,6 +78,8 @@ pub struct SourceBuffer {
     pub reopens: AtomicU32,
     /// Solo en directo: fuera de la pista del VOD de Twitch y de la grabación (la música).
     pub live_only: AtomicBool,
+    /// Nombre de la entrada (para grabarla en su propia pista).
+    pub label: Mutex<String>,
 }
 
 impl SourceBuffer {
@@ -94,6 +96,7 @@ impl SourceBuffer {
             failure: Mutex::new(None),
             reopens: AtomicU32::new(0),
             live_only: AtomicBool::new(false),
+            label: Mutex::new(String::new()),
         }
     }
 
@@ -718,6 +721,8 @@ pub struct Mixer {
     limiter_vod: f32,
     /// Estado de los filtros de cada entrada.
     fx: std::collections::HashMap<*const SourceBuffer, crate::audio_fx::FxState>,
+    /// Entregar también cada entrada sola (para grabarlas en pistas aparte).
+    split: bool,
 }
 
 /// Techo de la mezcla (−0,2 dBFS) y vuelta del limitador a 1 en unos 100 ms.
@@ -731,7 +736,7 @@ const DRIFT_FRAMES: usize = SAMPLE_RATE as usize * 120 / 1000;
 
 impl Mixer {
     pub fn new(sources: MixList, frames: usize) -> Self {
-        Self { sources, frames, seen: Vec::new(), limiter: 1.0, limiter_vod: 1.0, fx: Default::default() }
+        Self { sources, frames, seen: Vec::new(), limiter: 1.0, limiter_vod: 1.0, fx: Default::default(), split: false }
     }
 
     /// Mezcla el siguiente bloque a 16 bits intercalados (lo que pide el codificador AAC).
@@ -747,6 +752,7 @@ impl Mixer {
         let mut acc = vec![0f32; n];
         let mut acc_vod = vec![0f32; n];
         let mut any_live_only = false;
+        let mut per_input = Vec::new();
         let sources = self.sources.lock().clone();
         let mut seen = Vec::with_capacity(sources.len());
         for src in &sources {
@@ -780,6 +786,13 @@ impl Mixer {
             if !filters.is_empty() {
                 self.fx.entry(id).or_default().process(&filters, &mut block);
             }
+            if self.split {
+                let mut alone = vec![0i16; n];
+                for (o, s) in alone.iter_mut().zip(&block) {
+                    *o = ((s * gain).clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                }
+                per_input.push((src.label.lock().clone(), alone));
+            }
             for (i, s) in block.into_iter().enumerate() {
                 acc[i] += s * gain;
                 if !live_only {
@@ -789,7 +802,7 @@ impl Mixer {
         }
         self.fx.retain(|k, _| seen.iter().any(|(p, _)| p == k));
         self.seen = seen;
-        Mix { main: limit(&mut self.limiter, acc), vod: limit(&mut self.limiter_vod, acc_vod), any_live_only }
+        Mix { main: limit(&mut self.limiter, acc), vod: limit(&mut self.limiter_vod, acc_vod), any_live_only, per_input }
     }
 }
 
@@ -799,6 +812,8 @@ pub struct Mix {
     pub main: Vec<i16>,
     pub vod: Vec<i16>,
     pub any_live_only: bool,
+    /// Con `split`: cada entrada sola (nombre, muestras), con su volumen y sus filtros.
+    pub per_input: Vec<(String, Vec<i16>)>,
 }
 
 /// Limitador: si la suma pasa del techo baja la ganancia al instante y la recupera despacio,
@@ -950,9 +965,17 @@ fn monitor_loop(sources: &MixList, stop: &AtomicBool, wanted: Option<&str>) -> R
 }
 
 /// Lanza el hilo del mezclador: entrega un bloque cada `frames / 48 kHz` con su PTS.
-pub fn run_mixer(sources: MixList, frames: usize, start: Instant, stop: Arc<AtomicBool>, mut sink: impl FnMut(Mix, i64) -> Result<()> + Send + 'static) -> Result<JoinHandle<()>> {
+pub fn run_mixer(
+    sources: MixList,
+    frames: usize,
+    start: Instant,
+    stop: Arc<AtomicBool>,
+    split: bool,
+    mut sink: impl FnMut(Mix, i64) -> Result<()> + Send + 'static,
+) -> Result<JoinHandle<()>> {
     Ok(std::thread::Builder::new().name("mezclador".into()).spawn(move || {
         let mut mixer = Mixer::new(sources, frames);
+        mixer.split = split;
         let block = Duration::from_secs_f64(frames as f64 / SAMPLE_RATE as f64);
         let mut k: u64 = 0;
         while !stop.load(Ordering::Relaxed) {
@@ -1010,6 +1033,25 @@ mod tests {
         // Vuelve: su audio se oye de nuevo, sumado a la otra.
         mic.push(&[0.5; 8]);
         assert_eq!(m.mix()[0], (0.75 * i16::MAX as f32) as i16);
+    }
+
+    #[test]
+    fn cada_entrada_sola_para_su_pista() {
+        let mic = source(&[0.25; 8]);
+        let music = source(&[0.5; 8]);
+        *mic.label.lock() = "Micro".into();
+        *music.label.lock() = "Música".into();
+        *music.gain.lock() = 0.5;
+        let mut m = Mixer::new(list(vec![mic.clone(), music.clone()]), 4);
+        assert!(m.mix_both().per_input.is_empty(), "sin pedirlo no se separa");
+        m.split = true;
+        mic.push(&[0.25; 8]);
+        music.push(&[0.5; 8]);
+        let mix = m.mix_both();
+        let alone = |n: &str| mix.per_input.iter().find(|(l, _)| l == n).map(|(_, v)| v[0]).unwrap();
+        assert_eq!(alone("Micro"), (0.25 * i16::MAX as f32) as i16);
+        assert_eq!(alone("Música"), (0.25 * i16::MAX as f32) as i16, "con su volumen");
+        assert_eq!(mix.main[0], (0.5 * i16::MAX as f32) as i16);
     }
 
     #[test]
