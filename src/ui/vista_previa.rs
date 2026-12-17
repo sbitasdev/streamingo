@@ -257,6 +257,7 @@ const MENU_PROJECTOR_WINDOW: u32 = 4100;
 const MENU_PROJECTOR_CLOSE: u32 = 4101;
 const MENU_SCREENSHOT: u32 = 4102;
 const MENU_SCREENSHOT_HOTKEY: u32 = 4103;
+const MENU_STATS: u32 = 4104;
 
 impl App {
     /// Clic derecho en la vista previa: proyectores.
@@ -284,6 +285,7 @@ impl App {
             let shot_keys = self.hotkey_for(&crate::hotkeys::HotkeyAction::Screenshot);
             menu_add(menu, MENU_SCREENSHOT, &format!("Guardar captura (PNG){}", shot_keys.map(|k| format!(" ({k})")).unwrap_or_default()), true);
             menu_add(menu, MENU_SCREENSHOT_HOTKEY, "Atajo para la captura…", true);
+            menu_add(menu, MENU_STATS, "Estadísticas…", true);
             menu_sep(menu);
             let sub = CreatePopupMenu().unwrap_or_default();
             self.add_panel_items(sub, None);
@@ -303,6 +305,7 @@ impl App {
             }
             MENU_PROJECTOR_WINDOW => self.open_projector(None),
             MENU_SCREENSHOT => self.save_screenshot(),
+            MENU_STATS => self.open_stats(),
             MENU_SCREENSHOT_HOTKEY => {
                 if let Err(e) = self.ask_hotkey(crate::hotkeys::HotkeyAction::Screenshot) {
                     message_box(self.hwnd, &format!("{e:#}"));

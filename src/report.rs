@@ -390,6 +390,62 @@ pub fn save(label: &str, text: &str) -> Option<String> {
     Some(path.display().to_string())
 }
 
+/// Lo que enseña el panel de estadísticas (una foto por segundo).
+#[derive(Default)]
+pub struct StatsView {
+    pub fps: f64,
+    pub target_fps: u32,
+    pub render_ms: f64,
+    pub frames_rendered: u64,
+    pub encoder_dropped: u64,
+    pub video_kbps: u32,
+    pub video_target_kbps: u32,
+    pub cpu: Option<f32>,
+    pub gpu: Option<(f64, f64)>,
+    pub memory_mb: Option<f64>,
+    pub disk_free_gb: Option<f64>,
+    pub streaming: Option<u64>,
+    pub recording: Option<u64>,
+    /// Por destino: nombre, estado, kbps del último segundo, descartados, reconexiones y MB.
+    pub dests: Vec<(String, String, u64, u64, u64, f64)>,
+}
+
+fn hms(s: u64) -> String {
+    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+/// El texto del panel de estadísticas.
+pub fn stats_text(v: &StatsView) -> String {
+    let mut out = String::new();
+    let mut line = |l: String| {
+        out.push_str(&l);
+        out.push_str("\r\n");
+    };
+    line("IMAGEN".into());
+    line(format!("  Fotogramas por segundo: {:.1} de {}", v.fps, v.target_fps));
+    line(format!("  Tiempo de dibujo: {:.2} ms", v.render_ms));
+    line(format!("  Frames dibujados: {}", v.frames_rendered));
+    line(format!("  Frames perdidos en el codificador: {}", v.encoder_dropped));
+    if v.video_kbps > 0 {
+        let slow = if v.video_kbps < v.video_target_kbps { " (bajado por la conexión)" } else { "" };
+        line(format!("  Bitrate de vídeo: {} de {} kbps{slow}", v.video_kbps, v.video_target_kbps));
+    }
+    line(String::new());
+    line("EQUIPO".into());
+    line(format!("  Procesador (NoOBS): {}", v.cpu.map_or("—".into(), |c| format!("{c:.1} %"))));
+    line(format!("  Gráfica (NoOBS): {}", v.gpu.map_or("—".into(), |(d3, enc)| format!("3D {d3:.1} %, codificador {enc:.1} %"))));
+    line(format!("  Memoria: {}", v.memory_mb.map_or("—".into(), |m| format!("{m:.0} MB"))));
+    line(format!("  Libre en el disco de las grabaciones: {}", v.disk_free_gb.map_or("—".into(), |g| format!("{g:.1} GB"))));
+    line(String::new());
+    line("SALIDAS".into());
+    line(format!("  Emisión: {}", v.streaming.map_or("parada".into(), hms)));
+    line(format!("  Grabación: {}", v.recording.map_or("parada".into(), hms)));
+    for (name, state, kbps, dropped, reconnects, mb) in &v.dests {
+        line(format!("  {name}: {state}, {kbps} kbps, {dropped} descartados, {reconnects} reconexiones, {mb:.1} MB"));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -475,5 +531,26 @@ mod tests {
     #[test]
     fn memory_is_measured() {
         assert!(private_mb().is_some_and(|m| m > 0.0));
+    }
+
+    #[test]
+    fn texto_de_estadisticas() {
+        let v = StatsView {
+            fps: 59.94,
+            target_fps: 60,
+            video_kbps: 4200,
+            video_target_kbps: 6000,
+            cpu: Some(0.4),
+            streaming: Some(3725),
+            dests: vec![("Twitch".into(), "en directo".into(), 6120, 0, 1, 12.5)],
+            ..Default::default()
+        };
+        let t = stats_text(&v);
+        assert!(t.contains("59.9 de 60"));
+        assert!(t.contains("4200 de 6000 kbps (bajado por la conexión)"));
+        assert!(t.contains("Emisión: 01:02:05"));
+        assert!(t.contains("Grabación: parada"));
+        assert!(t.contains("Twitch: en directo, 6120 kbps, 0 descartados, 1 reconexiones, 12.5 MB"));
+        assert!(t.contains("Gráfica (NoOBS): —"));
     }
 }

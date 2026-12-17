@@ -37,6 +37,7 @@ mod chat;
 mod dialogos;
 mod emision;
 mod escenas;
+mod estadisticas;
 mod fuentes;
 mod mezclador;
 mod paneles;
@@ -137,6 +138,10 @@ struct App {
     /// vertical la vista previa cambia de forma).
     edit_canvas: Cell<(u32, u32)>,
     cpu: RefCell<crate::report::CpuMeter>,
+    /// Última medida del procesador (la toma la barra de estado; la usa también Estadísticas).
+    last_cpu: Cell<Option<f32>>,
+    /// Ventana de estadísticas, si está abierta.
+    stats: Option<estadisticas::StatsWindow>,
     /// Entradas de audio que no capturan ahora mismo (para repintar sus nombres al cambiar).
     audio_failing: RefCell<Vec<String>>,
     /// Resultado del último informe de sesión, para la barra de estado (un rato tras parar).
@@ -624,6 +629,7 @@ impl App {
         // Mientras se prepara la grabación el motor está ocupado arrancando el codificador:
         // la barra de estado espera para no bloquear la ventana.
         self.tick_conn_test();
+        self.update_stats();
         if self.last_status.elapsed().as_millis() >= 500 && self.record_job.is_none() {
             self.last_status = Instant::now();
             self.update_status();
@@ -932,6 +938,7 @@ pub fn run() -> Result<()> {
     register(w!("NoOBSKeys"), Some(keys_proc), theme::brush(theme::PANEL))?;
     register(w!("NoOBSSettings"), Some(settings_proc), theme::brush(theme::PANEL))?;
     register(w!("NoOBSPrompt"), Some(prompt_proc), theme::brush(theme::PANEL))?;
+    register(w!("NoOBSStats"), Some(estadisticas::stats_proc), theme::brush(theme::PANEL))?;
     theme::register_meter();
     theme::register_fader();
     let hwnd = unsafe {
@@ -989,6 +996,8 @@ pub fn run() -> Result<()> {
         mixer_hidden: Cell::new(0),
         edit_canvas: Cell::new((0, 0)),
         cpu: RefCell::new(crate::report::CpuMeter::default()),
+        last_cpu: Cell::new(None),
+        stats: None,
         audio_failing: RefCell::new(Vec::new()),
         report_note: None,
         conn_test: None,

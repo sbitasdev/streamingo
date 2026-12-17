@@ -81,6 +81,7 @@ impl App {
         };
         parts.splice(0..0, alerts);
         if let Some(cpu) = self.cpu.borrow_mut().sample() {
+            self.last_cpu.set(Some(cpu));
             parts.push(format!("CPU {cpu:.1} %"));
         }
         if let Some(t) = &self.conn_test {
