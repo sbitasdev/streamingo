@@ -986,6 +986,24 @@ impl Engine {
         Ok(p)
     }
 
+    /// Captura del lienzo en la carpeta de las grabaciones («NoOBS captura <fecha>.png»), y
+    /// también del vertical si se está dibujando. Devuelve la ruta de la horizontal.
+    pub fn save_screenshot(&self) -> Result<String> {
+        let folder = self.config().recording.folder;
+        std::fs::create_dir_all(&folder).ok();
+        let name = chrono_like_now();
+        let path = std::path::Path::new(&folder).join(format!("NoOBS captura {name}.png")).display().to_string();
+        self.snapshot(&path)?;
+        if self.inner.vertical_comp.lock().is_some() {
+            let v = std::path::Path::new(&folder).join(format!("NoOBS captura {name} (vertical).png")).display().to_string();
+            if let Err(e) = self.snapshot_vertical(&v) {
+                log::warn!("captura vertical: {e:#}");
+            }
+        }
+        log::info!("captura guardada en {path}");
+        Ok(path)
+    }
+
     /// PNG del lienzo actual.
     pub fn snapshot(&self, path: &str) -> Result<()> {
         let comp = self.inner.compositor.lock();

@@ -586,6 +586,7 @@ fn obs_hotkeys(all: &[Value], cfg: &Config, ini: &str, warnings: &mut Vec<String
         (HotkeyAction::ToggleRecordPause, ["OBSBasic.PauseRecording", "OBSBasic.UnpauseRecording"]),
         (HotkeyAction::SaveReplay, ["ReplayBuffer.Save", ""]),
         (HotkeyAction::Transition, ["OBSBasic.Transition", ""]),
+        (HotkeyAction::Screenshot, ["OBSBasic.Screenshot", ""]),
     ];
     for (action, keys) in profile {
         let combos: Vec<Value> = keys.iter().filter(|k| !k.is_empty()).flat_map(|k| ini_bindings(ini, k)).collect();

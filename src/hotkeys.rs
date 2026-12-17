@@ -27,6 +27,8 @@ pub enum HotkeyAction {
     /// Modo estudio: pasar la vista previa al directo.
     Transition,
     SaveReplay,
+    /// Guardar una captura del lienzo (PNG).
+    Screenshot,
 }
 
 impl HotkeyAction {
@@ -39,6 +41,7 @@ impl HotkeyAction {
             Self::ToggleRecordPause => "pausar / reanudar la grabación".into(),
             Self::Transition => "pasar a directo (modo estudio)".into(),
             Self::SaveReplay => "guardar repetición".into(),
+            Self::Screenshot => "captura del lienzo (PNG)".into(),
         }
     }
 }

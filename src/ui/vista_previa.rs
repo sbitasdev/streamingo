@@ -253,6 +253,8 @@ fn snap(v: f32, size: f32, canvas: f32, dist: f32) -> f32 {
 const MENU_PROJECTOR: u32 = 4000; // 4000–4099: una por pantalla
 const MENU_PROJECTOR_WINDOW: u32 = 4100;
 const MENU_PROJECTOR_CLOSE: u32 = 4101;
+const MENU_SCREENSHOT: u32 = 4102;
+const MENU_SCREENSHOT_HOTKEY: u32 = 4103;
 
 impl App {
     /// Clic derecho en la vista previa: proyectores.
@@ -277,6 +279,10 @@ impl App {
             menu_sep(menu);
             menu_add(menu, MENU_PROJECTOR_CLOSE, "Cerrar los proyectores", !self.projectors.is_empty());
             menu_sep(menu);
+            let shot_keys = self.hotkey_for(&crate::hotkeys::HotkeyAction::Screenshot);
+            menu_add(menu, MENU_SCREENSHOT, &format!("Guardar captura (PNG){}", shot_keys.map(|k| format!(" ({k})")).unwrap_or_default()), true);
+            menu_add(menu, MENU_SCREENSHOT_HOTKEY, "Atajo para la captura…", true);
+            menu_sep(menu);
             let sub = CreatePopupMenu().unwrap_or_default();
             self.add_panel_items(sub, None);
             menu_sub(menu, sub, "Paneles");
@@ -294,6 +300,12 @@ impl App {
                 self.refresh_lists();
             }
             MENU_PROJECTOR_WINDOW => self.open_projector(None),
+            MENU_SCREENSHOT => self.save_screenshot(),
+            MENU_SCREENSHOT_HOTKEY => {
+                if let Err(e) = self.ask_hotkey(crate::hotkeys::HotkeyAction::Screenshot) {
+                    message_box(self.hwnd, &format!("{e:#}"));
+                }
+            }
             MENU_PROJECTOR_CLOSE => {
                 for p in self.projectors.drain(..) {
                     unsafe {

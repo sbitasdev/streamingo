@@ -14,6 +14,14 @@ impl App {
         self.engine.config().hotkeys.iter().find(|h| &h.action == action).map(|h| h.keys.clone())
     }
 
+    /// Captura del lienzo a PNG; la barra de estado dice dónde.
+    pub(super) fn save_screenshot(&mut self) {
+        match self.engine.save_screenshot() {
+            Ok(p) => self.flash(&format!("Captura guardada: {p}")),
+            Err(e) => message_box(self.hwnd, &format!("No se pudo guardar la captura: {e:#}")),
+        }
+    }
+
     /// Mensaje en la barra de estado durante unos segundos.
     pub(super) fn flash(&mut self, text: &str) {
         set_text(item(self.hwnd, ID_STATUS), text);
@@ -146,6 +154,7 @@ impl App {
                     self.flash(if paused { "Grabación en pausa" } else { "Grabación reanudada" });
                 }
                 HotkeyAction::SaveReplay => self.save_replay(),
+                HotkeyAction::Screenshot => self.save_screenshot(),
             }
             Ok(())
         })();
