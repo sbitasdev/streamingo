@@ -7,6 +7,7 @@ use super::*;
 const STATUS_H: i32 = 30;
 /// Los botones del panel de emisión.
 const CONTROL_IDS: [i32; 5] = [ID_STREAM, ID_RECORD, ID_KEYS, ID_CONFIG, ID_RELOAD];
+const TRANSITION_IDS: [i32; 4] = [ID_TRANS_KIND, ID_TRANS_TIME, ID_TRANS_STUDIO, ID_TRANS_GO];
 const MENU_PANEL_HIDE: u32 = 3500;
 const MENU_PANEL_SIDE: u32 = 3501;
 const MENU_PANEL_RESET: u32 = 3502;
@@ -52,7 +53,10 @@ impl UiLayout {
         if let (Some(a), Some(b)) = (ui.scenes.take(), ui.sources.take())
             && ui.panels == Arrangement::default()
         {
+            // Era la columna de entonces; al normalizar llegan los paneles nuevos.
+            ui.panels.column = vec![Panel::Scenes, Panel::Sources, Panel::Chat];
             ui.panels.column_cuts = vec![a, b];
+            ui.panels.seen.clear();
         }
         ui.panels.normalize();
         ui
@@ -155,6 +159,7 @@ impl App {
             (Panel::Mixer, _) => self.audio_menu(0, at, true),
             (Panel::Chat, _) => self.chat_menu(at),
             (Panel::Controls, _) => self.preview_menu(at),
+            (Panel::Transitions, _) => self.transition_more_menu(at),
         }
     }
 
@@ -257,13 +262,20 @@ impl App {
         }
         let body = |r: RECT| inset(r, self.px(6), self.px(theme::HEADER), self.px(6), self.px(6));
         // Los paneles ocultos se quedan donde estaban, sin verse.
-        for (panel, ids) in [(Panel::Scenes, &[ID_SCENES][..]), (Panel::Sources, &[ID_SOURCES]), (Panel::Chat, &[ID_CHAT, ID_CHAT_INPUT]), (Panel::Controls, &CONTROL_IDS)] {
+        for (panel, ids) in [
+            (Panel::Scenes, &[ID_SCENES][..]),
+            (Panel::Sources, &[ID_SOURCES]),
+            (Panel::Chat, &[ID_CHAT, ID_CHAT_INPUT]),
+            (Panel::Controls, &CONTROL_IDS),
+            (Panel::Transitions, &TRANSITION_IDS),
+        ] {
             let r = geo.rect(panel);
             for id in ids {
                 show(*id, r.is_some());
             }
             if let Some(r) = r
                 && panel != Panel::Controls
+                && panel != Panel::Transitions
             {
                 mv(ids[0], body(r));
             }
@@ -343,6 +355,15 @@ impl App {
         mv(ID_KEYS, RECT { left: c.left + cw / 2 + gap / 2, top: row2, right: c.right, bottom: row2 + bh });
         mv(ID_CONFIG, RECT { left: c.left, top: row3, right: c.left + cw * 3 / 5 - gap / 2, bottom: row3 + bh });
         mv(ID_RELOAD, RECT { left: c.left + cw * 3 / 5 + gap / 2, top: row3, right: c.right, bottom: row3 + bh });
+        // Transiciones: tipo y duración arriba; modo estudio y pasar a directo debajo.
+        let t = inset(body(geo.rect(Panel::Transitions).unwrap_or_default()), self.px(4), 0, self.px(4), 0);
+        let bh = ((t.bottom - t.top - gap) / 2).clamp(self.px(24), self.px(36));
+        let (tw, half) = (t.right - t.left, (t.right - t.left) / 2);
+        let r2 = t.top + bh + gap;
+        mv(ID_TRANS_KIND, RECT { left: t.left, top: t.top, right: t.left + tw * 3 / 5 - gap / 2, bottom: t.top + bh });
+        mv(ID_TRANS_TIME, RECT { left: t.left + tw * 3 / 5 + gap / 2, top: t.top, right: t.right, bottom: t.top + bh });
+        mv(ID_TRANS_STUDIO, RECT { left: t.left, top: r2, right: t.left + half - gap / 2, bottom: r2 + bh });
+        mv(ID_TRANS_GO, RECT { left: t.left + half + gap / 2, top: r2, right: t.right, bottom: r2 + bh });
         // Barra de estado, con el botón de actualizar a la derecha si hay versión nueva.
         let st = geo.status;
         let up_w = self.px(210);
@@ -422,7 +443,8 @@ mod tests {
         let ui = UiLayout::from_json(br#"{"side": 360, "bottom": 200, "scenes": 0.3, "sources": 0.6, "window": [1, 2, 3, 4], "maximized": false}"#);
         assert_eq!((ui.side, ui.bottom, ui.window), (360, 200, Some([1, 2, 3, 4])));
         assert_eq!(ui.panels.column, Arrangement::default().column);
-        assert_eq!(ui.panels.column_cuts, [0.3, 0.6]);
+        assert_eq!(ui.panels.column_cuts[..2], [0.3, 0.6]);
+        assert_eq!(ui.panels.column_cuts.len(), 3);
         // Al guardar ya no se escriben los campos viejos, y al volver a leer sale lo mismo.
         let json = serde_json::to_vec(&ui).unwrap();
         assert!(!String::from_utf8_lossy(&json).contains("scenes"));

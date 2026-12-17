@@ -159,6 +159,7 @@ impl App {
 
     /// Texto, color e icono de Emitir y Grabar según el estado del motor.
     pub(super) fn update_buttons(&self) {
+        self.update_transition_buttons();
         let e = &self.engine;
         let (stream, record) = (item(self.hwnd, ID_STREAM), item(self.hwnd, ID_RECORD));
         let live = e.is_streaming();

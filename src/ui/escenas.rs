@@ -9,16 +9,11 @@ const MENU_SCENE_UP: u32 = 2003;
 const MENU_SCENE_DOWN: u32 = 2004;
 const MENU_SCENE_DELETE: u32 = 2005;
 const MENU_SCENE_HOTKEY: u32 = 2006;
-const MENU_SCENE_FADE: u32 = 2007;
 const MENU_SCENE_IMPORT: u32 = 2008;
 const MENU_SCENE_NEW_VERTICAL: u32 = 2009;
 const MENU_SCENE_VVERSION: u32 = 2010;
 const MENU_PAIR_NONE: u32 = 2500;
 const MENU_PAIR: u32 = 2501;
-const MENU_TRANS_KIND: u32 = 2200;
-const MENU_TRANS_DIR: u32 = 2210;
-const MENU_STUDIO_HOTKEY: u32 = 2222;
-const MENU_STINGER: u32 = 2223;
 // Colecciones de escenas.
 const MENU_COL_NEW: u32 = 2590;
 const MENU_COL_COPY: u32 = 2591;
@@ -98,38 +93,6 @@ impl App {
                 menu_add(menu, MENU_SCENE_DOWN, "Bajar", has);
                 menu_sep(menu);
                 menu_add(menu, MENU_SCENE_DELETE, "Borrar", has && cfg.scenes.len() > 1);
-                menu_sep(menu);
-                let (tk, td) = (cfg.video.transition, cfg.video.transition_dir);
-                let tm = CreatePopupMenu().unwrap_or_default();
-                for (i, k) in crate::transition::TransitionKind::ALL.iter().enumerate() {
-                    menu_add(tm, MENU_TRANS_KIND + i as u32, k.label(), true);
-                    if *k == tk {
-                        let _ = CheckMenuItem(tm, MENU_TRANS_KIND + i as u32, MF_CHECKED.0);
-                    }
-                }
-                menu_sep(tm);
-                for (i, d) in crate::transition::Direction::ALL.iter().enumerate() {
-                    menu_add(tm, MENU_TRANS_DIR + i as u32, d.label(), tk.has_direction());
-                    if *d == td && tk.has_direction() {
-                        let _ = CheckMenuItem(tm, MENU_TRANS_DIR + i as u32, MF_CHECKED.0);
-                    }
-                }
-                menu_sep(tm);
-                menu_add(tm, MENU_SCENE_FADE, &format!("Duración… ({} ms)", cfg.video.transition_ms), tk.animated());
-                let stinger_name =
-                    cfg.video.stinger.as_ref().and_then(|s| std::path::Path::new(&s.path).file_name()).map(|n| format!(" ({})", n.to_string_lossy())).unwrap_or_default();
-                menu_add(tm, MENU_STINGER, &format!("Vídeo del stinger y punto de corte…{stinger_name}"), true);
-                let title = if tk.animated() { format!("Transición: {} ({} ms)", tk.label(), cfg.video.transition_ms) } else { format!("Transición: {}", tk.label()) };
-                menu_sub(menu, tm, &title);
-                menu_sep(menu);
-                let studio = self.engine.studio_mode();
-                menu_add(menu, MENU_STUDIO, "Modo estudio (editar sin que salga)", true);
-                if studio {
-                    let _ = CheckMenuItem(menu, MENU_STUDIO, MF_CHECKED.0);
-                }
-                let go_keys = self.hotkey_for(&crate::hotkeys::HotkeyAction::Transition);
-                menu_add(menu, MENU_STUDIO_GO, &format!("Pasar a directo{}", go_keys.as_ref().map(|k| format!(" ({k})")).unwrap_or_default()), studio);
-                menu_add(menu, MENU_STUDIO_HOTKEY, "Atajo para pasar a directo…", true);
                 menu_sep(menu);
                 let auto = &cfg.auto_scenes;
                 let am = CreatePopupMenu().unwrap_or_default();
@@ -265,24 +228,6 @@ impl App {
                         Ok(())
                     })?;
                 }
-                MENU_SCENE_FADE => {
-                    let Some(v) = self.ask(
-                        "Transición",
-                        "Duración de la transición al cambiar de escena, en milisegundos (0 = corte seco, máximo 5000):",
-                        &cfg.video.transition_ms.to_string(),
-                    ) else {
-                        return Ok(());
-                    };
-                    let ms: u32 = v.trim_end_matches("ms").trim().parse().map_err(|_| anyhow::anyhow!("«{v}» no es un número de milisegundos"))?;
-                    self.edit(|c| {
-                        c.video.transition_ms = ms.min(5000);
-                        Ok(())
-                    })?;
-                }
-                MENU_STUDIO => self.engine.set_studio_mode(!self.engine.studio_mode())?,
-                MENU_STUDIO_GO => self.engine.studio_transition()?,
-                MENU_STUDIO_HOTKEY => self.ask_hotkey(crate::hotkeys::HotkeyAction::Transition)?,
-                MENU_STINGER => self.ask_stinger()?,
                 MENU_COL_FOLDER => {
                     let d = crate::collections::dir();
                     std::fs::create_dir_all(&d)?;
@@ -315,31 +260,6 @@ impl App {
                     if let Some(name) = names.get((c - MENU_COL_PICK) as usize).filter(|n| **n != cfg.collection) {
                         self.switch_collection(name)?;
                     }
-                }
-                _ if (MENU_TRANS_KIND..MENU_TRANS_KIND + crate::transition::TransitionKind::ALL.len() as u32).contains(&cmd) => {
-                    let kind = crate::transition::TransitionKind::ALL[(cmd - MENU_TRANS_KIND) as usize];
-                    // Un stinger sin vídeo: se pide antes de elegirlo.
-                    if kind == crate::transition::TransitionKind::Stinger && self.engine.config().video.stinger.is_none() {
-                        self.ask_stinger()?;
-                        if self.engine.config().video.stinger.is_none() {
-                            return Ok(());
-                        }
-                    }
-                    self.edit(|c| {
-                        c.video.transition = kind;
-                        // Volver de «corte» con duración 0 no haría nada: se pone la de OBS.
-                        if kind.animated() && c.video.transition_ms == 0 {
-                            c.video.transition_ms = 300;
-                        }
-                        Ok(())
-                    })?;
-                }
-                _ if (MENU_TRANS_DIR..MENU_TRANS_DIR + 4).contains(&cmd) => {
-                    let dir = crate::transition::Direction::ALL[(cmd - MENU_TRANS_DIR) as usize];
-                    self.edit(|c| {
-                        c.video.transition_dir = dir;
-                        Ok(())
-                    })?;
                 }
                 MENU_SCENE_HOTKEY => self.ask_hotkey(crate::hotkeys::HotkeyAction::Scene { scene: target.clone().unwrap() })?,
                 MENU_SCENE_UP | MENU_SCENE_DOWN => {
@@ -424,31 +344,6 @@ impl App {
         self.rebuild_audio();
         self.flash(&format!("Colección «{name}»"));
         Ok(())
-    }
-
-    /// Elegir el vídeo del stinger, su duración y cuándo cambia la escena.
-    fn ask_stinger(&mut self) -> Result<()> {
-        const VIDEO: &str = "Vídeo\0*.mp4;*.mov;*.webm;*.mkv;*.avi;*.wmv\0Todos\0*.*\0\0";
-        let Some(path) = pick_file(self.hwnd, VIDEO) else { return Ok(()) };
-        let cfg = self.engine.config();
-        let now = cfg.video.stinger.as_ref().map_or(cfg.video.transition_ms.max(1000) / 2, |s| s.cut_ms);
-        let total = if cfg.video.transition_ms >= 500 { cfg.video.transition_ms } else { 1500 };
-        let Some(v) = self.ask(
-            "Stinger",
-            "Duración de la transición (lo que dura el vídeo) y punto de corte, en ms: cuándo cambia la escena por debajo, normalmente cuando el vídeo tapa toda la pantalla:",
-            &format!("{total}, {now}"),
-        ) else {
-            return Ok(());
-        };
-        let n = parse_numbers(&v, 2).ok_or_else(|| anyhow::anyhow!("escribe dos números, por ejemplo 1500, 700"))?;
-        let total = (n[0] as u32).clamp(300, 5000);
-        let cut = (n[1] as u32).min(total);
-        self.edit(|c| {
-            c.video.stinger = Some(crate::config::Stinger { path: path.clone(), cut_ms: cut });
-            c.video.transition = crate::transition::TransitionKind::Stinger;
-            c.video.transition_ms = total;
-            Ok(())
-        })
     }
 
     pub(super) fn import_obs(&mut self, first_run: bool) {

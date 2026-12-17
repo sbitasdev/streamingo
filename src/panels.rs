@@ -15,6 +15,7 @@ pub enum Panel {
     Chat,
     Mixer,
     Controls,
+    Transitions,
 }
 
 /// Botones de la cabecera de un panel: «+» para añadir y «⋯» para el resto de opciones.
@@ -24,7 +25,14 @@ pub enum HeaderButton {
     More,
 }
 
-pub const ALL: [Panel; 5] = [Panel::Scenes, Panel::Sources, Panel::Chat, Panel::Mixer, Panel::Controls];
+pub const ALL: [Panel; 6] = [Panel::Scenes, Panel::Sources, Panel::Transitions, Panel::Chat, Panel::Mixer, Panel::Controls];
+
+/// Los que había antes de poder saber cuáles ha visto ya cada interfaz.json: los demás,
+/// al llegar en una versión nueva, se ponen en su sitio aunque el archivo no los nombre.
+const FIRST: [Panel; 5] = [Panel::Scenes, Panel::Sources, Panel::Chat, Panel::Mixer, Panel::Controls];
+
+/// Alto de un panel nuevo al meterlo en la columna, en fracción.
+const NEW_PANEL_H: f32 = 0.18;
 
 impl Panel {
     pub fn title(self) -> &'static str {
@@ -34,6 +42,7 @@ impl Panel {
             Panel::Chat => "CHAT",
             Panel::Mixer => "MEZCLADOR",
             Panel::Controls => "EMISIÓN",
+            Panel::Transitions => "TRANSICIONES",
         }
     }
 
@@ -45,6 +54,7 @@ impl Panel {
             Panel::Chat => "Chat",
             Panel::Mixer => "Mezclador",
             Panel::Controls => "Emisión (botones)",
+            Panel::Transitions => "Transiciones",
         }
     }
 
@@ -53,7 +63,7 @@ impl Panel {
         match self {
             Panel::Scenes | Panel::Sources => &[HeaderButton::Add, HeaderButton::More],
             Panel::Mixer => &[HeaderButton::Add],
-            Panel::Chat | Panel::Controls => &[HeaderButton::More],
+            Panel::Chat | Panel::Controls | Panel::Transitions => &[HeaderButton::More],
         }
     }
 
@@ -77,19 +87,26 @@ pub struct Arrangement {
     /// Lo mismo en la franja de abajo (fracción del ancho). Vacío: si son dos, el corte
     /// sigue al borde de la columna (como siempre ha sido); si no, a partes iguales.
     pub bottom_cuts: Vec<f32>,
+    /// Paneles que este interfaz.json ya conoce (vacío: los de la primera versión). Uno
+    /// nuevo se pone una vez; si luego se oculta, se queda oculto.
+    #[serde(default)]
+    pub seen: Vec<Panel>,
 }
 
 impl Default for Arrangement {
     fn default() -> Self {
         Self {
             column_left: false,
-            column: vec![Panel::Scenes, Panel::Sources, Panel::Chat],
+            column: vec![Panel::Scenes, Panel::Sources, Panel::Transitions, Panel::Chat],
             bottom: vec![Panel::Mixer, Panel::Controls],
-            column_cuts: vec![0.27, 0.58],
+            column_cuts: DEFAULT_CUTS_4.to_vec(),
             bottom_cuts: Vec::new(),
+            seen: ALL.to_vec(),
         }
     }
 }
+
+const DEFAULT_CUTS_4: [f32; 3] = [0.25, 0.52, 0.70];
 
 /// Dónde se suelta un panel.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -121,6 +138,36 @@ impl Arrangement {
         if !cuts_ok(&self.bottom_cuts, self.bottom.len()) {
             self.bottom_cuts.clear();
         }
+        if self.seen.is_empty() {
+            self.seen = FIRST.to_vec();
+        }
+        for p in ALL {
+            if !self.seen.contains(&p) {
+                self.seen.push(p);
+                self.add_new(p);
+            }
+        }
+    }
+
+    /// Un panel que llega en una versión nueva: las transiciones, debajo de las fuentes (como
+    /// en OBS, junto a las escenas), quitándole sitio al panel de debajo y no a los demás.
+    fn add_new(&mut self, p: Panel) {
+        if self.is_shown(p) {
+            return;
+        }
+        let after = self.column.iter().position(|x| *x == Panel::Sources).map(|i| i + 1);
+        let Some(pos) = after.filter(|_| p == Panel::Transitions) else {
+            self.show(p);
+            return;
+        };
+        if cuts_ok(&self.column_cuts, self.column.len()) {
+            let start = if pos == 0 { 0.0 } else { self.column_cuts[pos - 1] };
+            let end = self.column_cuts.get(pos).copied().unwrap_or(1.0);
+            self.column_cuts.insert(pos, (start + NEW_PANEL_H).min((start + end) / 2.0));
+        } else {
+            self.column_cuts.clear();
+        }
+        self.column.insert(pos, p);
     }
 
     pub fn hidden(&self) -> Vec<Panel> {
@@ -328,7 +375,11 @@ pub fn geometry(w: i32, h: i32, arr: &Arrangement, m: &Metrics) -> Geo {
 }
 
 fn default_column_cuts(n: usize) -> Vec<f32> {
-    if n == 3 { vec![0.27, 0.58] } else { (1..n).map(|i| i as f32 / n as f32).collect() }
+    match n {
+        3 => vec![0.27, 0.58],
+        4 => DEFAULT_CUTS_4.to_vec(),
+        _ => (1..n).map(|i| i as f32 / n as f32).collect(),
+    }
 }
 
 /// Dónde acaba cada panel de una zona (sin el último), en fracción, según lo que se ve.
@@ -411,7 +462,7 @@ mod tests {
         // El mezclador queda bajo la vista previa y los botones bajo la columna.
         assert_eq!(geo.rect(Panel::Controls).unwrap().right, 1392);
         assert!((geo.rect(Panel::Mixer).unwrap().right - geo.view.right).abs() <= 2);
-        assert_eq!(geo.splits.len(), 5);
+        assert_eq!(geo.splits.len(), 6);
     }
 
     #[test]
@@ -460,9 +511,9 @@ mod tests {
     fn mover_dentro_de_la_columna() {
         let mut a = Arrangement::default();
         a.apply(Panel::Chat, Drop::Column { index: 0, left: false });
-        assert_eq!(a.column, [Panel::Chat, Panel::Scenes, Panel::Sources]);
-        a.apply(Panel::Chat, Drop::Column { index: 3, left: false });
-        assert_eq!(a.column, [Panel::Scenes, Panel::Sources, Panel::Chat]);
+        assert_eq!(a.column, [Panel::Chat, Panel::Scenes, Panel::Sources, Panel::Transitions]);
+        a.apply(Panel::Chat, Drop::Column { index: 4, left: false });
+        assert_eq!(a.column, [Panel::Scenes, Panel::Sources, Panel::Transitions, Panel::Chat]);
         assert!(a.column_cuts.is_empty());
     }
 
@@ -477,11 +528,11 @@ mod tests {
     fn de_la_columna_a_la_franja_y_al_otro_lado() {
         let mut a = Arrangement::default();
         a.apply(Panel::Chat, Drop::Bottom { index: 1 });
-        assert_eq!(a.column, [Panel::Scenes, Panel::Sources]);
+        assert_eq!(a.column, [Panel::Scenes, Panel::Sources, Panel::Transitions]);
         assert_eq!(a.bottom, [Panel::Mixer, Panel::Chat, Panel::Controls]);
         a.apply(Panel::Controls, Drop::Column { index: 0, left: true });
         assert!(a.column_left);
-        assert_eq!(a.column, [Panel::Controls, Panel::Scenes, Panel::Sources]);
+        assert_eq!(a.column, [Panel::Controls, Panel::Scenes, Panel::Sources, Panel::Transitions]);
         assert_eq!(a.bottom, [Panel::Mixer, Panel::Chat]);
     }
 
@@ -494,7 +545,7 @@ mod tests {
         a.show(Panel::Mixer);
         a.show(Panel::Chat);
         assert_eq!(a.bottom, [Panel::Controls, Panel::Mixer]);
-        assert_eq!(a.column, [Panel::Scenes, Panel::Sources, Panel::Chat]);
+        assert_eq!(a.column, [Panel::Scenes, Panel::Sources, Panel::Transitions, Panel::Chat]);
         assert!(a.hidden().is_empty());
     }
 
@@ -529,7 +580,32 @@ mod tests {
         let a = Arrangement::default();
         let geo = geometry(1400, 900, &a, &metrics());
         let cuts = cuts_of(&geo, &a.column, geo.column.unwrap(), false, 8);
-        assert_eq!(cuts.len(), 2);
-        assert!((cuts[0] - 0.27).abs() < 0.01 && (cuts[1] - 0.58).abs() < 0.01, "{cuts:?}");
+        assert_eq!(cuts.len(), 3);
+        assert!(cuts.iter().zip(DEFAULT_CUTS_4).all(|(c, d)| (c - d).abs() < 0.01), "{cuts:?}");
+    }
+
+    #[test]
+    fn transiciones_llegan_bajo_las_fuentes_sin_tocar_el_resto() {
+        // Un interfaz.json de antes: sin «seen» y con la columna a medida.
+        let mut a: Arrangement =
+            serde_json::from_str(r#"{"column_left":false,"column":["Scenes","Sources","Chat"],"bottom":["Mixer","Controls"],"column_cuts":[0.3,0.6]}"#).unwrap();
+        a.normalize();
+        assert_eq!(a.column, vec![Panel::Scenes, Panel::Sources, Panel::Transitions, Panel::Chat]);
+        assert_eq!(a.column_cuts.len(), 3);
+        assert_eq!(a.column_cuts[..2], [0.3, 0.6]);
+        assert!((a.column_cuts[2] - (0.6 + NEW_PANEL_H)).abs() < 1e-6);
+        // Si luego lo oculta, no vuelve.
+        a.hide(Panel::Transitions);
+        let mut b: Arrangement = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
+        b.normalize();
+        assert!(!b.is_shown(Panel::Transitions));
+        // Un panel oculto de antes (el chat) sigue oculto.
+        let mut c: Arrangement = serde_json::from_str(r#"{"column":["Scenes","Sources"],"bottom":["Mixer","Controls"]}"#).unwrap();
+        c.normalize();
+        assert!(!c.is_shown(Panel::Chat));
+        assert_eq!(c.column, vec![Panel::Scenes, Panel::Sources, Panel::Transitions]);
+        let mut d = Arrangement::default();
+        d.normalize();
+        assert_eq!(d, Arrangement::default());
     }
 }

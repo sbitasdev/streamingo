@@ -74,6 +74,9 @@ pub const ICON_SETTINGS: char = '\u{E713}';
 pub const ICON_HEADPHONES: char = '\u{E7F6}';
 pub const ICON_ADD: char = '\u{E710}';
 pub const ICON_MORE: char = '\u{E712}';
+pub const ICON_TRANSITION: char = '\u{E8AB}';
+pub const ICON_TIMER: char = '\u{E916}';
+pub const ICON_GO: char = '\u{E768}';
 
 // ------------------------------------------------------------------ estado (hilo de la interfaz)
 

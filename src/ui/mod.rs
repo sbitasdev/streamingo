@@ -41,6 +41,7 @@ mod estadisticas;
 mod fuentes;
 mod mezclador;
 mod paneles;
+mod transiciones;
 mod vista_previa;
 use actualizacion::UPDATE_EVERY;
 use chat::chat_input_proc;
@@ -63,6 +64,10 @@ const ID_UPDATE: i32 = 112;
 /// Caja para escribir en el chat, y la orden (Intro) de enviarlo.
 const ID_CHAT_INPUT: i32 = 113;
 const ID_CHAT_SEND: i32 = 114;
+const ID_TRANS_KIND: i32 = 120;
+const ID_TRANS_TIME: i32 = 121;
+const ID_TRANS_STUDIO: i32 = 122;
+const ID_TRANS_GO: i32 = 123;
 const ID_AUDIO_LABEL: i32 = 200;
 const ID_AUDIO_METER: i32 = 300;
 const ID_AUDIO_MUTE: i32 = 400;
@@ -252,6 +257,7 @@ impl App {
         theme::button(h, "Claves y destinos", ID_KEYS, Style::Neutral, Some(theme::ICON_KEY));
         theme::button(h, "Ajustes", ID_CONFIG, Style::Neutral, Some(theme::ICON_SETTINGS));
         theme::button(h, "Recargar", ID_RELOAD, Style::Neutral, Some(theme::ICON_RELOAD));
+        self.create_transition_controls();
         // SS_OWNERDRAW (0x0D): la barra de estado la pintamos nosotros.
         child(h, w!("STATIC"), "", WINDOW_STYLE(0x0D), ID_STATUS);
         let up = theme::button(h, "Actualizar", ID_UPDATE, Style::Primary, Some(theme::ICON_DOWNLOAD));
@@ -403,6 +409,7 @@ impl App {
                     Panel::Chat => chat_hint,
                     Panel::Mixer => &mixer_hint,
                     Panel::Controls => &dest_hint,
+                    Panel::Transitions => "",
                 };
                 let hot = self.hot_button.get();
                 let buttons: Vec<(char, bool)> =
@@ -493,6 +500,7 @@ impl App {
                         }
                     }
                 }
+                ID_TRANS_KIND | ID_TRANS_TIME | ID_TRANS_STUDIO | ID_TRANS_GO => self.on_transition_button(id)?,
                 ID_STREAM => {
                     if engine.is_streaming() {
                         let ok = unsafe { MessageBoxW(Some(self.hwnd), w!("¿Terminar la emisión en todos los destinos?"), w!("NoOBS"), MB_YESNO | MB_ICONQUESTION) };
