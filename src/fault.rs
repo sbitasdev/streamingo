@@ -9,7 +9,8 @@
 //!   dispositivo falta durante D s (abrirlo falla); luego vuelve.
 //! - `salida@T` / `entrada@T`: cambia la salida (o la entrada) de audio predeterminada a los T s.
 //! - `camara@T+D`: la cámara deja de entregar frames a los T s (sin dar error) y falta D s.
-//! - `gpu@T`: se pierde el dispositivo D3D11 a los T s, como en un reinicio del controlador (TDR).
+//! - `gpu@T` o `gpu@T+D`: se pierde el dispositivo D3D11 a los T s, como en un reinicio del controlador
+//!   (TDR); con `+D`, los dispositivos nuevos vuelven a funcionar pasados D s (para probar la recuperación).
 //! - `destino@T`, `grabacion@T`: el hilo de los destinos (o de la grabación) cae por un panic.
 //!
 //! Los tiempos cuentan desde que arranca el motor. Sin la variable, todo esto no hace nada.

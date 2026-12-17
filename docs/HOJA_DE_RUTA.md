@@ -109,7 +109,7 @@ porque, lanzado desde PowerShell, la salida de una app de ventana se pierde.
 
 ### Fase 2 — Robustez (semanas 2–3)
 - ✅ **CI en GitHub Actions** (runner de Windows): `cargo fmt --check`, `clippy --all-targets -D warnings` y tests.
-  Los tests de GPU se saltan solos si el runner no tiene. Falta verla pasar en GitHub (se activa con el próximo push).
+  Los tests de GPU se saltan solos si el runner no tiene. Pasa en GitHub (2026-12-17, 2–8 min por ejecución).
 - ✅ Revisar los `unwrap()` de los hilos críticos: 31 en código que no es de tests, ninguno arriesgado. El riesgo real
   que quedaba (un hilo de destino o de grabación que cae por un fallo inesperado se paraba en silencio) ya está
   resuelto: ver la recuperación de dispositivos más abajo. Falta enseñarlo en la interfaz.
@@ -158,7 +158,19 @@ porque, lanzado desde PowerShell, la salida de una app de ventana se pierde.
     veces se reabrió), `Engine::gpu_lost()` (cartel bien visible), `Engine::recording_failure()` (la grabación sigue
     «encendida» pero ya no crece) y `DestStatus::failure` (hoy la interfaz enseña «parado»; debería decir «caído» y
     por qué).
-  - **Queda:** recrear la GPU en caliente tras un TDR (diseño abajo); ~~una ventana capturada que se cierra se queda con
+  - ✅ **Recuperar la gráfica en caliente tras un TDR (2026-12-17):** el dispositivo va detrás de un cerrojo con un
+    número de generación. Al perderlo se intenta uno nuevo cada 2 s; con él se rehacen lienzos (principal, estudio y
+    vertical), cachés de máscaras y LUT, la transición, convertidor, anillo NV12 y codificador de cada sesión (que
+    siguen mandando al mismo reparto y con el mismo reloj) y se reabren todas las fuentes. La vista previa y los
+    proyectores ven la generación nueva y rehacen su swapchain (antes de crearlo hay que limpiar el contexto del
+    dispositivo viejo: si no, Windows deniega el acceso porque la ventana sigue teniendo el swapchain viejo).
+    *Medido* con `gpu@10+3` (los dispositivos nuevos fallan 3 s) contra `noobs sink`: imagen parada de 10,1 a
+    14,3 s y de vuelta con un keyframe, marcas siempre crecientes, audio entero (1418/1418 paquetes en 30 s), 0
+    reconexiones; el codificador nuevo da la misma cabecera H.264, así que no se reenvía. Grabando a la vez: el MP4
+    sigue (953 frames de vídeo = 20 s menos los 4 parados, audio entero) y el lienzo final se ve bien con la fuente
+    web reabierta. En la app: el aviso «⚠ IMAGEN CONGELADA: recuperando la gráfica» sale y se va solo, y la vista
+    previa se rehace sin errores. No se ha visto un TDR de verdad (no se puede provocar sin riesgo).
+  - **Queda:** ~~recrear la GPU en caliente tras un TDR~~ (hecho, arriba); ~~una ventana capturada que se cierra se queda con
     el último frame~~ (hecho: cada 2 s se mira si la ventana sigue existiendo; si no, la fuente se cierra y se busca de
     nuevo. *Probado* con una ventana que se cierra y vuelve 5 s después: detectado en el mismo segundo y capturada otra
     vez 1 s después de reaparecer. El aviso `Closed` de la captura de Windows no llegaba); ~~el informe de sesión podría contar las reaperturas~~ (hecho: el informe dice qué entrada de audio se reabrió y
@@ -179,7 +191,7 @@ porque, lanzado desde PowerShell, la salida de una app de ventana se pierde.
     `started` de la sesión para que las marcas sigan creciendo (y un keyframe con cabeceras al empezar), y (4) volver
     a abrir las fuentes con `open_missing_sources`. Lo difícil es la vista previa de la interfaz, que guarda su propio
     `Gpu` y su swapchain: necesita escuchar la generación y recrearlos, así que hay que hacerlo junto con *interfaz*.
-    Estimado: 1–2 días. Hasta entonces, reiniciar NoOBS tras un TDR.
+    Hecho así (ver arriba).
 - ✅ Partir `ui.rs` en módulos, sin cambiar el comportamiento: `mod.rs` (ventana y estado), `fuentes`, `emision`,
   `vista_previa`, `paneles`, `mezclador`, `chat`, `dialogos`, `escenas`, `atajos` y `actualizacion`.
 

@@ -105,6 +105,9 @@ struct Session {
     outputs: Arc<Outputs>,
     /// Copias del audio codificado para otras emisiones (la vertical): el mezclador es uno.
     audio_taps: Arc<Mutex<Vec<Sender<MediaPacket>>>>,
+    /// Hacia el reparto: con él se conecta un codificador nuevo si se recupera la gráfica.
+    /// Se suelta al cerrar la sesión (si no, el reparto no terminaría nunca).
+    video_tx: Option<Sender<MediaPacket>>,
 }
 
 unsafe impl Send for Session {}
@@ -119,9 +122,45 @@ struct VerticalSession {
     frame: u64,
     last_slot: i64,
     outputs: Arc<Outputs>,
+    video_tx: Option<Sender<MediaPacket>>,
 }
 
 unsafe impl Send for VerticalSession {}
+
+/// Frames de vídeo en vuelo hacia el codificador (anillo de texturas NV12).
+const MAIN_RING: usize = 12;
+const VERTICAL_RING: usize = 8;
+
+/// Convertidor a NV12, anillo de texturas y codificador de un lienzo: todo lo de la gráfica
+/// que necesita una emisión (y lo que se rehace si se pierde). Lo codificado va a `video_tx`.
+struct VideoPipeline {
+    converter: Converter,
+    ring: Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
+    encoder: VideoEncoder,
+}
+
+fn video_pipeline(gpu: &Gpu, size: (u32, u32), fps: u32, kbps: u32, ring_len: usize, video_tx: Sender<MediaPacket>) -> Result<VideoPipeline> {
+    let converter = Converter::new(gpu, size, size, fps)?;
+    let ring = (0..ring_len)
+        .map(|_| -> Result<_> {
+            let t = gpu.texture(size.0, size.1, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE)?;
+            let view = converter.output_view(&t)?;
+            Ok((t, view))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let encoder = VideoEncoder::start(gpu, VideoConfig { width: size.0, height: size.1, fps, kbps, keyframe_secs: 2 }, move |frame| {
+        let ts = (frame.pts_100ns / 10_000) as u32;
+        let avc = flv::avc_frame(&frame.data, 0);
+        let header = avc.header.or_else(|| flv::avc_frame(frame.sequence_header.as_ref()?, 0).header);
+        if let Some(h) = header {
+            let _ = video_tx.send(MediaPacket { kind: PacketKind::Video, timestamp_ms: ts, keyframe: true, is_header: true, data: h });
+        }
+        if let Some(data) = avc.frame {
+            let _ = video_tx.send(MediaPacket { kind: PacketKind::Video, timestamp_ms: ts, keyframe: avc.keyframe, is_header: false, data });
+        }
+    })?;
+    Ok(VideoPipeline { converter, ring, encoder })
+}
 
 /// Dónde van los paquetes: directo y/o grabación. Se pueden encender y apagar por separado.
 #[derive(Default)]
@@ -149,7 +188,11 @@ impl Outputs {
 }
 
 struct Inner {
-    gpu: Gpu,
+    /// El dispositivo de la gráfica. Tras un TDR se cambia por uno nuevo (ver `recover_gpu`).
+    gpu: RwLock<Gpu>,
+    /// Sube cada vez que se cambia el dispositivo: quien guarde cosas de la gráfica (la vista
+    /// previa de la interfaz) las rehace.
+    gpu_generation: AtomicU64,
     config: RwLock<Config>,
     sources: RwLock<HashMap<String, Arc<dyn VideoSource>>>,
     audio: Mutex<Vec<(String, AudioSource)>>,
@@ -236,7 +279,8 @@ impl Engine {
         let gpu = Gpu::new()?;
         let compositor = Compositor::new(&gpu, config.video.width, config.video.height)?;
         let inner = Arc::new(Inner {
-            gpu,
+            gpu: RwLock::new(gpu),
+            gpu_generation: AtomicU64::new(0),
             config: RwLock::new(config),
             sources: RwLock::new(HashMap::new()),
             audio: Mutex::new(Vec::new()),
@@ -278,8 +322,14 @@ impl Engine {
         Ok(Self { inner, thread: Arc::new(Mutex::new(Some(thread))) })
     }
 
-    pub fn gpu(&self) -> &Gpu {
-        &self.inner.gpu
+    /// El dispositivo actual (cambia si se recupera la gráfica tras un TDR).
+    pub fn gpu(&self) -> Gpu {
+        self.inner.gpu()
+    }
+
+    /// Cuántas veces se ha cambiado el dispositivo de la gráfica.
+    pub fn gpu_generation(&self) -> u64 {
+        self.inner.gpu_generation.load(Ordering::Relaxed)
     }
 
     pub fn config(&self) -> Config {
@@ -929,6 +979,71 @@ fn chrono_like_now() -> String {
 }
 
 impl Inner {
+    fn gpu(&self) -> Gpu {
+        self.gpu.read().clone()
+    }
+
+    /// Tras perder la gráfica (TDR): crea un dispositivo nuevo y con él rehace lienzos,
+    /// codificadores (que siguen mandando al mismo reparto, con el mismo reloj) y fuentes.
+    /// El audio, los destinos y la grabación no se tocan. Si no se puede, se reintenta luego.
+    fn recover_gpu(&self) -> Result<()> {
+        let gpu = Gpu::new()?;
+        if let Some(r) = gpu.removed_reason() {
+            bail!("la gráfica nueva tampoco responde: {r}");
+        }
+        let cfg = self.config.read().clone();
+        let (w, h) = {
+            let c = self.compositor.lock();
+            (c.width, c.height)
+        };
+        let compositor = Compositor::new(&gpu, w, h)?;
+        // Lo nuevo se crea entero antes de cambiar nada: si algo falla, se reintenta luego.
+        let kbps = self.stats.lock().video_kbps;
+        let kbps = if kbps > 0 { kbps } else { cfg.video.kbps };
+        let main_tx = self.session.lock().as_ref().and_then(|s| s.video_tx.clone());
+        let main = main_tx.map(|tx| video_pipeline(&gpu, (w, h), cfg.video.fps, kbps, MAIN_RING, tx)).transpose()?;
+        let vertical_tx = self.vertical_session.lock().as_ref().and_then(|v| v.video_tx.clone());
+        let vertical = vertical_tx.map(|tx| video_pipeline(&gpu, (cfg.vertical.width, cfg.vertical.height), cfg.video.fps, cfg.vertical.kbps, VERTICAL_RING, tx)).transpose()?;
+
+        // A partir de aquí no falla nada: se cambia todo. Los codificadores viejos se paran
+        // fuera de los cerrojos (con la gráfica perdida pueden tardar).
+        let mut old_encoders = Vec::new();
+        if let Some(p) = main
+            && let Some(s) = self.session.lock().as_mut()
+        {
+            old_encoders.extend(s.encoder.replace(p.encoder));
+            s.converter = p.converter;
+            s.ring = p.ring;
+        }
+        if let Some(p) = vertical
+            && let Some(v) = self.vertical_session.lock().as_mut()
+        {
+            old_encoders.extend(v.encoder.replace(p.encoder));
+            v.converter = p.converter;
+            v.ring = p.ring;
+        }
+        *self.compositor.lock() = compositor;
+        *self.studio_comp.lock() = None;
+        *self.vertical_comp.lock() = None;
+        self.masks.lock().clear();
+        self.luts.lock().clear();
+        *self.transition.lock() = TransitionState::default();
+        let old_sources = std::mem::take(&mut *self.sources.write());
+        self.opened_kinds.lock().clear();
+        self.source_errors.lock().clear();
+        *self.gpu.write() = gpu;
+        self.gpu_generation.fetch_add(1, Ordering::Relaxed);
+        self.revision.fetch_add(1, Ordering::Relaxed);
+        drop(old_sources);
+        for e in old_encoders {
+            e.stop();
+        }
+        self.open_missing_sources();
+        *self.gpu_lost.lock() = None;
+        log::warn!("gráfica recuperada: dispositivo, lienzos, codificadores y fuentes nuevos; la emisión y la grabación siguen");
+        Ok(())
+    }
+
     fn emit(&self, e: Event) {
         self.subscribers.lock().retain(|s| s.send(e.clone()).is_ok());
     }
@@ -1007,12 +1122,12 @@ impl Inner {
 
     /// Mira si se ha perdido el dispositivo de la gráfica y, si es así, lo deja dicho una vez.
     fn check_gpu(&self) {
-        let Some(reason) = self.gpu.removed_reason() else { return };
+        let Some(reason) = self.gpu().removed_reason() else { return };
         let mut lost = self.gpu_lost.lock();
         if lost.is_none() {
             log::error!(
-                "GRÁFICA PERDIDA: {reason}. La imagen se queda congelada; el audio, la emisión y la grabación siguen. \
-                 Para recuperar el vídeo hay que reiniciar NoOBS (lo mejor: parar la emisión, cerrar y volver a abrir)."
+                "GRÁFICA PERDIDA: {reason}. La imagen se queda congelada mientras se recupera; el audio, la emisión y la \
+                 grabación siguen. Se intenta crear un dispositivo nuevo cada 2 s."
             );
             *lost = Some(reason);
         }
@@ -1048,7 +1163,7 @@ impl Inner {
         let mut masks = self.masks.lock();
         masks
             .entry(path.to_owned())
-            .or_insert_with(|| match sources::load_image(path).and_then(|(w, h, px)| crate::compositor::texture_from_pixels(&self.gpu, w, h, &px)) {
+            .or_insert_with(|| match sources::load_image(path).and_then(|(w, h, px)| crate::compositor::texture_from_pixels(&self.gpu(), w, h, &px)) {
                 Ok(t) => Some(t),
                 Err(e) => {
                     log::warn!("máscara {path}: {e:#}");
@@ -1061,7 +1176,7 @@ impl Inner {
     fn lut_texture(&self, path: &str) -> Option<ID3D11Texture3D> {
         let mut luts = self.luts.lock();
         luts.entry(path.to_owned())
-            .or_insert_with(|| match crate::lut::load(path).and_then(|l| crate::compositor::lut_texture(&self.gpu, &l)) {
+            .or_insert_with(|| match crate::lut::load(path).and_then(|l| crate::compositor::lut_texture(&self.gpu(), &l)) {
                 Ok(t) => Some(t),
                 Err(e) => {
                     log::warn!("LUT {path}: {e:#}");
@@ -1197,23 +1312,23 @@ impl Inner {
                 Ok(match &s.kind {
                     SourceKind::Monitor { index } => {
                         let m = *capture::monitors().get(*index).ok_or_else(|| anyhow!("no hay monitor {index}"))?;
-                        Arc::from(sources::capture_source(&self.gpu, Target::Monitor(m))?)
+                        Arc::from(sources::capture_source(&self.gpu(), Target::Monitor(m))?)
                     }
                     SourceKind::Window { matches } => {
                         let w = capture::find_window(matches).ok_or_else(|| anyhow!("no hay ninguna ventana de «{matches}»"))?;
-                        Arc::from(sources::capture_source(&self.gpu, Target::Window(w))?)
+                        Arc::from(sources::capture_source(&self.gpu(), Target::Window(w))?)
                     }
-                    SourceKind::Camera { device } => Arc::new(sources::camera_source(&self.gpu, device.as_deref())?) as Arc<dyn VideoSource>,
-                    SourceKind::Image { path } => Arc::from(sources::image_source(&self.gpu, path)?),
-                    SourceKind::Color { bgra } => Arc::from(sources::color_source(&self.gpu, *bgra)?),
-                    SourceKind::Web { url, width, height, css, .. } => Arc::new(crate::web::WebSource::open(&self.gpu, url, *width, *height, css.as_deref())?),
+                    SourceKind::Camera { device } => Arc::new(sources::camera_source(&self.gpu(), device.as_deref())?) as Arc<dyn VideoSource>,
+                    SourceKind::Image { path } => Arc::from(sources::image_source(&self.gpu(), path)?),
+                    SourceKind::Color { bgra } => Arc::from(sources::color_source(&self.gpu(), *bgra)?),
+                    SourceKind::Web { url, width, height, css, .. } => Arc::new(crate::web::WebSource::open(&self.gpu(), url, *width, *height, css.as_deref())?),
                     SourceKind::Scene { .. } => unreachable!("las escenas no se abren"),
                     SourceKind::Slideshow { files, interval_ms, looping, random, width, height } => Arc::new(sources::slideshow_source(
-                        &self.gpu,
+                        &self.gpu(),
                         sources::SlideshowParams { files, interval_ms: *interval_ms, looping: *looping, random: *random, width: *width, height: *height },
                     )?),
-                    SourceKind::Media { path, looping } => Arc::new(sources::media_source(&self.gpu, path, *looping, self.media_buffer(&s.name))?),
-                    SourceKind::Text { text, file, style, width, height } => Arc::new(sources::text_source(&self.gpu, text, file.as_deref(), style, *width, *height)?),
+                    SourceKind::Media { path, looping } => Arc::new(sources::media_source(&self.gpu(), path, *looping, self.media_buffer(&s.name))?),
+                    SourceKind::Text { text, file, style, width, height } => Arc::new(sources::text_source(&self.gpu(), text, file.as_deref(), style, *width, *height)?),
                 })
             })();
             match opened {
@@ -1285,6 +1400,7 @@ impl Inner {
         let mut window = (Instant::now(), 0u64);
         let mut abr: Option<BitrateController> = None;
         let mut errors = RepeatedLog::new("vídeo");
+        let mut recover_errors = RepeatedLog::new("gráfica");
         while !self.stop.load(Ordering::Relaxed) {
             let due = start + frame_dur * n as u32;
             let now = Instant::now();
@@ -1297,6 +1413,11 @@ impl Inner {
             n += 1;
             if last_retry.elapsed() > Duration::from_secs(2) {
                 last_retry = Instant::now();
+                if self.gpu_lost.lock().is_some()
+                    && let Err(e) = self.recover_gpu()
+                {
+                    recover_errors.report(&format!("recuperar la gráfica: {e:#}"));
+                }
                 self.open_missing_sources();
                 self.follow_default_output();
             }
@@ -1380,14 +1501,14 @@ impl Inner {
                     let c = self.compositor.lock();
                     (c.width, c.height)
                 };
-                *sc = Some(Compositor::new(&self.gpu, w, h)?);
+                *sc = Some(Compositor::new(&self.gpu(), w, h)?);
             }
             sc.as_mut().unwrap().render(&items, [0.0, 0.0, 0.0, 1.0])?;
         }
         if let Some((items, (w, h))) = vertical {
             let mut vc = self.vertical_comp.lock();
             if vc.as_ref().is_none_or(|c| (c.width, c.height) != (w, h)) {
-                *vc = Some(Compositor::new(&self.gpu, w, h)?);
+                *vc = Some(Compositor::new(&self.gpu(), w, h)?);
             }
             vc.as_mut().unwrap().render(&items, [0.0, 0.0, 0.0, 1.0])?;
         }
@@ -1442,15 +1563,6 @@ impl Inner {
             let s = s.as_ref().context("no hay sesión principal")?;
             (s.audio_taps.clone(), s.started)
         };
-        let mut converter = Converter::new(&self.gpu, (v.width, v.height), (v.width, v.height), cfg.video.fps)?;
-        let ring = (0..8)
-            .map(|_| -> Result<_> {
-                let t = self.gpu.texture(v.width, v.height, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE)?;
-                let view = converter.output_view(&t)?;
-                Ok((t, view))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let _ = &mut converter;
         let outputs = Arc::new(Outputs::new());
         let info = StreamInfo {
             width: v.width,
@@ -1466,20 +1578,9 @@ impl Inner {
             MediaPacket { kind: PacketKind::Audio, timestamp_ms: 0, keyframe: false, is_header: true, data: flv::aac_sequence_header(SAMPLE_RATE, CHANNELS as u8) },
         ];
         let (tx, rx) = unbounded::<MediaPacket>();
-        let video_tx = tx.clone();
-        let encoder = VideoEncoder::start(&self.gpu, VideoConfig { width: v.width, height: v.height, fps: cfg.video.fps, kbps: v.kbps, keyframe_secs: 2 }, move |frame| {
-            let ts = (frame.pts_100ns / 10_000) as u32;
-            let avc = flv::avc_frame(&frame.data, 0);
-            let header = avc.header.or_else(|| flv::avc_frame(frame.sequence_header.as_ref()?, 0).header);
-            if let Some(h) = header {
-                let _ = video_tx.send(MediaPacket { kind: PacketKind::Video, timestamp_ms: ts, keyframe: true, is_header: true, data: h });
-            }
-            if let Some(data) = avc.frame {
-                let _ = video_tx.send(MediaPacket { kind: PacketKind::Video, timestamp_ms: ts, keyframe: avc.keyframe, is_header: false, data });
-            }
-        })
-        .context("codificador de vídeo vertical")?;
-        taps.lock().push(tx);
+        let VideoPipeline { converter, ring, encoder } =
+            video_pipeline(&self.gpu(), (v.width, v.height), cfg.video.fps, v.kbps, VERTICAL_RING, tx.clone()).context("codificador de vídeo vertical")?;
+        taps.lock().push(tx.clone());
         let b = Broadcaster::start(dests);
         for h in outputs.headers.lock().iter() {
             b.push(h);
@@ -1489,7 +1590,8 @@ impl Inner {
         let base_ms = started.elapsed().as_millis() as u32;
         let out2 = outputs.clone();
         let router = std::thread::Builder::new().name("reparto vertical".into()).spawn(move || route_from(rx, &out2, base_ms))?;
-        *self.vertical_session.lock() = Some(VerticalSession { encoder: Some(encoder), router: Some(router), ring, converter, frame: 0, last_slot: -1, outputs });
+        *self.vertical_session.lock() =
+            Some(VerticalSession { encoder: Some(encoder), router: Some(router), ring, converter, frame: 0, last_slot: -1, outputs, video_tx: Some(tx) });
         log::info!("emisión vertical iniciada ({}x{}, {} kbps)", v.width, v.height, v.kbps);
         Ok(())
     }
@@ -1505,6 +1607,7 @@ impl Inner {
         if let Some(e) = v.encoder.take() {
             e.stop();
         }
+        v.video_tx = None;
         if let Some(r) = v.router.take() {
             crate::threads::join_timeout(r, Duration::from_secs(5), "reparto vertical");
         }
@@ -1525,7 +1628,7 @@ impl Inner {
             let comp = self.compositor.lock();
             if tr.frozen.is_none() {
                 let mk = || {
-                    self.gpu.texture(
+                    self.gpu().texture(
                         comp.width,
                         comp.height,
                         windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -1536,7 +1639,7 @@ impl Inner {
                 tr.next = Some(mk()?);
             }
             // El lienzo aún tiene el último frame de la escena anterior (o del fundido a medias).
-            unsafe { self.gpu.context.CopyResource(tr.frozen.as_ref().unwrap(), &comp.canvas) };
+            unsafe { self.gpu().context.CopyResource(tr.frozen.as_ref().unwrap(), &comp.canvas) };
             tr.started = Some(Instant::now());
         }
         Ok(match tr.started {
@@ -1555,7 +1658,7 @@ impl Inner {
         let Some(p) = fade else { return Ok(()) };
         let tr = self.transition.lock();
         let (Some(frozen), Some(next)) = (tr.frozen.clone(), tr.next.clone()) else { return Ok(()) };
-        unsafe { self.gpu.context.CopyResource(&next, &comp.canvas) };
+        unsafe { self.gpu().context.CopyResource(&next, &comp.canvas) };
         let (w, h) = (comp.width as f32, comp.height as f32);
         let layers: Vec<DrawItem> = crate::transition::layers(kind, dir, p, w, h)
             .into_iter()
@@ -1582,15 +1685,6 @@ impl Inner {
         let t_session = Instant::now();
         let cfg = self.config.read().clone();
         let v = &cfg.video;
-        let mut converter = Converter::new(&self.gpu, (v.width, v.height), (v.width, v.height), v.fps)?;
-        let ring = (0..12)
-            .map(|_| -> Result<_> {
-                let t = self.gpu.texture(v.width, v.height, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE)?;
-                let view = converter.output_view(&t)?;
-                Ok((t, view))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let _ = &mut converter;
         let outputs = Arc::new(Outputs::new());
         let info =
             StreamInfo { width: v.width, height: v.height, fps: v.fps as f64, video_kbps: v.kbps, audio_kbps: cfg.audio.kbps, sample_rate: SAMPLE_RATE, channels: CHANNELS as u8 };
@@ -1602,18 +1696,8 @@ impl Inner {
         let started = Instant::now();
         let video_tx = tx.clone();
         let t_encoder = Instant::now();
-        let encoder = VideoEncoder::start(&self.gpu, VideoConfig { width: v.width, height: v.height, fps: v.fps, kbps: v.kbps, keyframe_secs: 2 }, move |frame| {
-            let ts = (frame.pts_100ns / 10_000) as u32;
-            let avc = flv::avc_frame(&frame.data, 0);
-            let header = avc.header.or_else(|| flv::avc_frame(frame.sequence_header.as_ref()?, 0).header);
-            if let Some(h) = header {
-                let _ = video_tx.send(MediaPacket { kind: PacketKind::Video, timestamp_ms: ts, keyframe: true, is_header: true, data: h });
-            }
-            if let Some(data) = avc.frame {
-                let _ = video_tx.send(MediaPacket { kind: PacketKind::Video, timestamp_ms: ts, keyframe: avc.keyframe, is_header: false, data });
-            }
-        })
-        .context("codificador de vídeo")?;
+        let VideoPipeline { converter, ring, encoder } =
+            video_pipeline(&self.gpu(), (v.width, v.height), v.fps, v.kbps, MAIN_RING, video_tx.clone()).context("codificador de vídeo")?;
         log::info!("tiempos: VideoEncoder::start {} ms", t_encoder.elapsed().as_millis());
         let stop_audio = Arc::new(AtomicBool::new(false));
         let audio_taps: Arc<Mutex<Vec<Sender<MediaPacket>>>> = Default::default();
@@ -1649,6 +1733,7 @@ impl Inner {
             last_slot: -1,
             outputs: outputs.clone(),
             audio_taps,
+            video_tx: Some(video_tx),
         });
         log::info!("tiempos: ensure_session {} ms", t_session.elapsed().as_millis());
         Ok(outputs)
@@ -1672,6 +1757,8 @@ impl Inner {
         if let Some(e) = s.encoder.take() {
             e.stop();
         }
+        // Sin el último emisor de vídeo, el reparto termina.
+        s.video_tx = None;
         let encoder_ms = t.elapsed().as_millis();
         let t = Instant::now();
         if let Some(r) = s.router.take() {

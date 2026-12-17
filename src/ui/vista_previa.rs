@@ -2,6 +2,8 @@
 //! modo estudio y proyectores.
 
 use super::*;
+use anyhow::Context;
+use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 
 #[derive(Clone, Copy)]
 enum DragMode {
@@ -38,8 +40,11 @@ fn fit_rect(area: Rect, canvas: (u32, u32)) -> Rect {
 
 pub(super) struct Preview {
     pub(super) hwnd: HWND,
-    swapchain: IDXGISwapChain1,
+    /// None solo un instante al rehacerla (una ventana solo admite un swapchain a la vez).
+    swapchain: Option<IDXGISwapChain1>,
     rtv: Option<ID3D11RenderTargetView>,
+    /// Con qué dispositivo de la gráfica se creó: si el motor la recupera tras un TDR, se rehace.
+    gpu_generation: u64,
     size: (u32, u32),
     comp: Compositor,
     outline: ID3D11Texture2D,
@@ -56,6 +61,26 @@ pub(super) struct Preview {
 
 impl Preview {
     pub(super) fn new(engine: &Engine, hwnd: HWND) -> Result<Self> {
+        let gpu_generation = engine.gpu_generation();
+        let (swapchain, comp, outline) = Self::device_parts(engine, hwnd)?;
+        Ok(Self {
+            hwnd,
+            swapchain: Some(swapchain),
+            rtv: None,
+            gpu_generation,
+            size: (0, 0),
+            comp,
+            outline,
+            selected: None,
+            drag: None,
+            clear: theme::PREVIEW_CLEAR,
+            projector: false,
+            studio: false,
+        })
+    }
+
+    /// Lo que depende del dispositivo de la gráfica: swapchain, compositor y la textura del marco.
+    fn device_parts(engine: &Engine, hwnd: HWND) -> Result<(IDXGISwapChain1, Compositor, ID3D11Texture2D)> {
         let gpu = engine.gpu();
         let factory: IDXGIFactory2 = unsafe { gpu.device.cast::<IDXGIDevice>()?.GetAdapter()?.GetParent()? };
         let desc = DXGI_SWAP_CHAIN_DESC1 {
@@ -68,21 +93,36 @@ impl Preview {
             SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
             ..Default::default()
         };
-        let swapchain = unsafe { factory.CreateSwapChainForHwnd(&gpu.device, hwnd, &desc, None, None)? };
+        let swapchain = unsafe { factory.CreateSwapChainForHwnd(&gpu.device, hwnd, &desc, None, None) }.context("crear el swapchain")?;
         let red: Vec<u8> = (0..16).flat_map(|_| [40u8, 60, 255, 255]).collect();
-        Ok(Self {
-            hwnd,
-            swapchain,
-            rtv: None,
-            size: (0, 0),
-            comp: Compositor::new(gpu, 2, 2)?,
-            outline: texture_from_pixels(gpu, 4, 4, &red)?,
-            selected: None,
-            drag: None,
-            clear: theme::PREVIEW_CLEAR,
-            projector: false,
-            studio: false,
-        })
+        Ok((swapchain, Compositor::new(&gpu, 2, 2)?, texture_from_pixels(&gpu, 4, 4, &red)?))
+    }
+
+    /// El motor cambió de dispositivo (gráfica recuperada tras un TDR): se rehace lo de la
+    /// gráfica conservando la selección y el resto.
+    fn rebuild(&mut self, engine: &Engine) -> Result<()> {
+        self.rtv = None;
+        // La ventana solo admite un swapchain: el viejo tiene que soltarse del todo antes de
+        // crear el nuevo, y el contexto del dispositivo viejo aún apunta a su búfer.
+        if let Some(old) = self.swapchain.take()
+            && let Ok(device) = unsafe { old.GetDevice::<ID3D11Device>() }
+            && let Ok(ctx) = unsafe { device.GetImmediateContext() }
+        {
+            unsafe {
+                ctx.ClearState();
+                ctx.Flush();
+            }
+        }
+        // Se apunta antes de intentarlo: si falla, no se reintenta en cada frame (se queda en
+        // negro hasta la próxima recuperación) y el registro no se llena.
+        self.gpu_generation = engine.gpu_generation();
+        let (swapchain, comp, outline) = Self::device_parts(engine, self.hwnd)?;
+        self.swapchain = Some(swapchain);
+        self.comp = comp;
+        self.outline = outline;
+        self.size = (0, 0);
+        log::info!("vista previa rehecha con la gráfica nueva");
+        Ok(())
     }
 
     fn client_size(&self) -> (u32, u32) {
@@ -114,12 +154,16 @@ impl Preview {
     }
 
     pub(super) fn present(&mut self, engine: &Engine) -> Result<()> {
+        if engine.gpu_generation() != self.gpu_generation {
+            self.rebuild(engine)?;
+        }
+        let Some(swapchain) = self.swapchain.clone() else { return Ok(()) };
         let size = self.client_size();
         if size != self.size || self.rtv.is_none() {
             self.rtv = None;
             unsafe {
-                self.swapchain.ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
-                let back: ID3D11Texture2D = self.swapchain.GetBuffer(0)?;
+                swapchain.ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0)).context("ResizeBuffers")?;
+                let back: ID3D11Texture2D = swapchain.GetBuffer(0)?;
                 let mut rtv = None;
                 engine.gpu().device.CreateRenderTargetView(&back, None, Some(&mut rtv))?;
                 self.rtv = rtv;
@@ -175,7 +219,7 @@ impl Preview {
         let rtv = self.rtv.clone().unwrap();
         self.comp.render_to(&rtv, size.0, size.1, &items, self.clear)?;
         unsafe {
-            let _ = self.swapchain.Present(0, DXGI_PRESENT(0));
+            let _ = swapchain.Present(0, DXGI_PRESENT(0));
         }
         Ok(())
     }

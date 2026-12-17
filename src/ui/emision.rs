@@ -35,8 +35,8 @@ const ID_SET_VKBPS2: i32 = 1114;
 pub(super) fn alert_parts(gpu_lost: Option<&str>, dests_down: &[(String, String)], recording_failure: Option<&str>, audio_failing: &[(String, String)]) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(why) = gpu_lost {
-        out.push(format!("{}IMAGEN CONGELADA: reinicia NoOBS", theme::ALERT));
-        out.push(format!("se perdió la gráfica ({why}); el audio y la emisión siguen"));
+        out.push(format!("{}IMAGEN CONGELADA: recuperando la gráfica", theme::ALERT));
+        out.push(format!("se perdió la gráfica ({why}); el audio y la emisión siguen. Si no vuelve en unos segundos, reinicia NoOBS"));
     }
     for (name, why) in dests_down {
         out.push(format!("{}{name} CAÍDO", theme::ALERT));
@@ -714,7 +714,7 @@ mod tests {
         let dests = [("Kick".to_string(), "fallo inesperado".to_string())];
         let mic = [("Micro".to_string(), "dispositivo desconectado".to_string())];
         let a = alert_parts(Some("DXGI_ERROR_DEVICE_REMOVED"), &dests, Some("disco lleno"), &mic);
-        assert_eq!(a[0], "⚠ IMAGEN CONGELADA: reinicia NoOBS");
+        assert_eq!(a[0], "⚠ IMAGEN CONGELADA: recuperando la gráfica");
         assert!(a[1].contains("DXGI_ERROR_DEVICE_REMOVED"));
         assert_eq!(a[2], "⚠ Kick CAÍDO");
         assert_eq!(a[3], "Kick: fallo inesperado");
