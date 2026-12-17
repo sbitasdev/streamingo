@@ -25,6 +25,9 @@ const MENU_AUDIO_MONITOR: u32 = 3112;
 const MENU_AUDIO_MONITOR_OUT: u32 = 3600;
 const MENU_AUDIO_DENOISE: u32 = 3113;
 const MENU_AUDIO_LIVE_ONLY: u32 = 3114;
+const MENU_AUDIO_EQ: u32 = 3115;
+const MENU_AUDIO_EXPANDER: u32 = 3116;
+const MENU_AUDIO_LIMITER: u32 = 3117;
 
 /// dB ⇄ posición del deslizador (0‥1000). Abajo del todo es silencio total.
 pub(super) fn db_to_fader(db: f32) -> u32 {
@@ -186,6 +189,19 @@ impl App {
                 let _ = CheckMenuItem(fx, MENU_AUDIO_COMP, MF_CHECKED.0);
             }
             menu_add(fx, MENU_AUDIO_COMP_TUNE, "Ajustar compresor…", input.filters.compressor.is_some());
+            menu_sep(fx);
+            let f = &input.filters;
+            let eq = f.eq.map(|e| format!(" ({:+} / {:+} / {:+} dB)", e.low_db, e.mid_db, e.high_db)).unwrap_or_default();
+            menu_add(fx, MENU_AUDIO_EQ, &format!("Ecualizador (graves, medios, agudos)…{eq}"), true);
+            let ex = f.expander.map(|e| format!(" ({} dB, {}:1)", e.threshold_db, e.ratio)).unwrap_or_default();
+            menu_add(fx, MENU_AUDIO_EXPANDER, &format!("Expansor (baja el fondo con suavidad)…{ex}"), true);
+            let lim = f.limiter.map(|l| format!(" ({} dB)", l.ceiling_db)).unwrap_or_default();
+            menu_add(fx, MENU_AUDIO_LIMITER, &format!("Limitador (que nunca sature)…{lim}"), true);
+            for (id, on) in [(MENU_AUDIO_EQ, f.eq.is_some()), (MENU_AUDIO_EXPANDER, f.expander.is_some()), (MENU_AUDIO_LIMITER, f.limiter.is_some())] {
+                if on {
+                    let _ = CheckMenuItem(fx, id, MF_CHECKED.0);
+                }
+            }
             menu_sub(menu, fx, if input.filters.is_empty() { "Filtros" } else { "Filtros (activos)" });
             menu_add(menu, MENU_AUDIO_RENAME, "Renombrar…", true);
             let keys = self.hotkey_for(&crate::hotkeys::HotkeyAction::ToggleMute { input: input.name.clone() });
@@ -249,9 +265,48 @@ impl App {
                     let db: f32 = v.replace(',', ".").replace('−', "-").trim_end_matches("dB").trim().parse().map_err(|_| anyhow::anyhow!("«{v}» no es un número"))?;
                     self.engine.set_audio_volume_db(&name, db)?;
                 }
-                MENU_AUDIO_DENOISE | MENU_AUDIO_GATE | MENU_AUDIO_GATE_TUNE | MENU_AUDIO_COMP | MENU_AUDIO_COMP_TUNE => {
+                MENU_AUDIO_DENOISE | MENU_AUDIO_GATE | MENU_AUDIO_GATE_TUNE | MENU_AUDIO_COMP | MENU_AUDIO_COMP_TUNE | MENU_AUDIO_EQ | MENU_AUDIO_EXPANDER | MENU_AUDIO_LIMITER => {
                     let mut f = input.filters;
                     match cmd {
+                        MENU_AUDIO_EQ => {
+                            let e = f.eq.unwrap_or_default();
+                            let Some(v) = self.ask(
+                                "Ecualizador",
+                                "Graves, medios y agudos en dB, de −20 a +20 (0, 0, 0 lo quita). Para la voz suele ir bien −2, 1, 3:",
+                                &format!("{}, {}, {}", e.low_db, e.mid_db, e.high_db),
+                            ) else {
+                                return Ok(());
+                            };
+                            let n = parse_numbers(&v, 3).ok_or_else(|| anyhow::anyhow!("escribe tres números, por ejemplo -2, 1, 3"))?;
+                            let e = crate::audio_fx::Eq3 { low_db: n[0].clamp(-20.0, 20.0), mid_db: n[1].clamp(-20.0, 20.0), high_db: n[2].clamp(-20.0, 20.0) };
+                            f.eq = (e != Default::default()).then_some(e);
+                        }
+                        MENU_AUDIO_EXPANDER => {
+                            let e = f.expander.unwrap_or_default();
+                            let Some(v) =
+                                self.ask("Expansor", "Umbral en dB (−80 a 0) y proporción (2 = suave, 4 = fuerte). Vacío lo quita:", &format!("{}, {}", e.threshold_db, e.ratio))
+                            else {
+                                return Ok(());
+                            };
+                            f.expander = if v.trim().is_empty() {
+                                None
+                            } else {
+                                let n = parse_numbers(&v, 2).ok_or_else(|| anyhow::anyhow!("escribe dos números, por ejemplo -40, 2"))?;
+                                Some(crate::audio_fx::Expander { threshold_db: n[0].clamp(-80.0, 0.0), ratio: n[1].clamp(1.0, 10.0) })
+                            };
+                        }
+                        MENU_AUDIO_LIMITER => {
+                            let l = f.limiter.unwrap_or_default();
+                            let Some(v) = self.ask("Limitador", "Techo en dB (−20 a 0; −1 es lo normal). Vacío lo quita:", &format!("{}", l.ceiling_db)) else {
+                                return Ok(());
+                            };
+                            f.limiter = if v.trim().is_empty() {
+                                None
+                            } else {
+                                let n = parse_numbers(&v, 1).ok_or_else(|| anyhow::anyhow!("escribe un número, por ejemplo -1"))?;
+                                Some(crate::audio_fx::Limiter { ceiling_db: n[0].clamp(-20.0, 0.0) })
+                            };
+                        }
                         MENU_AUDIO_DENOISE => f.denoise = !f.denoise,
                         MENU_AUDIO_GATE => f.gate = if f.gate.is_some() { None } else { Some(Default::default()) },
                         MENU_AUDIO_COMP => f.compressor = if f.compressor.is_some() { None } else { Some(Default::default()) },

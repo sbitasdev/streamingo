@@ -1,5 +1,5 @@
-//! Filtros de audio por entrada: supresión de ruido (RNNoise), puerta de ruido y
-//! compresor, como los de OBS, en ese orden.
+//! Filtros de audio por entrada, como los de OBS, en este orden: supresión de ruido (RNNoise),
+//! ecualizador de 3 bandas, expansor, puerta de ruido, compresor y limitador.
 //! Trabajan en estéreo enlazado (los dos canales con la misma ganancia) a 48 kHz.
 
 use crate::audio::{CHANNELS, SAMPLE_RATE};
@@ -36,6 +36,44 @@ impl Default for Compressor {
     }
 }
 
+/// Ecualizador de 3 bandas (como el de OBS): graves (estante bajo a 250 Hz), medios (campana a
+/// 1,5 kHz) y agudos (estante alto a 5 kHz), en dB.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Eq3 {
+    pub low_db: f32,
+    pub mid_db: f32,
+    pub high_db: f32,
+}
+
+/// Expansor: por debajo del umbral baja el volumen poco a poco (más suave que la puerta).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Expander {
+    pub threshold_db: f32,
+    /// 2 = por cada dB que baja del umbral, baja 2.
+    pub ratio: f32,
+}
+
+impl Default for Expander {
+    fn default() -> Self {
+        Self { threshold_db: -40.0, ratio: 2.0 }
+    }
+}
+
+/// Limitador: nunca pasa de este techo (dBFS), sin recortar la onda.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Limiter {
+    pub ceiling_db: f32,
+}
+
+impl Default for Limiter {
+    fn default() -> Self {
+        Self { ceiling_db: -1.0 }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioFilters {
@@ -46,13 +84,77 @@ pub struct AudioFilters {
     pub gate: Option<Gate>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compressor: Option<Compressor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eq: Option<Eq3>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expander: Option<Expander>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limiter: Option<Limiter>,
 }
 
 impl AudioFilters {
     pub fn is_empty(&self) -> bool {
-        !self.denoise && self.gate.is_none() && self.compressor.is_none()
+        !self.denoise && self.gate.is_none() && self.compressor.is_none() && self.eq.is_none() && self.expander.is_none() && self.limiter.is_none()
     }
 }
+
+/// Coeficientes de un filtro biquad (fórmulas de R. Bristow-Johnson), normalizados.
+#[derive(Clone, Copy)]
+struct Biquad {
+    b: [f32; 3],
+    a: [f32; 2],
+}
+
+impl Biquad {
+    fn shelf(freq: f32, gain_db: f32, high: bool) -> Self {
+        let a = 10f32.powf(gain_db / 40.0);
+        let w = std::f32::consts::TAU * freq / SAMPLE_RATE as f32;
+        let (sin, cos) = w.sin_cos();
+        let alpha = sin / 2.0 * std::f32::consts::SQRT_2; // pendiente 1
+        let sq = 2.0 * a.sqrt() * alpha;
+        let (b0, b1, b2, a0, a1, a2) = if high {
+            (
+                a * ((a + 1.0) + (a - 1.0) * cos + sq),
+                -2.0 * a * ((a - 1.0) + (a + 1.0) * cos),
+                a * ((a + 1.0) + (a - 1.0) * cos - sq),
+                (a + 1.0) - (a - 1.0) * cos + sq,
+                2.0 * ((a - 1.0) - (a + 1.0) * cos),
+                (a + 1.0) - (a - 1.0) * cos - sq,
+            )
+        } else {
+            (
+                a * ((a + 1.0) - (a - 1.0) * cos + sq),
+                2.0 * a * ((a - 1.0) - (a + 1.0) * cos),
+                a * ((a + 1.0) - (a - 1.0) * cos - sq),
+                (a + 1.0) + (a - 1.0) * cos + sq,
+                -2.0 * ((a - 1.0) + (a + 1.0) * cos),
+                (a + 1.0) + (a - 1.0) * cos - sq,
+            )
+        };
+        Self { b: [b0 / a0, b1 / a0, b2 / a0], a: [a1 / a0, a2 / a0] }
+    }
+
+    fn peak(freq: f32, gain_db: f32, q: f32) -> Self {
+        let a = 10f32.powf(gain_db / 40.0);
+        let w = std::f32::consts::TAU * freq / SAMPLE_RATE as f32;
+        let (sin, cos) = w.sin_cos();
+        let alpha = sin / (2.0 * q);
+        let a0 = 1.0 + alpha / a;
+        Self { b: [(1.0 + alpha * a) / a0, -2.0 * cos / a0, (1.0 - alpha * a) / a0], a: [-2.0 * cos / a0, (1.0 - alpha / a) / a0] }
+    }
+
+    /// Una muestra, con el estado (forma directa II traspuesta).
+    fn run(&self, z: &mut [f32; 2], x: f32) -> f32 {
+        let y = self.b[0] * x + z[0];
+        z[0] = self.b[1] * x - self.a[0] * y + z[1];
+        z[1] = self.b[2] * x - self.a[1] * y;
+        y
+    }
+}
+
+const EQ_LOW_HZ: f32 = 250.0;
+const EQ_MID_HZ: f32 = 1500.0;
+const EQ_HIGH_HZ: f32 = 5000.0;
 
 fn db(v: f32) -> f32 {
     20.0 * v.max(1e-9).log10()
@@ -129,6 +231,11 @@ pub struct FxState {
     gate_hold: f32,
     comp_env: f32,
     denoiser: Option<Denoiser>,
+    /// Estado del ecualizador: por canal, por banda.
+    eq_z: [[[f32; 2]; 3]; CHANNELS],
+    exp_env: f32,
+    /// Ganancia del limitador (1 = sin tocar); se arrastra entre bloques.
+    lim_gain: Option<f32>,
 }
 
 impl FxState {
@@ -142,14 +249,36 @@ impl FxState {
         } else {
             self.denoiser = None;
         }
-        if f.gate.is_none() && f.compressor.is_none() {
+        if let Some(eq) = &f.eq {
+            let bands = [Biquad::shelf(EQ_LOW_HZ, eq.low_db, false), Biquad::peak(EQ_MID_HZ, eq.mid_db, 0.7), Biquad::shelf(EQ_HIGH_HZ, eq.high_db, true)];
+            for frame in samples.chunks_mut(CHANNELS) {
+                for (ch, v) in frame.iter_mut().enumerate() {
+                    for (b, z) in bands.iter().zip(self.eq_z[ch].iter_mut()) {
+                        *v = b.run(z, *v);
+                    }
+                }
+            }
+        } else {
+            self.eq_z = Default::default();
+        }
+        if f.gate.is_none() && f.compressor.is_none() && f.expander.is_none() && f.limiter.is_none() {
             return;
         }
+        let (exp_attack, exp_release) = (coef(5.0), coef(120.0));
+        let lim_release = coef(60.0);
         let (gate_attack, gate_release) = (coef(2.0), coef(80.0));
         let (comp_attack, comp_release) = (coef(5.0), coef(80.0));
         for frame in samples.chunks_mut(CHANNELS) {
             let level = frame.iter().fold(0f32, |m, v| m.max(v.abs()));
             let mut gain = 1.0;
+            if let Some(e) = &f.expander {
+                let k = if level > self.exp_env { exp_attack } else { exp_release };
+                self.exp_env += (level - self.exp_env) * k;
+                let under = e.threshold_db - db(self.exp_env);
+                if under > 0.0 {
+                    gain *= from_db(-(under * (e.ratio.max(1.0) - 1.0)).min(60.0));
+                }
+            }
             if let Some(g) = &f.gate {
                 let open_at = from_db(g.threshold_db);
                 let close_at = from_db(g.threshold_db - 6.0);
@@ -175,6 +304,19 @@ impl FxState {
                 let reduction = if over > 0.0 { over * (1.0 - 1.0 / c.ratio.max(1.0)) } else { 0.0 };
                 gain *= from_db(c.makeup_db - reduction);
             }
+            if let Some(l) = &f.limiter {
+                // Ataque instantáneo (nunca pasa del techo) y vuelta suave.
+                let ceiling = from_db(l.ceiling_db);
+                let lg = self.lim_gain.get_or_insert(1.0);
+                *lg += (1.0 - *lg) * lim_release;
+                let out = level * gain;
+                if out * *lg > ceiling {
+                    *lg = ceiling / out;
+                }
+                gain *= *lg;
+            } else {
+                self.lim_gain = None;
+            }
             for v in frame {
                 *v *= gain;
             }
@@ -198,6 +340,54 @@ mod tests {
 
     fn peak(s: &[f32]) -> f32 {
         s.iter().fold(0f32, |m, v| m.max(v.abs()))
+    }
+
+    fn tone_hz(amp: f32, hz: f32, secs: f32) -> Vec<f32> {
+        let n = (secs * SAMPLE_RATE as f32) as usize;
+        (0..n)
+            .flat_map(|i| {
+                let v = amp * (i as f32 * hz * std::f32::consts::TAU / SAMPLE_RATE as f32).sin();
+                [v, v]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn ecualizador_sube_graves_y_baja_agudos() {
+        let f = AudioFilters { eq: Some(Eq3 { low_db: 6.0, mid_db: 0.0, high_db: -12.0 }), ..Default::default() };
+        let gain_at = |hz: f32| {
+            let mut s = tone_hz(0.1, hz, 0.5);
+            FxState::default().process(&f, &mut s);
+            db(peak(&s[s.len() / 2..]) / 0.1)
+        };
+        let (low, mid, high) = (gain_at(60.0), gain_at(1500.0), gain_at(12000.0));
+        assert!((low - 6.0).abs() < 0.7, "graves {low:.1} dB");
+        assert!(mid.abs() < 1.5, "medios {mid:.1} dB");
+        assert!((high + 12.0).abs() < 1.0, "agudos {high:.1} dB");
+    }
+
+    #[test]
+    fn expansor_baja_lo_flojo_y_deja_lo_fuerte() {
+        let f = AudioFilters { expander: Some(Expander { threshold_db: -30.0, ratio: 3.0 }), ..Default::default() };
+        let mut quiet = tone(0.01, 0.5); // −40 dB: 10 dB por debajo → baja 20 dB más
+        FxState::default().process(&f, &mut quiet);
+        let q = db(peak(&quiet[quiet.len() / 2..]) / 0.01);
+        assert!((q + 20.0).abs() < 2.0, "flojo: {q:.1} dB");
+        let mut loud = tone(0.3, 0.5);
+        FxState::default().process(&f, &mut loud);
+        assert!((peak(&loud[loud.len() / 2..]) - 0.3).abs() < 0.01);
+    }
+
+    #[test]
+    fn limitador_nunca_pasa_del_techo() {
+        let f = AudioFilters { limiter: Some(Limiter { ceiling_db: -6.0 }), ..Default::default() };
+        let mut s = tone(0.9, 0.5);
+        FxState::default().process(&f, &mut s);
+        assert!(peak(&s) <= from_db(-6.0) + 1e-4, "pico {}", peak(&s));
+        // Lo que no llega al techo pasa igual.
+        let mut low = tone(0.2, 0.2);
+        FxState::default().process(&f, &mut low);
+        assert!((peak(&low) - 0.2).abs() < 1e-3);
     }
 
     #[test]

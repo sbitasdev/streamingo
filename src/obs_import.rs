@@ -468,7 +468,7 @@ fn video_filters(src: &Value, warnings: &mut Vec<String>) -> (crate::compositor:
 
 /// Filtros de una entrada de audio de OBS y la ganancia que suman sus filtros de ganancia.
 fn audio_filters(src: &Value, warnings: &mut Vec<String>) -> (crate::audio_fx::AudioFilters, f32) {
-    use crate::audio_fx::{AudioFilters, Compressor, Gate};
+    use crate::audio_fx::{AudioFilters, Compressor, Eq3, Expander, Gate, Limiter};
     let mut f = AudioFilters::default();
     let mut gain = 0.0;
     let name = src["name"].as_str().unwrap_or("");
@@ -479,8 +479,9 @@ fn audio_filters(src: &Value, warnings: &mut Vec<String>) -> (crate::audio_fx::A
             "noise_gate_filter" => f.gate = Some(Gate { threshold_db: num("open_threshold", -26.0), hold_ms: num("hold_time", 200.0) }),
             "compressor_filter" => f.compressor = Some(Compressor { threshold_db: num("threshold", -18.0), ratio: num("ratio", 10.0), makeup_db: num("output_gain", 0.0) }),
             "gain_filter" => gain += num("db", 0.0),
-            // NoOBS ya limita la mezcla final.
-            "limiter_filter" => {}
+            "limiter_filter" => f.limiter = Some(Limiter { ceiling_db: num("threshold", -6.0) }),
+            "expander_filter" => f.expander = Some(Expander { threshold_db: num("threshold", -40.0), ratio: num("ratio", 2.0) }),
+            "basic_eq_filter" => f.eq = Some(Eq3 { low_db: num("low", 0.0), mid_db: num("mid", 0.0), high_db: num("high", 0.0) }),
             _ if VIDEO_FILTERS.contains(&id) => {}
             // Los de vídeo que no conoce ya avisan desde la imagen; aquí solo los de audio.
             _ if !id.contains("audio") && !id.contains("noise") && !id.contains("vst") && !id.contains("expander") => {}
