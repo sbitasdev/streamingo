@@ -15,6 +15,7 @@ const ID_KEY_TEST: i32 = 803;
 // Ventana de Ajustes.
 const ID_SET_RES: i32 = 1100;
 const ID_SET_REC_VERT: i32 = 1120;
+const ID_SET_REC_NOLIVE: i32 = 1121;
 const ID_SET_FPS: i32 = 1101;
 const ID_SET_VKBPS: i32 = 1102;
 const ID_SET_ADAPTIVE: i32 = 1103;
@@ -328,6 +329,7 @@ impl App {
             Row::Field("Repetición instantánea (s)", ID_SET_REPLAY, &form.replay_secs, "segundos que guarda"),
             Row::Toggle("Activar la repetición al empezar a emitir", ID_SET_REPLAY_AUTO, form.replay_with_stream),
             Row::Toggle("Grabar también la vertical (9:16), en otro archivo", ID_SET_REC_VERT, form.record_vertical),
+            Row::Toggle("Grabar sin lo marcado «solo en directo» (la música)", ID_SET_REC_NOLIVE, form.record_without_live_only),
         ];
         let section_h = self.px(30);
         let row_h = |r: &Row| match r {
@@ -424,6 +426,7 @@ impl App {
             replay_secs: text(ID_SET_REPLAY),
             replay_with_stream: theme::is_on(item(dlg, ID_SET_REPLAY_AUTO)),
             record_vertical: theme::is_on(item(dlg, ID_SET_REC_VERT)),
+            record_without_live_only: theme::is_on(item(dlg, ID_SET_REC_NOLIVE)),
         };
         let mut cfg = self.engine.config().clone();
         let restart = match form.apply(&mut cfg) {

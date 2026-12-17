@@ -24,6 +24,7 @@ const MENU_AUDIO_MONITOR: u32 = 3112;
 /// 3600: salida predeterminada; 3601…: una por salida de audio.
 const MENU_AUDIO_MONITOR_OUT: u32 = 3600;
 const MENU_AUDIO_DENOISE: u32 = 3113;
+const MENU_AUDIO_LIVE_ONLY: u32 = 3114;
 
 /// dB ⇄ posición del deslizador (0‥1000). Abajo del todo es silencio total.
 pub(super) fn db_to_fader(db: f32) -> u32 {
@@ -146,6 +147,10 @@ impl App {
             if input.monitor && can_monitor {
                 let _ = CheckMenuItem(menu, MENU_AUDIO_MONITOR, MF_CHECKED.0);
             }
+            menu_add(menu, MENU_AUDIO_LIVE_ONLY, "Solo en directo (fuera del VOD de Twitch y de la grabación)", true);
+            if input.live_only {
+                let _ = CheckMenuItem(menu, MENU_AUDIO_LIVE_ONLY, MF_CHECKED.0);
+            }
             // Por dónde se escucha (vale para todas las entradas).
             let out = CreatePopupMenu().unwrap_or_default();
             menu_add(out, MENU_AUDIO_MONITOR_OUT, "Salida predeterminada de Windows", true);
@@ -217,7 +222,16 @@ impl App {
             let add = |this: &Self, base: &str, kind: AudioKind| {
                 this.edit(|c| {
                     let n = editor::unique_name(c.audio.inputs.iter().map(|i| i.name.as_str()), base);
-                    c.audio.inputs.push(crate::config::AudioInputConfig { name: n, kind, gain_db: 0.0, muted: false, delay_ms: 0, filters: Default::default(), monitor: false });
+                    c.audio.inputs.push(crate::config::AudioInputConfig {
+                        name: n,
+                        kind,
+                        gain_db: 0.0,
+                        muted: false,
+                        delay_ms: 0,
+                        filters: Default::default(),
+                        monitor: false,
+                        live_only: false,
+                    });
                     Ok(())
                 })
             };
@@ -282,6 +296,23 @@ impl App {
                         anyhow::bail!("como mucho {} ms", crate::audio::MAX_DELAY_MS);
                     }
                     self.engine.set_audio_delay_ms(&name, ms)?;
+                }
+                MENU_AUDIO_LIVE_ONLY => {
+                    let on = !input.live_only;
+                    self.engine.update_config(|c| {
+                        for i in c.audio.inputs.iter_mut().filter(|i| i.name == name) {
+                            i.live_only = on;
+                        }
+                    })?;
+                    if on {
+                        message_box(
+                            self.hwnd,
+                            &format!(
+                                "«{name}» suena en el directo, pero no en el VOD de Twitch (va en su pista aparte, como en OBS) ni en la grabación (se puede cambiar en Ajustes). Así la música con derechos no silencia tus vídeos.\n\nEn Kick, YouTube y el resto no hay pista aparte: allí se oye también en el vídeo guardado. Si ya estás emitiendo, la pista del VOD empieza ahora."
+                            ),
+                        );
+                    }
+                    self.redraw_audio_labels();
                 }
                 MENU_AUDIO_MONITOR => {
                     let on = !input.monitor;

@@ -173,6 +173,9 @@ struct Outputs {
     /// (-1 = aún ninguno). Su diferencia es el desfase entre audio y vídeo que se manda.
     last_video_ms: AtomicI64,
     last_audio_ms: AtomicI64,
+    /// Grabar (y guardar en la repetición) el audio del VOD en vez del completo: sin lo
+    /// marcado «solo en directo».
+    record_vod: AtomicBool,
 }
 
 impl Outputs {
@@ -845,6 +848,7 @@ impl Engine {
         let path = std::path::Path::new(&cfg.recording.folder).join(format!("NoOBS {name}.mp4"));
         let pressed = Instant::now();
         let outputs = self.inner.ensure_session()?;
+        outputs.record_vod.store(cfg.recording.without_live_only, Ordering::Relaxed);
         let t = Instant::now();
         let rec = Recorder::create(&path, cfg.video.width, cfg.video.height, cfg.video.fps, SAMPLE_RATE, CHANNELS as u16, pressed)?;
         log::info!("tiempos: Recorder::create {} ms", t.elapsed().as_millis());
@@ -874,6 +878,7 @@ impl Engine {
 
     fn start_vertical_recording(&self, cfg: &Config, name: &str, pressed: Instant) -> Result<()> {
         let outputs = self.inner.ensure_vertical()?;
+        outputs.record_vod.store(cfg.recording.without_live_only, Ordering::Relaxed);
         let path = std::path::Path::new(&cfg.recording.folder).join(format!("NoOBS {name} (vertical).mp4"));
         let rec = Recorder::create(&path, cfg.vertical.width, cfg.vertical.height, cfg.video.fps, SAMPLE_RATE, CHANNELS as u16, pressed)?;
         for h in outputs.headers.lock().iter() {
@@ -932,8 +937,10 @@ impl Engine {
         if self.is_replay_active() {
             return Ok(());
         }
-        let secs = self.config().recording.replay_secs;
+        let rec = self.config().recording;
+        let secs = rec.replay_secs;
         let outputs = self.inner.ensure_session()?;
+        outputs.record_vod.store(rec.without_live_only, Ordering::Relaxed);
         *outputs.replay.lock() = Some(crate::recorder::ReplayBuffer::new(secs));
         self.inner.replay_auto.store(false, Ordering::Relaxed);
         log::info!("repetición instantánea activa ({secs} s)");
@@ -1827,16 +1834,45 @@ impl Inner {
         // El mezclador corre siempre (silencio si no hay entradas): así se pueden añadir en directo.
         let mixer = {
             let mut aac = AacEncoder::new(SAMPLE_RATE, CHANNELS as u32, cfg.audio.kbps)?;
+            // La pista del VOD (sin lo «solo en directo») se codifica aparte desde que alguna
+            // entrada se marca así, y ya sigue hasta el final de la sesión (que Twitch no vea
+            // aparecer y desaparecer la pista).
+            let mut vod_aac: Option<AacEncoder> = None;
+            let audio_kbps = cfg.audio.kbps;
             let audio_tx = tx.clone();
             let taps = audio_taps.clone();
             let block = (AAC_FRAME as i64 * 10_000_000) / SAMPLE_RATE as i64;
-            Some(audio::run_mixer(self.mix_list.clone(), AAC_FRAME, started, stop_audio.clone(), move |pcm, pts| {
-                for f in aac.encode(&pcm, pts, block)? {
-                    let p = MediaPacket { kind: PacketKind::Audio, timestamp_ms: (f.pts_100ns / 10_000) as u32, keyframe: false, is_header: false, data: flv::aac_frame(&f.data) };
+            Some(audio::run_mixer(self.mix_list.clone(), AAC_FRAME, started, stop_audio.clone(), move |mix, pts| {
+                let send = |p: MediaPacket| {
                     for t in taps.lock().iter() {
                         let _ = t.send(p.clone());
                     }
                     let _ = audio_tx.send(p);
+                };
+                for f in aac.encode(&mix.main, pts, block)? {
+                    send(MediaPacket { kind: PacketKind::Audio, timestamp_ms: (f.pts_100ns / 10_000) as u32, keyframe: false, is_header: false, data: flv::aac_frame(&f.data) });
+                }
+                if vod_aac.is_none() && mix.any_live_only {
+                    vod_aac = Some(AacEncoder::new(SAMPLE_RATE, CHANNELS as u32, audio_kbps)?);
+                    log::info!("pista del VOD de Twitch: activa (sin las entradas «solo en directo»)");
+                    send(MediaPacket {
+                        kind: PacketKind::VodAudio,
+                        timestamp_ms: (pts / 10_000) as u32,
+                        keyframe: false,
+                        is_header: true,
+                        data: flv::vod_audio_header(SAMPLE_RATE, CHANNELS as u8),
+                    });
+                }
+                if let Some(enc) = vod_aac.as_mut() {
+                    for f in enc.encode(&mix.vod, pts, block)? {
+                        send(MediaPacket {
+                            kind: PacketKind::VodAudio,
+                            timestamp_ms: (f.pts_100ns / 10_000) as u32,
+                            keyframe: false,
+                            is_header: false,
+                            data: flv::vod_audio_frame(&f.data),
+                        });
+                    }
                 }
                 Ok(())
             })?)
@@ -1896,6 +1932,7 @@ fn apply_input(buf: &audio::SourceBuffer, input: &crate::config::AudioInputConfi
     *buf.gain.lock() = db_to_gain(input.gain_db);
     buf.muted.store(input.muted, Ordering::Relaxed);
     buf.delay_frames.store(audio::delay_frames(input.delay_ms), Ordering::Relaxed);
+    buf.live_only.store(input.live_only, Ordering::Relaxed);
     *buf.filters.lock() = input.filters;
     // El escritorio solo si se escucha por otra salida: si no, se oiría a sí mismo (lo que
     // suena por los cascos volvería a entrar).
@@ -1938,7 +1975,21 @@ fn route_from(rx: Receiver<MediaPacket>, outputs: &Outputs, base_ms: u32) {
 /// Reparte cada paquete a la emisión y a la grabación. No sale nada hasta la primera cabecera AVC.
 fn route(rx: Receiver<MediaPacket>, outputs: &Outputs) {
     let mut have_video_header = false;
+    let mut local = LocalAudio::default();
     for p in rx {
+        // La cabecera de la pista del VOD se guarda para los destinos que empiecen después y va
+        // ya a los que hay (suele llegar antes que el primer frame de vídeo).
+        if p.kind == PacketKind::VodAudio && p.is_header {
+            {
+                let mut h = outputs.headers.lock();
+                h.retain(|x| x.kind != PacketKind::VodAudio);
+                h.push(p.clone());
+            }
+            if let Some(b) = outputs.broadcaster.read().as_ref() {
+                b.push(&p);
+            }
+            continue;
+        }
         if p.kind == PacketKind::Video && p.is_header {
             have_video_header = true;
             let mut h = outputs.headers.lock();
@@ -1956,11 +2007,35 @@ fn route(rx: Receiver<MediaPacket>, outputs: &Outputs) {
         if let Some(b) = outputs.broadcaster.read().as_ref() {
             b.push(&p);
         }
+        let Some(local) = local.pick(&p, outputs.record_vod.load(Ordering::Relaxed)) else { continue };
         if let Some(r) = outputs.recorder.lock().as_ref() {
-            r.push(&p);
+            r.push(&local);
         }
         if let Some(r) = outputs.replay.lock().as_mut() {
-            r.push(&p);
+            r.push(&local);
+        }
+    }
+}
+
+/// Qué audio va a la grabación y la repetición: el completo o, si se pide y existe, el del VOD
+/// (convertido a audio normal). Al empezar la pista del VOD se salta su primer bloque, que es
+/// el mismo momento que el último del completo ya grabado.
+#[derive(Default)]
+struct LocalAudio {
+    vod_started: bool,
+}
+
+impl LocalAudio {
+    fn pick(&mut self, p: &MediaPacket, record_vod: bool) -> Option<MediaPacket> {
+        match p.kind {
+            PacketKind::VodAudio if p.is_header => None,
+            PacketKind::VodAudio => {
+                let first = !self.vod_started;
+                self.vod_started = true;
+                (record_vod && !first).then(|| flv::vod_to_plain(p)).flatten()
+            }
+            PacketKind::Audio if !p.is_header && record_vod && self.vod_started => None,
+            _ => Some(p.clone()),
         }
     }
 }
@@ -1981,6 +2056,29 @@ mod tests {
     }
 
     /// Con un fallo apuntado, antes se bloqueaba para siempre (el test no terminaba).
+    #[test]
+    fn la_grabacion_coge_el_audio_del_vod_si_se_pide() {
+        let pkt = |kind, ts, header, data: &[u8]| MediaPacket { kind, timestamp_ms: ts, keyframe: false, is_header: header, data: bytes::Bytes::copy_from_slice(data) };
+        let audio = |ts| pkt(PacketKind::Audio, ts, false, &[0xAF, 1, 7]);
+        let vod = |ts| pkt(PacketKind::VodAudio, ts, false, &flv::vod_audio_frame(&[9]));
+        // Sin pedirlo: siempre el completo; la pista del VOD no se graba.
+        let mut l = LocalAudio::default();
+        assert!(l.pick(&audio(0), false).is_some());
+        assert!(l.pick(&vod(0), false).is_none());
+        assert!(l.pick(&audio(21), false).is_some());
+        // Pidiéndolo: el completo hasta que empieza la pista del VOD; su primer bloque se salta
+        // (ese momento ya está grabado del completo) y desde ahí solo el VOD, como audio normal.
+        let mut l = LocalAudio::default();
+        assert!(l.pick(&audio(0), true).is_some());
+        assert!(l.pick(&pkt(PacketKind::VodAudio, 0, true, &flv::vod_audio_header(48000, 2)), true).is_none());
+        assert!(l.pick(&vod(0), true).is_none());
+        assert!(l.pick(&audio(21), true).is_none());
+        let p = l.pick(&vod(21), true).unwrap();
+        assert_eq!((p.kind, p.timestamp_ms, &p.data[..]), (PacketKind::Audio, 21, &[0xAF, 1, 9][..]));
+        // El vídeo pasa siempre.
+        assert!(l.pick(&pkt(PacketKind::Video, 21, false, &[0x27]), true).is_some());
+    }
+
     #[test]
     fn resumen_del_destino_sin_interbloqueo() {
         let (tx, rx) = std::sync::mpsc::channel();

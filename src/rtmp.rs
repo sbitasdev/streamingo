@@ -422,7 +422,7 @@ impl RtmpClient {
     pub fn send(&mut self, pkt: &MediaPacket) -> io::Result<()> {
         use crate::flv::PacketKind::*;
         let csid = match pkt.kind {
-            Audio => CSID_AUDIO,
+            Audio | VodAudio => CSID_AUDIO,
             Video => CSID_VIDEO,
             Script => CSID_DATA,
         };

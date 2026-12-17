@@ -194,7 +194,7 @@ pub fn run(o: Options) -> Result<()> {
                 match p.kind {
                     PacketKind::Video => vframes += 1,
                     PacketKind::Audio => aframes += 1,
-                    PacketKind::Script => {}
+                    PacketKind::Script | PacketKind::VodAudio => {}
                 }
             }
         }
@@ -216,8 +216,8 @@ pub fn run(o: Options) -> Result<()> {
         let audio_tx = pkt_tx.clone();
         let block_100ns = (AAC_FRAME as i64 * 10_000_000) / SAMPLE_RATE as i64;
         let buffers = std::sync::Arc::new(parking_lot::Mutex::new(audio_sources.iter().map(|s| s.buffer.clone()).collect()));
-        Some(audio::run_mixer(buffers, AAC_FRAME, start, stop_audio.clone(), move |pcm, pts| {
-            for f in aac.encode(&pcm, pts, block_100ns)? {
+        Some(audio::run_mixer(buffers, AAC_FRAME, start, stop_audio.clone(), move |mix, pts| {
+            for f in aac.encode(&mix.main, pts, block_100ns)? {
                 let _ = audio_tx.send(MediaPacket {
                     kind: PacketKind::Audio,
                     timestamp_ms: (f.pts_100ns / 10_000) as u32,

@@ -19,6 +19,7 @@ pub struct Form {
     pub vertical_resolution: String,
     pub vertical_kbps: String,
     pub record_vertical: bool,
+    pub record_without_live_only: bool,
 }
 
 impl Form {
@@ -36,6 +37,7 @@ impl Form {
             vertical_resolution: format!("{}x{}", c.vertical.width, c.vertical.height),
             vertical_kbps: c.vertical.kbps.to_string(),
             record_vertical: c.recording.vertical,
+            record_without_live_only: c.recording.without_live_only,
         }
     }
 
@@ -69,6 +71,7 @@ impl Form {
         c.vertical.height = vh;
         c.vertical.kbps = vertical_kbps;
         c.recording.vertical = self.record_vertical;
+        c.recording.without_live_only = self.record_without_live_only;
         Ok(restart)
     }
 }

@@ -117,6 +117,7 @@ impl Choices {
             delay_ms: 0,
             filters: Default::default(),
             monitor: false,
+            live_only: false,
         });
         c.audio.inputs.clear();
         if !self.no_mic {

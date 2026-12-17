@@ -12,12 +12,15 @@ pub enum PacketKind {
     Audio,
     Video,
     Script,
+    /// Segunda pista de audio para el VOD de Twitch (sin lo marcado «solo en directo»), en
+    /// formato Enhanced RTMP multipista, pista 1 (como la «pista VOD de Twitch» de OBS).
+    VodAudio,
 }
 
 impl PacketKind {
     pub fn rtmp_type(self) -> u8 {
         match self {
-            PacketKind::Audio => 8,
+            PacketKind::Audio | PacketKind::VodAudio => 8,
             PacketKind::Video => 9,
             PacketKind::Script => 18,
         }
@@ -158,6 +161,37 @@ pub fn aac_sequence_header(sample_rate: u32, channels: u8) -> Bytes {
     Bytes::from(vec![0xAF, 0x00, b[0], b[1]])
 }
 
+/// Cabecera Enhanced RTMP de audio multipista, una pista: «ExHeader» + Multitrack, el tipo de
+/// paquete (0 = configuración, 1 = frames), el códec «mp4a» y la pista 1.
+fn vod_prefix(packet_type: u8) -> [u8; 7] {
+    [0x90 | 5, packet_type, b'm', b'p', b'4', b'a', 1]
+}
+
+/// La configuración AAC de la pista del VOD.
+pub fn vod_audio_header(sample_rate: u32, channels: u8) -> Bytes {
+    let asc = aac_sequence_header(sample_rate, channels);
+    let mut out = vod_prefix(0).to_vec();
+    out.extend_from_slice(&asc[2..]);
+    Bytes::from(out)
+}
+
+/// Un frame AAC de la pista del VOD.
+pub fn vod_audio_frame(raw: &[u8]) -> Bytes {
+    let mut out = vod_prefix(1).to_vec();
+    out.extend_from_slice(raw);
+    Bytes::from(out)
+}
+
+/// Un paquete de la pista del VOD como audio normal (para grabarlo en lugar del completo).
+pub fn vod_to_plain(p: &MediaPacket) -> Option<MediaPacket> {
+    if p.kind != PacketKind::VodAudio || p.data.len() < 7 {
+        return None;
+    }
+    let mut data = vec![0xAF, p.data[1]];
+    data.extend_from_slice(&p.data[7..]);
+    Some(MediaPacket { kind: PacketKind::Audio, data: Bytes::from(data), ..p.clone() })
+}
+
 pub fn aac_frame(raw: &[u8]) -> Bytes {
     let mut out = Vec::with_capacity(raw.len() + 2);
     out.extend_from_slice(&[0xAF, 0x01]);
@@ -245,5 +279,22 @@ mod tests {
         // Ya grande, o una cabecera de secuencia: se deja como está.
         assert!(pad_avc(&f, f.len() + 3).is_none());
         assert!(pad_avc(&avc_sequence_header(&[0x67, 1, 2, 3], &[0x68, 4]), 1000).is_none());
+    }
+
+    #[test]
+    fn pista_del_vod_como_obs() {
+        let h = vod_audio_header(48000, 2);
+        // ExHeader (9) + Multitrack (5), una pista + configuración, «mp4a», pista 1, ASC.
+        assert_eq!(&h[..], &[0x95, 0x00, b'm', b'p', b'4', b'a', 1, 0x11, 0x90]);
+        let f = vod_audio_frame(&[1, 2, 3]);
+        assert_eq!(&f[..], &[0x95, 0x01, b'm', b'p', b'4', b'a', 1, 1, 2, 3]);
+        // Y de vuelta a audio normal: igual que la pista principal.
+        let p = MediaPacket { kind: PacketKind::VodAudio, timestamp_ms: 7, keyframe: false, is_header: false, data: f };
+        let plain = vod_to_plain(&p).unwrap();
+        assert_eq!((plain.kind, plain.timestamp_ms), (PacketKind::Audio, 7));
+        assert_eq!(plain.data, aac_frame(&[1, 2, 3]));
+        let ph = vod_to_plain(&MediaPacket { kind: PacketKind::VodAudio, timestamp_ms: 0, keyframe: false, is_header: true, data: h }).unwrap();
+        assert_eq!(ph.data, aac_sequence_header(48000, 2));
+        assert_eq!(PacketKind::VodAudio.rtmp_type(), 8);
     }
 }

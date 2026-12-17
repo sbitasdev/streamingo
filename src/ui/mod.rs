@@ -307,8 +307,9 @@ impl App {
                 let desktop_ok = self.engine.desktop_monitor_ok();
                 let input = self.engine.config().audio.inputs.get(i).cloned();
                 let monitor = input.as_ref().is_some_and(|a| a.monitor && (a.kind != crate::config::AudioKind::Desktop || desktop_ok));
+                let live_only = input.as_ref().is_some_and(|a| a.live_only);
                 let failing = input.is_some_and(|a| self.audio_failing.borrow().contains(&a.name));
-                theme::draw_audio_label(dis, monitor, failing);
+                theme::draw_audio_label(dis, monitor, failing, live_only);
             }
             ODT_STATIC => theme::draw_status(dis),
             ODT_LISTBOX if dis.itemID != u32::MAX => {

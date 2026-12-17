@@ -41,20 +41,32 @@ pub struct Headers {
     pub metadata: Option<MediaPacket>,
     pub video: Option<MediaPacket>,
     pub audio: Option<MediaPacket>,
+    pub vod_audio: Option<MediaPacket>,
 }
 
 impl Headers {
-    fn all(&self) -> impl Iterator<Item = &MediaPacket> {
-        [&self.metadata, &self.video, &self.audio].into_iter().flatten()
+    /// Las cabeceras para un destino; la de la pista del VOD, solo si la recibe.
+    fn all(&self, vod: bool) -> impl Iterator<Item = &MediaPacket> {
+        [&self.metadata, &self.video, &self.audio, if vod { &self.vod_audio } else { &None }].into_iter().flatten()
+    }
+
+    fn slot(&mut self, kind: PacketKind) -> &mut Option<MediaPacket> {
+        match kind {
+            PacketKind::Script => &mut self.metadata,
+            PacketKind::Video => &mut self.video,
+            PacketKind::Audio => &mut self.audio,
+            PacketKind::VodAudio => &mut self.vod_audio,
+        }
     }
 
     fn update(&mut self, p: &MediaPacket) {
-        match p.kind {
-            PacketKind::Script => self.metadata = Some(p.clone()),
-            PacketKind::Video => self.video = Some(p.clone()),
-            PacketKind::Audio => self.audio = Some(p.clone()),
-        }
+        *self.slot(p.kind) = Some(p.clone());
     }
+}
+
+/// Si un destino recibe la pista del VOD: solo Twitch la entiende (como en OBS).
+pub fn wants_vod_track(url: &str) -> bool {
+    url.to_lowercase().contains("twitch.tv")
 }
 
 pub struct DestStatus {
@@ -69,6 +81,8 @@ pub struct DestStatus {
 
 struct Worker {
     tx: Sender<MediaPacket>,
+    /// Recibe la pista del VOD (Twitch).
+    vod: bool,
     congested: Arc<AtomicBool>,
     status: Arc<DestStatus>,
     thread: Option<JoinHandle<()>>,
@@ -114,9 +128,10 @@ impl Broadcaster {
                     reconnects: AtomicU64::new(0),
                     failure: Mutex::new(None),
                 });
-                let ctx = WorkerCtx { dest: d, rx, congested: congested.clone(), status: status.clone(), headers: headers.clone(), stop: stop.clone(), backoff };
+                let vod = wants_vod_track(&d.url);
+                let ctx = WorkerCtx { dest: d, rx, congested: congested.clone(), status: status.clone(), headers: headers.clone(), stop: stop.clone(), backoff, vod };
                 let thread = std::thread::Builder::new().name(format!("destino {}", ctx.dest.name)).spawn(move || run_guarded(ctx)).expect("hilo de destino");
-                Worker { tx, congested, status, thread: Some(thread) }
+                Worker { tx, vod, congested, status, thread: Some(thread) }
             })
             .collect();
         Self { headers, workers, stop, pad_frame_bytes: AtomicU32::new(0) }
@@ -161,17 +176,15 @@ impl Broadcaster {
         if p.is_header {
             // NVENC repite SPS/PPS en cada keyframe: solo se reenvía si cambió.
             let mut h = self.headers.lock();
-            let current = match p.kind {
-                PacketKind::Script => &h.metadata,
-                PacketKind::Video => &h.video,
-                PacketKind::Audio => &h.audio,
-            };
-            if current.as_ref().is_some_and(|c| c.data == p.data) {
+            if h.slot(p.kind).as_ref().is_some_and(|c| c.data == p.data) {
                 return;
             }
             h.update(p);
         }
         for w in &self.workers {
+            if p.kind == PacketKind::VodAudio && !w.vod {
+                continue;
+            }
             match w.tx.try_send(p.clone()) {
                 Ok(()) => {}
                 Err(TrySendError::Full(_)) => {
@@ -222,6 +235,7 @@ struct WorkerCtx {
     headers: Arc<Mutex<Headers>>,
     stop: Arc<AtomicBool>,
     backoff: fn(u32) -> Duration,
+    vod: bool,
 }
 
 impl WorkerCtx {
@@ -265,7 +279,7 @@ impl WorkerCtx {
     /// Envía hasta que falla la conexión (Err) o se pide parar (Ok).
     fn stream(&self, mut client: RtmpClient) -> anyhow::Result<()> {
         let headers = self.headers.lock().clone();
-        for h in headers.all() {
+        for h in headers.all(self.vod) {
             client.send(h)?;
         }
         client.flush()?;
@@ -323,6 +337,20 @@ impl WorkerCtx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_pista_del_vod_solo_a_twitch() {
+        assert!(wants_vod_track("rtmp://live.twitch.tv/app"));
+        assert!(wants_vod_track("rtmps://ingest.global-contribute.live-video.net:443/app?x=Twitch.TV"));
+        assert!(!wants_vod_track("rtmps://fa723fc1b171.global-contribute.live-video.net/app"));
+        assert!(!wants_vod_track("rtmp://a.rtmp.youtube.com/live2"));
+        // Y su cabecera solo se reenvía a quien la recibe.
+        let vod = MediaPacket { kind: PacketKind::VodAudio, timestamp_ms: 0, keyframe: false, is_header: true, data: Bytes::from_static(&[0x95]) };
+        let mut h = Headers::default();
+        h.update(&vod);
+        assert_eq!(h.all(true).count(), 1);
+        assert_eq!(h.all(false).count(), 0);
+    }
     use crate::rtmp::tests::{FakeServer, ServerEvent};
     use bytes::Bytes;
 

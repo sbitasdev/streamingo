@@ -76,6 +76,8 @@ pub struct SourceBuffer {
     pub failure: Mutex<Option<String>>,
     /// Veces que se ha vuelto a abrir tras perder el dispositivo o cambiar el predeterminado.
     pub reopens: AtomicU32,
+    /// Solo en directo: fuera de la pista del VOD de Twitch y de la grabación (la música).
+    pub live_only: AtomicBool,
 }
 
 impl SourceBuffer {
@@ -91,6 +93,7 @@ impl SourceBuffer {
             monitor_samples: Mutex::new(VecDeque::new()),
             failure: Mutex::new(None),
             reopens: AtomicU32::new(0),
+            live_only: AtomicBool::new(false),
         }
     }
 
@@ -710,8 +713,9 @@ pub struct Mixer {
     /// Entradas que ya han sonado y con qué retraso: a las nuevas (o si cambia el retraso)
     /// se les ajusta la cola de golpe.
     seen: Vec<(*const SourceBuffer, usize)>,
-    /// Ganancia del limitador de la mezcla (1 = sin tocar).
+    /// Ganancia del limitador de la mezcla (1 = sin tocar), y el de la mezcla del VOD.
     limiter: f32,
+    limiter_vod: f32,
     /// Estado de los filtros de cada entrada.
     fx: std::collections::HashMap<*const SourceBuffer, crate::audio_fx::FxState>,
 }
@@ -727,13 +731,22 @@ const DRIFT_FRAMES: usize = SAMPLE_RATE as usize * 120 / 1000;
 
 impl Mixer {
     pub fn new(sources: MixList, frames: usize) -> Self {
-        Self { sources, frames, seen: Vec::new(), limiter: 1.0, fx: Default::default() }
+        Self { sources, frames, seen: Vec::new(), limiter: 1.0, limiter_vod: 1.0, fx: Default::default() }
     }
 
     /// Mezcla el siguiente bloque a 16 bits intercalados (lo que pide el codificador AAC).
+    #[cfg(test)]
     pub fn mix(&mut self) -> Vec<i16> {
+        self.mix_both().main
+    }
+
+    /// El siguiente bloque: la mezcla completa (directo) y la del VOD, sin las entradas
+    /// marcadas «solo en directo».
+    pub fn mix_both(&mut self) -> Mix {
         let n = self.frames * CHANNELS;
         let mut acc = vec![0f32; n];
+        let mut acc_vod = vec![0f32; n];
+        let mut any_live_only = false;
         let sources = self.sources.lock().clone();
         let mut seen = Vec::with_capacity(sources.len());
         for src in &sources {
@@ -759,36 +772,49 @@ impl Mixer {
             }
             let take = q.len().min(n);
             let gain = if src.muted.load(Ordering::Relaxed) { 0.0 } else { *src.gain.lock() };
+            let live_only = src.live_only.load(Ordering::Relaxed);
+            any_live_only |= live_only;
             let filters = *src.filters.lock();
-            if filters.is_empty() {
-                for (a, s) in acc.iter_mut().zip(q.drain(..take)) {
-                    *a += s * gain;
-                }
-            } else {
-                let mut block: Vec<f32> = q.drain(..take).collect();
-                drop(q);
+            let mut block: Vec<f32> = q.drain(..take).collect();
+            drop(q);
+            if !filters.is_empty() {
                 self.fx.entry(id).or_default().process(&filters, &mut block);
-                for (a, s) in acc.iter_mut().zip(block) {
-                    *a += s * gain;
+            }
+            for (i, s) in block.into_iter().enumerate() {
+                acc[i] += s * gain;
+                if !live_only {
+                    acc_vod[i] += s * gain;
                 }
             }
         }
         self.fx.retain(|k, _| seen.iter().any(|(p, _)| p == k));
         self.seen = seen;
-        // Limitador: si la suma pasa del techo baja la ganancia al instante y la recupera
-        // despacio, en vez de recortar la onda (que suena a distorsión).
-        for frame in acc.chunks_mut(CHANNELS) {
-            let peak = frame.iter().fold(0f32, |m, v| m.max(v.abs()));
-            self.limiter += (1.0 - self.limiter) * LIMIT_RELEASE;
-            if peak > 0.0 {
-                self.limiter = self.limiter.min(LIMIT_CEILING / peak);
-            }
-            for v in frame {
-                *v *= self.limiter;
-            }
-        }
-        acc.into_iter().map(|v| (v.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).collect()
+        Mix { main: limit(&mut self.limiter, acc), vod: limit(&mut self.limiter_vod, acc_vod), any_live_only }
     }
+}
+
+/// Un bloque mezclado: el completo, el del VOD y si alguna entrada es «solo en directo» (si
+/// no, las dos mezclas son iguales).
+pub struct Mix {
+    pub main: Vec<i16>,
+    pub vod: Vec<i16>,
+    pub any_live_only: bool,
+}
+
+/// Limitador: si la suma pasa del techo baja la ganancia al instante y la recupera despacio,
+/// en vez de recortar la onda (que suena a distorsión). Devuelve el bloque a 16 bits.
+fn limit(limiter: &mut f32, mut acc: Vec<f32>) -> Vec<i16> {
+    for frame in acc.chunks_mut(CHANNELS) {
+        let peak = frame.iter().fold(0f32, |m, v| m.max(v.abs()));
+        *limiter += (1.0 - *limiter) * LIMIT_RELEASE;
+        if peak > 0.0 {
+            *limiter = limiter.min(LIMIT_CEILING / peak);
+        }
+        for v in frame {
+            *v *= *limiter;
+        }
+    }
+    acc.into_iter().map(|v| (v.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).collect()
 }
 
 // ------------------------------------------------------------------ monitor (cascos)
@@ -924,13 +950,7 @@ fn monitor_loop(sources: &MixList, stop: &AtomicBool, wanted: Option<&str>) -> R
 }
 
 /// Lanza el hilo del mezclador: entrega un bloque cada `frames / 48 kHz` con su PTS.
-pub fn run_mixer(
-    sources: MixList,
-    frames: usize,
-    start: Instant,
-    stop: Arc<AtomicBool>,
-    mut sink: impl FnMut(Vec<i16>, i64) -> Result<()> + Send + 'static,
-) -> Result<JoinHandle<()>> {
+pub fn run_mixer(sources: MixList, frames: usize, start: Instant, stop: Arc<AtomicBool>, mut sink: impl FnMut(Mix, i64) -> Result<()> + Send + 'static) -> Result<JoinHandle<()>> {
     Ok(std::thread::Builder::new().name("mezclador".into()).spawn(move || {
         let mut mixer = Mixer::new(sources, frames);
         let block = Duration::from_secs_f64(frames as f64 / SAMPLE_RATE as f64);
@@ -941,7 +961,7 @@ pub fn run_mixer(
             if due > now {
                 std::thread::sleep(due - now);
             }
-            let pcm = mixer.mix();
+            let pcm = mixer.mix_both();
             let pts = (k as i64 * frames as i64 * 10_000_000) / SAMPLE_RATE as i64;
             if let Err(e) = sink(pcm, pts) {
                 log::error!("mezclador: {e:#}");
@@ -990,6 +1010,24 @@ mod tests {
         // Vuelve: su audio se oye de nuevo, sumado a la otra.
         mic.push(&[0.5; 8]);
         assert_eq!(m.mix()[0], (0.75 * i16::MAX as f32) as i16);
+    }
+
+    #[test]
+    fn la_musica_solo_en_directo_no_va_al_vod() {
+        let mic = source(&[0.25; 8]);
+        let music = source(&[0.5; 8]);
+        let mut m = Mixer::new(list(vec![mic.clone(), music.clone()]), 4);
+        let mix = m.mix_both();
+        // Sin nada marcado, las dos mezclas son iguales.
+        assert!(!mix.any_live_only);
+        assert_eq!(mix.main, mix.vod);
+        music.live_only.store(true, Ordering::Relaxed);
+        mic.push(&[0.25; 8]);
+        music.push(&[0.5; 8]);
+        let mix = m.mix_both();
+        assert!(mix.any_live_only);
+        assert_eq!(mix.main[0], (0.75 * i16::MAX as f32) as i16, "el directo lleva las dos");
+        assert_eq!(mix.vod[0], (0.25 * i16::MAX as f32) as i16, "el VOD, solo el micro");
     }
 
     #[test]

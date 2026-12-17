@@ -684,9 +684,13 @@ unsafe extern "system" fn fader_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 /// menú y, si se está escuchando por los cascos, su icono.
 /// `failing`: la entrada no captura ahora mismo (micro desconectado…): el nombre sale en
 /// amarillo con «sin señal».
-pub fn draw_audio_label(dis: &DRAWITEMSTRUCT, monitor: bool, failing: bool) {
+pub fn draw_audio_label(dis: &DRAWITEMSTRUCT, monitor: bool, failing: bool, live_only: bool) {
     let name = window_text(dis.hwndItem);
-    let name = if failing { format!("{name} · sin señal") } else { name };
+    let name = match (failing, live_only) {
+        (true, _) => format!("{name} · sin señal"),
+        (false, true) => format!("{name} · solo directo"),
+        _ => name,
+    };
     let f = fonts();
     buffered(dis.hDC, dis.rcItem, |dc, r| {
         fill(dc, r, PANEL);

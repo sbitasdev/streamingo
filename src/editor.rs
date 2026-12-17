@@ -38,6 +38,7 @@ pub fn sync_media_audio(cfg: &mut Config) {
             delay_ms: 0,
             filters: Default::default(),
             monitor: false,
+            live_only: false,
         });
     }
 }

@@ -697,6 +697,7 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
             filters,
             // «Supervisión de audio» de OBS: 1 = solo escuchar, 2 = escuchar y emitir.
             monitor: matches!(src["monitoring_type"].as_i64(), Some(1 | 2)) && !kind_is_desktop,
+            live_only: false,
         });
     }
     crate::editor::sync_media_audio(&mut cfg);
@@ -709,6 +710,7 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
             delay_ms: 0,
             filters: Default::default(),
             monitor: false,
+            live_only: false,
         });
     }
 
@@ -928,6 +930,7 @@ mod tests {
             delay_ms: 0,
             filters: Default::default(),
             monitor: false,
+            live_only: false,
         }];
         let ini = "[General]\nName=Directo\n\n[Hotkeys]\n\
             OBSBasic.StartStreaming={\"bindings\":[{\"control\":true,\"key\":\"OBS_KEY_F9\"}]}\n\

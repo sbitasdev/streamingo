@@ -169,6 +169,10 @@ pub struct AudioInputConfig {
     /// Escuchar esta entrada por los cascos (la salida de audio predeterminada).
     #[serde(default, skip_serializing_if = "is_false")]
     pub monitor: bool,
+    /// Solo en directo: no va a la pista del VOD de Twitch ni a la grabación (la música con
+    /// derechos, para que no silencien el vídeo).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub live_only: bool,
 }
 
 fn is_false(v: &bool) -> bool {
@@ -351,6 +355,9 @@ pub struct RecordingSettings {
     /// Grabar también el lienzo vertical, en otro archivo «… (vertical).mp4».
     #[serde(default, skip_serializing_if = "is_false")]
     pub vertical: bool,
+    /// La grabación y la repetición sin las entradas «solo en directo» (como el VOD de Twitch).
+    #[serde(default = "yes")]
+    pub without_live_only: bool,
 }
 
 impl Default for VideoSettings {
@@ -371,6 +378,7 @@ impl Default for AudioSettings {
                 delay_ms: 0,
                 filters: Default::default(),
                 monitor: false,
+                live_only: false,
             }],
             monitor_device: None,
         }
@@ -380,7 +388,7 @@ impl Default for AudioSettings {
 impl Default for RecordingSettings {
     fn default() -> Self {
         let videos = std::env::var("USERPROFILE").map(|p| format!("{p}\\Videos")).unwrap_or_else(|_| ".".into());
-        Self { folder: videos, replay_secs: 30, replay_with_stream: true, vertical: false }
+        Self { folder: videos, replay_secs: 30, replay_with_stream: true, vertical: false, without_live_only: true }
     }
 }
 
@@ -642,6 +650,7 @@ mod tests {
             delay_ms: 0,
             filters: Default::default(),
             monitor: false,
+            live_only: false,
         });
         let text = serde_json::to_string_pretty(&cfg).unwrap();
         assert!(text.contains("\"kind\": \"camera\""));
