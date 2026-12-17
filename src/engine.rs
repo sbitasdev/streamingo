@@ -190,6 +190,9 @@ impl Outputs {
     }
 }
 
+/// Un elemento de una escena: (escena, fuente, posición).
+type ItemKey = (String, String, usize);
+
 struct Inner {
     /// El dispositivo de la gráfica. Tras un TDR se cambia por uno nuevo (ver `recover_gpu`).
     gpu: RwLock<Gpu>,
@@ -242,7 +245,7 @@ struct Inner {
     /// Retardo de la imagen aplicado a cada fuente abierta (ver `sources::Delayed`).
     video_delays: Mutex<HashMap<String, u32>>,
     /// Fundido al mostrar u ocultar: si estaba visible y desde cuándo, por (escena, fuente, posición).
-    item_fades: Mutex<HashMap<(String, String, usize), (bool, Instant)>>,
+    item_fades: Mutex<HashMap<ItemKey, (bool, Instant)>>,
     /// Búfer de audio de cada fuente multimedia (por nombre): lo llena la fuente y lo lee el
     /// mezclador como una entrada más. Existe aunque la fuente esté cerrada.
     media_audio: Mutex<HashMap<String, Arc<audio::SourceBuffer>>>,
