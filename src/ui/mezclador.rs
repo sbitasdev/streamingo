@@ -102,9 +102,23 @@ impl App {
     }
 
     /// Menú de una entrada del mezclador: dispositivo, volumen, nombre, añadir y quitar.
-    pub(super) fn audio_menu(&mut self, row: usize, at: (i32, i32)) {
+    /// `add_only`: solo el submenú de añadir entrada (el botón «+»), haya entradas o no.
+    pub(super) fn audio_menu(&mut self, row: usize, at: (i32, i32), add_only: bool) {
         let cfg = self.engine.config();
-        let Some(input) = cfg.audio.inputs.get(row).cloned() else { return };
+        let input = match cfg.audio.inputs.get(row) {
+            Some(i) => i.clone(),
+            None if add_only => crate::config::AudioInputConfig {
+                name: String::new(),
+                kind: AudioKind::Desktop,
+                gain_db: 0.0,
+                muted: false,
+                delay_ms: 0,
+                filters: Default::default(),
+                monitor: false,
+                live_only: false,
+            },
+            None => return,
+        };
         let mics = crate::audio::capture_devices();
         let outputs = crate::audio::render_devices();
         // Programas con ventana, para capturar solo su sonido.
@@ -219,9 +233,14 @@ impl App {
                 menu_add(app, 0, "(no hay programas con ventana)", false);
             }
             menu_sub(add, app, "Solo un programa");
-            menu_sub(menu, add, "Añadir entrada");
-            menu_add(menu, MENU_AUDIO_REMOVE, &format!("Quitar «{}»", input.name), true);
-            popup(self.hwnd, menu, at)
+            if add_only {
+                let _ = DestroyMenu(menu);
+                popup(self.hwnd, add, at)
+            } else {
+                menu_sub(menu, add, "Añadir entrada");
+                menu_add(menu, MENU_AUDIO_REMOVE, &format!("Quitar «{}»", input.name), true);
+                popup(self.hwnd, menu, at)
+            }
         };
         if cmd == 0 {
             return;

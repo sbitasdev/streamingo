@@ -131,6 +131,33 @@ impl App {
         self.geometry().panels.iter().find(|(_, r)| contains(&RECT { bottom: r.top + head, ..*r }, x, y)).map(|(p, _)| *p)
     }
 
+    /// Botón de cabecera en (x, y), con su sitio (para abrir el menú debajo).
+    pub(super) fn header_button_at(&self, x: i32, y: i32) -> Option<(Panel, panels::HeaderButton, RECT)> {
+        self.geometry().panels.iter().find_map(|(p, r)| {
+            let b = p.buttons();
+            theme::header_buttons(*r, b.len()).into_iter().zip(b).find(|(br, _)| contains(br, x, y)).map(|(br, k)| (*p, *k, br))
+        })
+    }
+
+    /// Clic en un botón de cabecera: el menú de añadir o el de opciones, debajo del botón.
+    pub(super) fn header_button(&mut self, panel: Panel, button: panels::HeaderButton, r: RECT) {
+        use panels::HeaderButton::*;
+        let mut pt = POINT { x: r.left, y: r.bottom + self.px(2) };
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut pt);
+        }
+        let at = (pt.x, pt.y);
+        match (panel, button) {
+            (Panel::Scenes, Add) => self.scene_menu(at, true, true),
+            (Panel::Scenes, More) => self.scene_menu(at, true, false),
+            (Panel::Sources, Add) => self.source_menu(at, true, true),
+            (Panel::Sources, More) => self.source_menu(at, true, false),
+            (Panel::Mixer, _) => self.audio_menu(0, at, true),
+            (Panel::Chat, _) => self.chat_menu(at),
+            (Panel::Controls, _) => self.preview_menu(at),
+        }
+    }
+
     pub(super) fn drag_split(&mut self, split: Split, x: i32, y: i32) {
         let geo = self.geometry();
         let (w, h) = self.client();

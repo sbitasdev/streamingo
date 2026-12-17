@@ -33,8 +33,8 @@ const MENU_AUTO_PICK: u32 = 2400;
 const MENU_AUTO_TYPE: u32 = 2399;
 
 impl App {
-    /// Menú contextual de la lista de escenas.
-    pub(super) fn scene_menu(&mut self, at: (i32, i32), keyboard: bool) {
+    /// Menú contextual de la lista de escenas. `add_only`: solo lo de crear (el botón «+»).
+    pub(super) fn scene_menu(&mut self, at: (i32, i32), keyboard: bool, add_only: bool) {
         let lb = item(self.hwnd, ID_SCENES);
         let cfg = self.engine.config();
         let idx = if keyboard {
@@ -52,122 +52,127 @@ impl App {
         // Cada fila es una escena (la cabecera y «Horizontal» de una pareja, su horizontal).
         let target = idx.and_then(|i| editor::scene_rows(&cfg).get(i).map(|r| r.scene.clone()));
         let has = target.is_some();
-        let cmd = unsafe {
-            let menu = CreatePopupMenu().unwrap_or_default();
+        let cmd = 'menu: {
+            let menu = unsafe { CreatePopupMenu() }.unwrap_or_default();
             menu_add(menu, MENU_SCENE_NEW, "Nueva escena…", true);
             menu_add(menu, MENU_SCENE_NEW_VERTICAL, "Nueva escena vertical (9:16)…", true);
-            // La misma escena en los dos formatos: una horizontal y su versión vertical van juntas.
-            let target_scene = target.as_deref().and_then(|t| cfg.scene(t));
-            let horizontals: Vec<&str> = cfg.scenes.iter().filter(|s| !s.vertical).map(|s| s.name.as_str()).collect();
-            match target_scene {
-                Some(s) if !s.vertical => match cfg.paired_vertical(&s.name) {
-                    Some(v) => menu_add(menu, MENU_SCENE_VVERSION, &format!("Versión vertical: «{v}»"), false),
-                    None => menu_add(menu, MENU_SCENE_VVERSION, "Crear su versión vertical (9:16)", true),
-                },
-                Some(s) => {
-                    let pm = CreatePopupMenu().unwrap_or_default();
-                    menu_add(pm, MENU_PAIR_NONE, "Ninguna (se elige aparte)", true);
-                    if s.pair.is_none() {
-                        let _ = CheckMenuItem(pm, MENU_PAIR_NONE, MF_CHECKED.0);
-                    }
-                    menu_sep(pm);
-                    for (i, h) in horizontals.iter().enumerate().take(200) {
-                        menu_add(pm, MENU_PAIR + i as u32, h, true);
-                        if s.pair.as_deref() == Some(*h) {
-                            let _ = CheckMenuItem(pm, MENU_PAIR + i as u32, MF_CHECKED.0);
+            if add_only {
+                break 'menu popup(self.hwnd, menu, at);
+            }
+            unsafe {
+                // La misma escena en los dos formatos: una horizontal y su versión vertical van juntas.
+                let target_scene = target.as_deref().and_then(|t| cfg.scene(t));
+                let horizontals: Vec<&str> = cfg.scenes.iter().filter(|s| !s.vertical).map(|s| s.name.as_str()).collect();
+                match target_scene {
+                    Some(s) if !s.vertical => match cfg.paired_vertical(&s.name) {
+                        Some(v) => menu_add(menu, MENU_SCENE_VVERSION, &format!("Versión vertical: «{v}»"), false),
+                        None => menu_add(menu, MENU_SCENE_VVERSION, "Crear su versión vertical (9:16)", true),
+                    },
+                    Some(s) => {
+                        let pm = CreatePopupMenu().unwrap_or_default();
+                        menu_add(pm, MENU_PAIR_NONE, "Ninguna (se elige aparte)", true);
+                        if s.pair.is_none() {
+                            let _ = CheckMenuItem(pm, MENU_PAIR_NONE, MF_CHECKED.0);
                         }
+                        menu_sep(pm);
+                        for (i, h) in horizontals.iter().enumerate().take(200) {
+                            menu_add(pm, MENU_PAIR + i as u32, h, true);
+                            if s.pair.as_deref() == Some(*h) {
+                                let _ = CheckMenuItem(pm, MENU_PAIR + i as u32, MF_CHECKED.0);
+                            }
+                        }
+                        let title = match &s.pair {
+                            Some(h) => format!("Sale en vertical con «{h}»"),
+                            None => "Sale en vertical con…".to_owned(),
+                        };
+                        menu_sub(menu, pm, &title);
                     }
-                    let title = match &s.pair {
-                        Some(h) => format!("Sale en vertical con «{h}»"),
-                        None => "Sale en vertical con…".to_owned(),
-                    };
-                    menu_sub(menu, pm, &title);
+                    None => {}
                 }
-                None => {}
-            }
-            menu_add(menu, MENU_SCENE_DUP, "Duplicar…", has);
-            menu_add(menu, MENU_SCENE_RENAME, "Renombrar…", has);
-            let keys = target.as_ref().and_then(|t| self.hotkey_for(&crate::hotkeys::HotkeyAction::Scene { scene: t.clone() }));
-            menu_add(menu, MENU_SCENE_HOTKEY, &format!("Atajo de teclado…{}", keys.map(|k| format!(" ({k})")).unwrap_or_default()), has);
-            menu_sep(menu);
-            menu_add(menu, MENU_SCENE_UP, "Subir", has);
-            menu_add(menu, MENU_SCENE_DOWN, "Bajar", has);
-            menu_sep(menu);
-            menu_add(menu, MENU_SCENE_DELETE, "Borrar", has && cfg.scenes.len() > 1);
-            menu_sep(menu);
-            let (tk, td) = (cfg.video.transition, cfg.video.transition_dir);
-            let tm = CreatePopupMenu().unwrap_or_default();
-            for (i, k) in crate::transition::TransitionKind::ALL.iter().enumerate() {
-                menu_add(tm, MENU_TRANS_KIND + i as u32, k.label(), true);
-                if *k == tk {
-                    let _ = CheckMenuItem(tm, MENU_TRANS_KIND + i as u32, MF_CHECKED.0);
+                menu_add(menu, MENU_SCENE_DUP, "Duplicar…", has);
+                menu_add(menu, MENU_SCENE_RENAME, "Renombrar…", has);
+                let keys = target.as_ref().and_then(|t| self.hotkey_for(&crate::hotkeys::HotkeyAction::Scene { scene: t.clone() }));
+                menu_add(menu, MENU_SCENE_HOTKEY, &format!("Atajo de teclado…{}", keys.map(|k| format!(" ({k})")).unwrap_or_default()), has);
+                menu_sep(menu);
+                menu_add(menu, MENU_SCENE_UP, "Subir", has);
+                menu_add(menu, MENU_SCENE_DOWN, "Bajar", has);
+                menu_sep(menu);
+                menu_add(menu, MENU_SCENE_DELETE, "Borrar", has && cfg.scenes.len() > 1);
+                menu_sep(menu);
+                let (tk, td) = (cfg.video.transition, cfg.video.transition_dir);
+                let tm = CreatePopupMenu().unwrap_or_default();
+                for (i, k) in crate::transition::TransitionKind::ALL.iter().enumerate() {
+                    menu_add(tm, MENU_TRANS_KIND + i as u32, k.label(), true);
+                    if *k == tk {
+                        let _ = CheckMenuItem(tm, MENU_TRANS_KIND + i as u32, MF_CHECKED.0);
+                    }
                 }
-            }
-            menu_sep(tm);
-            for (i, d) in crate::transition::Direction::ALL.iter().enumerate() {
-                menu_add(tm, MENU_TRANS_DIR + i as u32, d.label(), tk.has_direction());
-                if *d == td && tk.has_direction() {
-                    let _ = CheckMenuItem(tm, MENU_TRANS_DIR + i as u32, MF_CHECKED.0);
+                menu_sep(tm);
+                for (i, d) in crate::transition::Direction::ALL.iter().enumerate() {
+                    menu_add(tm, MENU_TRANS_DIR + i as u32, d.label(), tk.has_direction());
+                    if *d == td && tk.has_direction() {
+                        let _ = CheckMenuItem(tm, MENU_TRANS_DIR + i as u32, MF_CHECKED.0);
+                    }
                 }
-            }
-            menu_sep(tm);
-            menu_add(tm, MENU_SCENE_FADE, &format!("Duración… ({} ms)", cfg.video.transition_ms), tk.animated());
-            let stinger_name =
-                cfg.video.stinger.as_ref().and_then(|s| std::path::Path::new(&s.path).file_name()).map(|n| format!(" ({})", n.to_string_lossy())).unwrap_or_default();
-            menu_add(tm, MENU_STINGER, &format!("Vídeo del stinger y punto de corte…{stinger_name}"), true);
-            let title = if tk.animated() { format!("Transición: {} ({} ms)", tk.label(), cfg.video.transition_ms) } else { format!("Transición: {}", tk.label()) };
-            menu_sub(menu, tm, &title);
-            menu_sep(menu);
-            let studio = self.engine.studio_mode();
-            menu_add(menu, MENU_STUDIO, "Modo estudio (editar sin que salga)", true);
-            if studio {
-                let _ = CheckMenuItem(menu, MENU_STUDIO, MF_CHECKED.0);
-            }
-            let go_keys = self.hotkey_for(&crate::hotkeys::HotkeyAction::Transition);
-            menu_add(menu, MENU_STUDIO_GO, &format!("Pasar a directo{}", go_keys.as_ref().map(|k| format!(" ({k})")).unwrap_or_default()), studio);
-            menu_add(menu, MENU_STUDIO_HOTKEY, "Atajo para pasar a directo…", true);
-            menu_sep(menu);
-            let auto = &cfg.auto_scenes;
-            let am = CreatePopupMenu().unwrap_or_default();
-            menu_add(am, MENU_AUTO_ON, "Activadas", !auto.rules.is_empty());
-            if auto.enabled {
-                let _ = CheckMenuItem(am, MENU_AUTO_ON, MF_CHECKED.0);
-            }
-            menu_sep(am);
-            let t = target.as_deref().unwrap_or("esta escena");
-            menu_add(am, MENU_AUTO_ADD, &format!("Poner «{t}» al abrir un programa…"), has);
-            menu_add(am, MENU_AUTO_FALLBACK, &format!("Volver a «{t}» al cerrarlos"), has);
-            if has && auto.fallback == target {
-                let _ = CheckMenuItem(am, MENU_AUTO_FALLBACK, MF_CHECKED.0);
-            }
-            if !auto.rules.is_empty() {
+                menu_sep(tm);
+                menu_add(tm, MENU_SCENE_FADE, &format!("Duración… ({} ms)", cfg.video.transition_ms), tk.animated());
+                let stinger_name =
+                    cfg.video.stinger.as_ref().and_then(|s| std::path::Path::new(&s.path).file_name()).map(|n| format!(" ({})", n.to_string_lossy())).unwrap_or_default();
+                menu_add(tm, MENU_STINGER, &format!("Vídeo del stinger y punto de corte…{stinger_name}"), true);
+                let title = if tk.animated() { format!("Transición: {} ({} ms)", tk.label(), cfg.video.transition_ms) } else { format!("Transición: {}", tk.label()) };
+                menu_sub(menu, tm, &title);
+                menu_sep(menu);
+                let studio = self.engine.studio_mode();
+                menu_add(menu, MENU_STUDIO, "Modo estudio (editar sin que salga)", true);
+                if studio {
+                    let _ = CheckMenuItem(menu, MENU_STUDIO, MF_CHECKED.0);
+                }
+                let go_keys = self.hotkey_for(&crate::hotkeys::HotkeyAction::Transition);
+                menu_add(menu, MENU_STUDIO_GO, &format!("Pasar a directo{}", go_keys.as_ref().map(|k| format!(" ({k})")).unwrap_or_default()), studio);
+                menu_add(menu, MENU_STUDIO_HOTKEY, "Atajo para pasar a directo…", true);
+                menu_sep(menu);
+                let auto = &cfg.auto_scenes;
+                let am = CreatePopupMenu().unwrap_or_default();
+                menu_add(am, MENU_AUTO_ON, "Activadas", !auto.rules.is_empty());
+                if auto.enabled {
+                    let _ = CheckMenuItem(am, MENU_AUTO_ON, MF_CHECKED.0);
+                }
                 menu_sep(am);
-                for (i, r) in auto.rules.iter().enumerate().take(80) {
-                    menu_add(am, MENU_AUTO_RULE + i as u32, &format!("Quitar: {} → «{}»", r.exe, r.scene), true);
+                let t = target.as_deref().unwrap_or("esta escena");
+                menu_add(am, MENU_AUTO_ADD, &format!("Poner «{t}» al abrir un programa…"), has);
+                menu_add(am, MENU_AUTO_FALLBACK, &format!("Volver a «{t}» al cerrarlos"), has);
+                if has && auto.fallback == target {
+                    let _ = CheckMenuItem(am, MENU_AUTO_FALLBACK, MF_CHECKED.0);
                 }
-            }
-            let title = if auto.enabled { format!("Escenas automáticas ({})", auto.rules.len()) } else { "Escenas automáticas".to_owned() };
-            menu_sub(menu, am, &title);
-            menu_sep(menu);
-            let cm = CreatePopupMenu().unwrap_or_default();
-            let mut names = crate::collections::list_in(&crate::collections::dir());
-            if !names.contains(&cfg.collection) {
-                names.push(cfg.collection.clone());
-                names.sort_by_key(|n| n.to_lowercase());
-            }
-            for (i, n) in names.iter().enumerate().take(100) {
-                menu_add(cm, MENU_COL_PICK + i as u32, n, true);
-                if *n == cfg.collection {
-                    let _ = CheckMenuItem(cm, MENU_COL_PICK + i as u32, MF_CHECKED.0);
+                if !auto.rules.is_empty() {
+                    menu_sep(am);
+                    for (i, r) in auto.rules.iter().enumerate().take(80) {
+                        menu_add(am, MENU_AUTO_RULE + i as u32, &format!("Quitar: {} → «{}»", r.exe, r.scene), true);
+                    }
                 }
+                let title = if auto.enabled { format!("Escenas automáticas ({})", auto.rules.len()) } else { "Escenas automáticas".to_owned() };
+                menu_sub(menu, am, &title);
+                menu_sep(menu);
+                let cm = CreatePopupMenu().unwrap_or_default();
+                let mut names = crate::collections::list_in(&crate::collections::dir());
+                if !names.contains(&cfg.collection) {
+                    names.push(cfg.collection.clone());
+                    names.sort_by_key(|n| n.to_lowercase());
+                }
+                for (i, n) in names.iter().enumerate().take(100) {
+                    menu_add(cm, MENU_COL_PICK + i as u32, n, true);
+                    if *n == cfg.collection {
+                        let _ = CheckMenuItem(cm, MENU_COL_PICK + i as u32, MF_CHECKED.0);
+                    }
+                }
+                menu_sep(cm);
+                menu_add(cm, MENU_COL_NEW, "Nueva colección vacía…", true);
+                menu_add(cm, MENU_COL_COPY, "Guardar una copia como…", true);
+                menu_add(cm, MENU_COL_FOLDER, "Abrir la carpeta de colecciones", true);
+                menu_sub(menu, cm, &format!("Colección: {}", cfg.collection));
+                menu_add(menu, MENU_SCENE_IMPORT, "Importar de OBS…", crate::obs_import::current().is_some());
+                popup(self.hwnd, menu, at)
             }
-            menu_sep(cm);
-            menu_add(cm, MENU_COL_NEW, "Nueva colección vacía…", true);
-            menu_add(cm, MENU_COL_COPY, "Guardar una copia como…", true);
-            menu_add(cm, MENU_COL_FOLDER, "Abrir la carpeta de colecciones", true);
-            menu_sub(menu, cm, &format!("Colección: {}", cfg.collection));
-            menu_add(menu, MENU_SCENE_IMPORT, "Importar de OBS…", crate::obs_import::current().is_some());
-            popup(self.hwnd, menu, at)
         };
         let before = cfg.current_scene.clone();
         let result: Result<()> = (|| {

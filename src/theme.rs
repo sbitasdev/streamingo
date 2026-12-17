@@ -72,6 +72,8 @@ pub const ICON_VOLUME: char = '\u{E767}';
 pub const ICON_MUTED: char = '\u{E74F}';
 pub const ICON_SETTINGS: char = '\u{E713}';
 pub const ICON_HEADPHONES: char = '\u{E7F6}';
+pub const ICON_ADD: char = '\u{E710}';
+pub const ICON_MORE: char = '\u{E712}';
 
 // ------------------------------------------------------------------ estado (hilo de la interfaz)
 
@@ -255,10 +257,25 @@ pub fn buffered(hdc: HDC, r: RECT, paint: impl FnOnce(HDC, RECT)) {
 }
 
 /// Tarjeta con título en versalitas y una pista a la derecha.
-pub fn card(hdc: HDC, r: RECT, title: &str, hint: &str) {
+/// Sitio de los `n` botones de la cabecera de un panel, de izquierda a derecha.
+pub fn header_buttons(r: RECT, n: usize) -> Vec<RECT> {
+    let (size, gap) = (px(24), px(4));
+    let top = r.top + (px(HEADER) - size) / 2;
+    let first = r.right - px(8) - n as i32 * size - (n as i32 - 1).max(0) * gap;
+    (0..n as i32).map(|i| RECT { left: first + i * (size + gap), top, right: first + i * (size + gap) + size, bottom: top + size }).collect()
+}
+
+/// Un panel con su título, una pista en gris y sus botones (icono y si tiene el ratón encima).
+pub fn card(hdc: HDC, r: RECT, title: &str, hint: &str, buttons: &[(char, bool)]) {
     round(hdc, r, px(8), PANEL, Some(BORDER));
     let f = fonts();
-    let head = RECT { left: r.left + px(14), top: r.top, right: r.right - px(12), bottom: r.top + px(HEADER) };
+    let rects = header_buttons(r, buttons.len());
+    for ((icon, hot), b) in buttons.iter().zip(&rects) {
+        round(hdc, *b, px(5), if *hot { RAISED_HOT } else { RAISED }, None);
+        text(hdc, &icon.to_string(), *b, f.icon, if *hot { WHITE } else { TEXT }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+    }
+    let right = rects.first().map_or(r.right - px(12), |b| b.left - px(10));
+    let head = RECT { left: r.left + px(14), top: r.top, right, bottom: r.top + px(HEADER) };
     let spacing = px(1).max(1);
     unsafe { SetTextCharacterExtra(hdc, spacing) };
     text(hdc, title, head, f.head, TITLE, DT_SINGLELINE | DT_VCENTER | DT_LEFT);

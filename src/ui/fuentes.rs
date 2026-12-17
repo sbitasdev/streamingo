@@ -78,7 +78,8 @@ fn web_name(url: &str) -> String {
 
 impl App {
     /// Menú contextual de la lista de fuentes. `at` en coordenadas de pantalla.
-    pub(super) fn source_menu(&mut self, at: (i32, i32), keyboard: bool) {
+    /// `add_only`: solo el submenú de añadir (el botón «+»).
+    pub(super) fn source_menu(&mut self, at: (i32, i32), keyboard: bool, add_only: bool) {
         let lv = item(self.hwnd, ID_SOURCES);
         let row = if keyboard {
             let r = unsafe { SendMessageW(lv, LVM_GETNEXTITEM, Some(WPARAM(usize::MAX)), Some(LPARAM(LVNI_SELECTED as isize))) }.0;
@@ -183,148 +184,163 @@ impl App {
                 }
                 menu_sub(add, ex, "Fuente de otra escena");
             }
-            menu_sub(menu, add, "Añadir");
-            let has = current.is_some();
-            menu_sep(menu);
-            let props = matches!(
-                kind,
-                Some(SourceKind::Web { .. } | SourceKind::Window { .. } | SourceKind::Image { .. } | SourceKind::Color { .. } | SourceKind::Text { .. } | SourceKind::Media { .. })
-            );
-            let is_text = matches!(kind, Some(SourceKind::Text { .. }));
-            menu_add(menu, MENU_PROPS, if is_text { "Cambiar el texto…" } else { "Propiedades…" }, props);
-            if let Some(SourceKind::Slideshow { files, interval_ms, looping, random, .. }) = &kind {
-                let sm = CreatePopupMenu().unwrap_or_default();
-                let n = crate::slides::expand(files).len();
-                menu_add(sm, MENU_SLIDES_FOLDER, &format!("Carpeta de imágenes… ({n} imágenes)"), true);
-                menu_add(sm, MENU_SLIDES_TIME, &format!("Segundos por imagen… ({})", *interval_ms as f32 / 1000.0), true);
-                menu_add(sm, MENU_SLIDES_LOOP, "Repetir en bucle", true);
-                if *looping {
-                    let _ = CheckMenuItem(sm, MENU_SLIDES_LOOP, MF_CHECKED.0);
+            if add_only {
+                let _ = DestroyMenu(menu);
+                popup(self.hwnd, add, at)
+            } else {
+                menu_sub(menu, add, "Añadir");
+                let has = current.is_some();
+                menu_sep(menu);
+                let props = matches!(
+                    kind,
+                    Some(
+                        SourceKind::Web { .. }
+                            | SourceKind::Window { .. }
+                            | SourceKind::Image { .. }
+                            | SourceKind::Color { .. }
+                            | SourceKind::Text { .. }
+                            | SourceKind::Media { .. }
+                    )
+                );
+                let is_text = matches!(kind, Some(SourceKind::Text { .. }));
+                menu_add(menu, MENU_PROPS, if is_text { "Cambiar el texto…" } else { "Propiedades…" }, props);
+                if let Some(SourceKind::Slideshow { files, interval_ms, looping, random, .. }) = &kind {
+                    let sm = CreatePopupMenu().unwrap_or_default();
+                    let n = crate::slides::expand(files).len();
+                    menu_add(sm, MENU_SLIDES_FOLDER, &format!("Carpeta de imágenes… ({n} imágenes)"), true);
+                    menu_add(sm, MENU_SLIDES_TIME, &format!("Segundos por imagen… ({})", *interval_ms as f32 / 1000.0), true);
+                    menu_add(sm, MENU_SLIDES_LOOP, "Repetir en bucle", true);
+                    if *looping {
+                        let _ = CheckMenuItem(sm, MENU_SLIDES_LOOP, MF_CHECKED.0);
+                    }
+                    menu_add(sm, MENU_SLIDES_RANDOM, "Orden aleatorio", true);
+                    if *random {
+                        let _ = CheckMenuItem(sm, MENU_SLIDES_RANDOM, MF_CHECKED.0);
+                    }
+                    menu_add(sm, MENU_SLIDES_BOX, "Tamaño de la caja…", true);
+                    menu_sub(menu, sm, "Presentación");
                 }
-                menu_add(sm, MENU_SLIDES_RANDOM, "Orden aleatorio", true);
-                if *random {
-                    let _ = CheckMenuItem(sm, MENU_SLIDES_RANDOM, MF_CHECKED.0);
+                if let Some(SourceKind::Media { looping, .. }) = &kind {
+                    menu_add(menu, MENU_MEDIA_RESTART, "Reiniciar", true);
+                    menu_add(menu, MENU_MEDIA_LOOP, "Repetir en bucle", true);
+                    if *looping {
+                        let _ = CheckMenuItem(menu, MENU_MEDIA_LOOP, MF_CHECKED.0);
+                    }
                 }
-                menu_add(sm, MENU_SLIDES_BOX, "Tamaño de la caja…", true);
-                menu_sub(menu, sm, "Presentación");
-            }
-            if let Some(SourceKind::Media { looping, .. }) = &kind {
-                menu_add(menu, MENU_MEDIA_RESTART, "Reiniciar", true);
-                menu_add(menu, MENU_MEDIA_LOOP, "Repetir en bucle", true);
-                if *looping {
-                    let _ = CheckMenuItem(menu, MENU_MEDIA_LOOP, MF_CHECKED.0);
+                if let Some(SourceKind::Text { file, style, .. }) = &kind {
+                    let tm = CreatePopupMenu().unwrap_or_default();
+                    menu_add(tm, MENU_TEXT_FONT, &format!("Letra… ({}, {} px)", style.font, style.size), true);
+                    menu_add(tm, MENU_TEXT_COLOR, "Color…", true);
+                    menu_add(tm, MENU_TEXT_OUTLINE, &format!("Contorno… ({} px)", style.outline), true);
+                    menu_sep(tm);
+                    for (i, (a, label)) in [
+                        (crate::text::TextAlign::Left, "Alinear a la izquierda"),
+                        (crate::text::TextAlign::Center, "Centrar"),
+                        (crate::text::TextAlign::Right, "Alinear a la derecha"),
+                    ]
+                    .iter()
+                    .enumerate()
+                    {
+                        menu_add(tm, MENU_TEXT_ALIGN + i as u32, label, true);
+                        if style.align == *a {
+                            let _ = CheckMenuItem(tm, MENU_TEXT_ALIGN + i as u32, MF_CHECKED.0);
+                        }
+                    }
+                    menu_sep(tm);
+                    menu_add(tm, MENU_TEXT_FILE, if file.is_some() { "Dejar de leer del archivo" } else { "Leer de un archivo…" }, true);
+                    menu_add(tm, MENU_TEXT_BOX, "Tamaño de la caja…", true);
+                    menu_sub(menu, tm, "Texto");
                 }
-            }
-            if let Some(SourceKind::Text { file, style, .. }) = &kind {
+                menu_add(menu, MENU_RENAME, "Renombrar…", has);
+                if let Some(SourceKind::Web { shutdown, .. }) = &kind {
+                    menu_add(menu, MENU_CSS, "CSS personalizado…", true);
+                    menu_add(menu, MENU_SHUTDOWN, "Apagar cuando no se ve (ahorra memoria)", true);
+                    if *shutdown {
+                        let _ = CheckMenuItem(menu, MENU_SHUTDOWN, MF_CHECKED.0);
+                    }
+                }
+                menu_sep(menu);
+                menu_add(menu, MENU_UP, "Subir", has);
+                menu_add(menu, MENU_DOWN, "Bajar", has);
+                menu_add(menu, MENU_TOP, "Arriba del todo", has);
+                menu_add(menu, MENU_BOTTOM, "Abajo del todo", has);
+                menu_sep(menu);
+                menu_add(menu, MENU_FIT, "Ajustar al lienzo", has);
+                menu_add(menu, MENU_NATIVE, "Tamaño original", has);
+                menu_add(menu, MENU_CROP, "Recortar…", has);
+                let turned = current.as_ref().is_some_and(|it| it.rotation != 0.0 || it.flip_h || it.flip_v);
                 let tm = CreatePopupMenu().unwrap_or_default();
-                menu_add(tm, MENU_TEXT_FONT, &format!("Letra… ({}, {} px)", style.font, style.size), true);
-                menu_add(tm, MENU_TEXT_COLOR, "Color…", true);
-                menu_add(tm, MENU_TEXT_OUTLINE, &format!("Contorno… ({} px)", style.outline), true);
+                menu_add(tm, MENU_ROT_RIGHT, "Girar 90° a la derecha", has);
+                menu_add(tm, MENU_ROT_LEFT, "Girar 90° a la izquierda", has);
+                menu_add(tm, MENU_ROT_180, "Girar 180°", has);
+                menu_add(tm, MENU_ROT_ANY, "Girar…", has);
                 menu_sep(tm);
-                for (i, (a, label)) in
-                    [(crate::text::TextAlign::Left, "Alinear a la izquierda"), (crate::text::TextAlign::Center, "Centrar"), (crate::text::TextAlign::Right, "Alinear a la derecha")]
-                        .iter()
-                        .enumerate()
-                {
-                    menu_add(tm, MENU_TEXT_ALIGN + i as u32, label, true);
-                    if style.align == *a {
-                        let _ = CheckMenuItem(tm, MENU_TEXT_ALIGN + i as u32, MF_CHECKED.0);
+                menu_add(tm, MENU_FLIP_H, "Voltear horizontal (espejo)", has);
+                menu_add(tm, MENU_FLIP_V, "Voltear vertical", has);
+                if let Some(it) = &current {
+                    if it.flip_h {
+                        let _ = CheckMenuItem(tm, MENU_FLIP_H, MF_CHECKED.0);
+                    }
+                    if it.flip_v {
+                        let _ = CheckMenuItem(tm, MENU_FLIP_V, MF_CHECKED.0);
                     }
                 }
                 menu_sep(tm);
-                menu_add(tm, MENU_TEXT_FILE, if file.is_some() { "Dejar de leer del archivo" } else { "Leer de un archivo…" }, true);
-                menu_add(tm, MENU_TEXT_BOX, "Tamaño de la caja…", true);
-                menu_sub(menu, tm, "Texto");
-            }
-            menu_add(menu, MENU_RENAME, "Renombrar…", has);
-            if let Some(SourceKind::Web { shutdown, .. }) = &kind {
-                menu_add(menu, MENU_CSS, "CSS personalizado…", true);
-                menu_add(menu, MENU_SHUTDOWN, "Apagar cuando no se ve (ahorra memoria)", true);
-                if *shutdown {
-                    let _ = CheckMenuItem(menu, MENU_SHUTDOWN, MF_CHECKED.0);
+                menu_add(tm, MENU_TURN_RESET, "Quitar giro y volteo", turned);
+                menu_sub(menu, tm, "Girar y voltear");
+                let filters = current.as_ref().map(|it| it.filters.clone()).unwrap_or_default();
+                let fm = CreatePopupMenu().unwrap_or_default();
+                menu_add(fm, MENU_FILTER_COLOR, "Brillo, contraste, saturación y gamma…", has);
+                menu_add(fm, MENU_FILTER_CHROMA, "Croma (quitar el fondo de color)", has);
+                if filters.chroma.is_some() {
+                    let _ = CheckMenuItem(fm, MENU_FILTER_CHROMA, MF_CHECKED.0);
                 }
-            }
-            menu_sep(menu);
-            menu_add(menu, MENU_UP, "Subir", has);
-            menu_add(menu, MENU_DOWN, "Bajar", has);
-            menu_add(menu, MENU_TOP, "Arriba del todo", has);
-            menu_add(menu, MENU_BOTTOM, "Abajo del todo", has);
-            menu_sep(menu);
-            menu_add(menu, MENU_FIT, "Ajustar al lienzo", has);
-            menu_add(menu, MENU_NATIVE, "Tamaño original", has);
-            menu_add(menu, MENU_CROP, "Recortar…", has);
-            let turned = current.as_ref().is_some_and(|it| it.rotation != 0.0 || it.flip_h || it.flip_v);
-            let tm = CreatePopupMenu().unwrap_or_default();
-            menu_add(tm, MENU_ROT_RIGHT, "Girar 90° a la derecha", has);
-            menu_add(tm, MENU_ROT_LEFT, "Girar 90° a la izquierda", has);
-            menu_add(tm, MENU_ROT_180, "Girar 180°", has);
-            menu_add(tm, MENU_ROT_ANY, "Girar…", has);
-            menu_sep(tm);
-            menu_add(tm, MENU_FLIP_H, "Voltear horizontal (espejo)", has);
-            menu_add(tm, MENU_FLIP_V, "Voltear vertical", has);
-            if let Some(it) = &current {
-                if it.flip_h {
-                    let _ = CheckMenuItem(tm, MENU_FLIP_H, MF_CHECKED.0);
+                menu_add(fm, MENU_FILTER_CHROMA_COLOR, "Color del croma…", filters.chroma.is_some());
+                menu_add(fm, MENU_FILTER_CHROMA_TUNE, "Ajustar croma…", filters.chroma.is_some());
+                menu_sep(fm);
+                menu_add(fm, MENU_FILTER_MASK, if filters.mask.is_some() { "Cambiar la máscara de imagen…" } else { "Máscara de imagen (cámara redonda, marcos)…" }, has);
+                menu_add(fm, MENU_FILTER_MASK_LUMA, "Máscara: usar el brillo en vez de la transparencia", filters.mask.is_some());
+                if filters.mask.as_ref().is_some_and(|m| m.luma) {
+                    let _ = CheckMenuItem(fm, MENU_FILTER_MASK_LUMA, MF_CHECKED.0);
                 }
-                if it.flip_v {
-                    let _ = CheckMenuItem(tm, MENU_FLIP_V, MF_CHECKED.0);
+                menu_add(fm, MENU_FILTER_MASK_OFF, "Quitar la máscara", filters.mask.is_some());
+                menu_sep(fm);
+                let scroll = filters.scroll.map(|s| format!(" ({}, {} px/s)", s.x, s.y)).unwrap_or_default();
+                menu_add(fm, MENU_FILTER_SCROLL, &format!("Desplazamiento (rótulo que corre)…{scroll}"), has);
+                menu_sep(fm);
+                let blur = if filters.blur > 0.0 { format!(" ({} px)", filters.blur) } else { String::new() };
+                menu_add(fm, MENU_FILTER_BLUR, &format!("Desenfoque…{blur}"), has);
+                let sharpen = if filters.sharpen > 0.0 { format!(" ({})", filters.sharpen) } else { String::new() };
+                menu_add(fm, MENU_FILTER_SHARPEN, &format!("Nitidez…{sharpen}"), has);
+                let lut_name = filters.lut.as_ref().and_then(|l| std::path::Path::new(&l.path).file_name()).map(|n| format!(" ({})", n.to_string_lossy())).unwrap_or_default();
+                menu_add(fm, MENU_FILTER_LUT, &format!("Tabla de color (LUT .cube o .png)…{lut_name}"), has);
+                menu_add(fm, MENU_FILTER_LUT_AMOUNT, "Intensidad de la LUT…", filters.lut.is_some());
+                menu_add(fm, MENU_FILTER_LUT_OFF, "Quitar la LUT", filters.lut.is_some());
+                menu_sep(fm);
+                menu_add(fm, MENU_FILTER_RESET, "Quitar filtros", !filters.is_neutral());
+                menu_sub(menu, fm, if filters.is_neutral() { "Filtros" } else { "Filtros (activos)" });
+                let delay = current.as_ref().and_then(|it| cfg.sources.iter().find(|s| s.name == it.source)).map_or(0, |s| s.delay_ms);
+                let delay_txt = if delay > 0 { format!(" ({delay} ms)") } else { String::new() };
+                menu_add(menu, MENU_VIDEO_DELAY, &format!("Retraso de la imagen…{delay_txt}"), has);
+                let fade = current.as_ref().map_or(0, |it| it.fade_ms);
+                let fade_txt = if fade > 0 { format!(" ({fade} ms)") } else { String::new() };
+                menu_add(menu, MENU_ITEM_FADE, &format!("Fundido al mostrar u ocultar…{fade_txt}"), has);
+                menu_sep(menu);
+                let is_group = current.as_ref().is_some_and(|it| editor::is_group_item(&cfg, it));
+                menu_add(
+                    menu,
+                    MENU_GROUP,
+                    &if group_indices.len() > 1 { format!("Agrupar las {} seleccionadas", group_indices.len()) } else { "Agrupar (elige varias con Ctrl + clic)".to_owned() },
+                    group_indices.len() > 1,
+                );
+                if is_group {
+                    menu_add(menu, MENU_GROUP_EDIT, "Editar el grupo", true);
+                    menu_add(menu, MENU_UNGROUP, "Desagrupar", true);
                 }
+                menu_sep(menu);
+                menu_add(menu, MENU_REMOVE, "Quitar de la escena", has);
+                popup(self.hwnd, menu, at)
             }
-            menu_sep(tm);
-            menu_add(tm, MENU_TURN_RESET, "Quitar giro y volteo", turned);
-            menu_sub(menu, tm, "Girar y voltear");
-            let filters = current.as_ref().map(|it| it.filters.clone()).unwrap_or_default();
-            let fm = CreatePopupMenu().unwrap_or_default();
-            menu_add(fm, MENU_FILTER_COLOR, "Brillo, contraste, saturación y gamma…", has);
-            menu_add(fm, MENU_FILTER_CHROMA, "Croma (quitar el fondo de color)", has);
-            if filters.chroma.is_some() {
-                let _ = CheckMenuItem(fm, MENU_FILTER_CHROMA, MF_CHECKED.0);
-            }
-            menu_add(fm, MENU_FILTER_CHROMA_COLOR, "Color del croma…", filters.chroma.is_some());
-            menu_add(fm, MENU_FILTER_CHROMA_TUNE, "Ajustar croma…", filters.chroma.is_some());
-            menu_sep(fm);
-            menu_add(fm, MENU_FILTER_MASK, if filters.mask.is_some() { "Cambiar la máscara de imagen…" } else { "Máscara de imagen (cámara redonda, marcos)…" }, has);
-            menu_add(fm, MENU_FILTER_MASK_LUMA, "Máscara: usar el brillo en vez de la transparencia", filters.mask.is_some());
-            if filters.mask.as_ref().is_some_and(|m| m.luma) {
-                let _ = CheckMenuItem(fm, MENU_FILTER_MASK_LUMA, MF_CHECKED.0);
-            }
-            menu_add(fm, MENU_FILTER_MASK_OFF, "Quitar la máscara", filters.mask.is_some());
-            menu_sep(fm);
-            let scroll = filters.scroll.map(|s| format!(" ({}, {} px/s)", s.x, s.y)).unwrap_or_default();
-            menu_add(fm, MENU_FILTER_SCROLL, &format!("Desplazamiento (rótulo que corre)…{scroll}"), has);
-            menu_sep(fm);
-            let blur = if filters.blur > 0.0 { format!(" ({} px)", filters.blur) } else { String::new() };
-            menu_add(fm, MENU_FILTER_BLUR, &format!("Desenfoque…{blur}"), has);
-            let sharpen = if filters.sharpen > 0.0 { format!(" ({})", filters.sharpen) } else { String::new() };
-            menu_add(fm, MENU_FILTER_SHARPEN, &format!("Nitidez…{sharpen}"), has);
-            let lut_name = filters.lut.as_ref().and_then(|l| std::path::Path::new(&l.path).file_name()).map(|n| format!(" ({})", n.to_string_lossy())).unwrap_or_default();
-            menu_add(fm, MENU_FILTER_LUT, &format!("Tabla de color (LUT .cube o .png)…{lut_name}"), has);
-            menu_add(fm, MENU_FILTER_LUT_AMOUNT, "Intensidad de la LUT…", filters.lut.is_some());
-            menu_add(fm, MENU_FILTER_LUT_OFF, "Quitar la LUT", filters.lut.is_some());
-            menu_sep(fm);
-            menu_add(fm, MENU_FILTER_RESET, "Quitar filtros", !filters.is_neutral());
-            menu_sub(menu, fm, if filters.is_neutral() { "Filtros" } else { "Filtros (activos)" });
-            let delay = current.as_ref().and_then(|it| cfg.sources.iter().find(|s| s.name == it.source)).map_or(0, |s| s.delay_ms);
-            let delay_txt = if delay > 0 { format!(" ({delay} ms)") } else { String::new() };
-            menu_add(menu, MENU_VIDEO_DELAY, &format!("Retraso de la imagen…{delay_txt}"), has);
-            let fade = current.as_ref().map_or(0, |it| it.fade_ms);
-            let fade_txt = if fade > 0 { format!(" ({fade} ms)") } else { String::new() };
-            menu_add(menu, MENU_ITEM_FADE, &format!("Fundido al mostrar u ocultar…{fade_txt}"), has);
-            menu_sep(menu);
-            let is_group = current.as_ref().is_some_and(|it| editor::is_group_item(&cfg, it));
-            menu_add(
-                menu,
-                MENU_GROUP,
-                &if group_indices.len() > 1 { format!("Agrupar las {} seleccionadas", group_indices.len()) } else { "Agrupar (elige varias con Ctrl + clic)".to_owned() },
-                group_indices.len() > 1,
-            );
-            if is_group {
-                menu_add(menu, MENU_GROUP_EDIT, "Editar el grupo", true);
-                menu_add(menu, MENU_UNGROUP, "Desagrupar", true);
-            }
-            menu_sep(menu);
-            menu_add(menu, MENU_REMOVE, "Quitar de la escena", has);
-            popup(self.hwnd, menu, at)
         };
         if cmd == 0 {
             return;

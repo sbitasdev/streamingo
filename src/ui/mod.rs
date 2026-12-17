@@ -128,6 +128,8 @@ struct App {
     split_drag: Option<Split>,
     /// Panel que se está arrastrando por su título.
     panel_drag: Option<PanelDrag>,
+    /// Botón de cabecera con el ratón encima (se pinta más claro).
+    hot_button: Cell<Option<(Panel, panels::HeaderButton)>>,
     /// Ancho de la lista de chat con el que se calcularon los altos de sus líneas.
     chat_w: Cell<i32>,
     /// Línea de chat que se está añadiendo (para WM_MEASUREITEM).
@@ -358,6 +360,23 @@ impl App {
         }
     }
 
+    /// Cambia el botón resaltado y repinta solo si cambia. Al entrar en uno se pide aviso
+    /// de cuándo sale el ratón de la ventana, para no dejarlo resaltado.
+    fn set_hot_button(&self, hot: Option<(Panel, panels::HeaderButton)>) {
+        if self.hot_button.get() == hot {
+            return;
+        }
+        self.hot_button.set(hot);
+        unsafe {
+            if hot.is_some() {
+                use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+                let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
+                let _ = TrackMouseEvent(&mut t);
+            }
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
     fn paint(&self) {
         let mut ps = PAINTSTRUCT::default();
         let hdc = unsafe { BeginPaint(self.hwnd, &mut ps) };
@@ -368,7 +387,7 @@ impl App {
             (Some(_), Some(_)) => "Twitch + Kick",
             (Some(_), None) => "Twitch",
             (None, Some(_)) => "Kick",
-            (None, None) => "clic derecho para poner tus canales",
+            (None, None) => "pon tus canales en ⋯",
         };
         let dests: Vec<&str> = cfg.destinations.iter().filter(|d| d.enabled).map(|d| d.name.as_str()).collect();
         let dest_hint = if dests.is_empty() { "ningún destino activo".to_owned() } else { format!("a {}", dests.join(" · ")) };
@@ -379,13 +398,16 @@ impl App {
             theme::round(dc, self.preview_rect(&geo), 2, theme::PREVIEW_BG, Some(theme::BORDER));
             for (panel, r) in &geo.panels {
                 let hint = match panel {
-                    Panel::Scenes => "clic derecho para editar",
-                    Panel::Sources => "arrastra · Alt recorta · clic derecho",
+                    Panel::Scenes => "",
+                    Panel::Sources => "arrastra · Alt recorta",
                     Panel::Chat => chat_hint,
                     Panel::Mixer => &mixer_hint,
                     Panel::Controls => &dest_hint,
                 };
-                theme::card(dc, *r, panel.title(), hint);
+                let hot = self.hot_button.get();
+                let buttons: Vec<(char, bool)> =
+                    panel.buttons().iter().map(|b| (if *b == panels::HeaderButton::Add { theme::ICON_ADD } else { theme::ICON_MORE }, hot == Some((*panel, *b)))).collect();
+                theme::card(dc, *r, panel.title(), hint, &buttons);
             }
             theme::fill(dc, RECT { top: geo.status.top - self.px(4), ..geo.status }, theme::STATUS_BG);
             theme::fill(dc, RECT { top: geo.status.top - self.px(4), bottom: geo.status.top - self.px(3), ..geo.status }, theme::BORDER);
@@ -500,7 +522,7 @@ impl App {
                     unsafe {
                         let _ = GetCursorPos(&mut pt);
                     }
-                    self.audio_menu((id - ID_AUDIO_LABEL) as usize, (pt.x, pt.y));
+                    self.audio_menu((id - ID_AUDIO_LABEL) as usize, (pt.x, pt.y), false);
                 }
                 _ if (ID_AUDIO_MUTE..ID_AUDIO_MUTE + 100).contains(&id) => {
                     let i = (id - ID_AUDIO_MUTE) as usize;
@@ -704,6 +726,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 let Some(a) = app(hwnd) else { return DefWindowProcW(hwnd, msg, wparam, lparam) };
                 let cursor = match a.split_drag.or_else(|| a.split_at(pt.x, pt.y)) {
                     Some(s) => Some(if s.vertical() { IDC_SIZEWE } else { IDC_SIZENS }),
+                    None if a.panel_drag.is_none() && a.header_button_at(pt.x, pt.y).is_some() => Some(IDC_HAND),
                     None if a.panel_drag.as_ref().is_some_and(|d| d.active) || a.header_at(pt.x, pt.y).is_some() => Some(IDC_SIZEALL),
                     None => None,
                 };
@@ -718,7 +741,9 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             WM_LBUTTONDOWN => {
                 let (x, y) = ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32);
                 if let Some(a) = app(hwnd) {
-                    if let Some(s) = a.split_at(x, y) {
+                    if let Some((panel, button, r)) = a.header_button_at(x, y) {
+                        a.header_button(panel, button, r);
+                    } else if let Some(s) = a.split_at(x, y) {
                         a.split_drag = Some(s);
                         SetCapture(hwnd);
                         let _ = InvalidateRect(Some(hwnd), None, false);
@@ -737,6 +762,13 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                     } else if a.panel_drag.is_some() {
                         a.drag_panel(x, y);
                     }
+                    a.set_hot_button(a.header_button_at(x, y).map(|(p, b, _)| (p, b)));
+                }
+                LRESULT(0)
+            }
+            WM_MOUSELEAVE => {
+                if let Some(a) = app(hwnd) {
+                    a.set_hot_button(None);
                 }
                 LRESULT(0)
             }
@@ -805,9 +837,9 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                     };
                     let from = HWND(wparam.0 as *mut _);
                     if from == item(hwnd, ID_SOURCES) {
-                        a.source_menu(at, keyboard);
+                        a.source_menu(at, keyboard, false);
                     } else if from == item(hwnd, ID_SCENES) {
-                        a.scene_menu(at, keyboard);
+                        a.scene_menu(at, keyboard, false);
                     } else if from == item(hwnd, ID_STREAM) || from == item(hwnd, ID_RECORD) {
                         let action = if from == item(hwnd, ID_STREAM) { crate::hotkeys::HotkeyAction::ToggleStream } else { crate::hotkeys::HotkeyAction::ToggleRecord };
                         a.hotkey_menu(action, at);
@@ -816,7 +848,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                     } else if a.preview.as_ref().is_some_and(|p| p.hwnd == from) {
                         a.preview_menu(at);
                     } else if let Some(i) = (0..a.audio_rows as i32).find(|i| from == item(hwnd, ID_AUDIO_LABEL + i)) {
-                        a.audio_menu(i as usize, at);
+                        a.audio_menu(i as usize, at, false);
                     } else if from == hwnd {
                         // Clic derecho en el título de un panel (o en el fondo): el menú de paneles.
                         let mut pt = POINT { x: at.0, y: at.1 };
@@ -999,6 +1031,7 @@ pub fn run() -> Result<()> {
         ui: UiLayout::load(),
         split_drag: None,
         panel_drag: None,
+        hot_button: Cell::new(None),
         chat_w: Cell::new(0),
         chat_pending: RefCell::new(String::new()),
         mixer_hidden: Cell::new(0),

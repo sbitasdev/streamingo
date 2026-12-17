@@ -17,6 +17,13 @@ pub enum Panel {
     Controls,
 }
 
+/// Botones de la cabecera de un panel: «+» para añadir y «⋯» para el resto de opciones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeaderButton {
+    Add,
+    More,
+}
+
 pub const ALL: [Panel; 5] = [Panel::Scenes, Panel::Sources, Panel::Chat, Panel::Mixer, Panel::Controls];
 
 impl Panel {
@@ -38,6 +45,15 @@ impl Panel {
             Panel::Chat => "Chat",
             Panel::Mixer => "Mezclador",
             Panel::Controls => "Emisión (botones)",
+        }
+    }
+
+    /// Botones de su cabecera, de izquierda a derecha.
+    pub fn buttons(self) -> &'static [HeaderButton] {
+        match self {
+            Panel::Scenes | Panel::Sources => &[HeaderButton::Add, HeaderButton::More],
+            Panel::Mixer => &[HeaderButton::Add],
+            Panel::Chat | Panel::Controls => &[HeaderButton::More],
         }
     }
 
