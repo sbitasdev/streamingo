@@ -245,6 +245,26 @@ Twitch Enhanced Broadcasting (varias calidades), un panel web o móvil propio en
 según el juego, clips automáticos de los momentos con más chat y la API de complementos. Se priorizan según lo que pidan
 los testers de la beta.
 
+**Pedido por el dueño y hecho (2026-12-17):**
+- ✅ **Escenas automáticas** (menú de escenas → «Escenas automáticas»): «al abrir este programa, pon esta escena» y una
+  escena de vuelta al cerrarlos. Si coinciden varias gana el programa abierto más tarde (el juego, que arranca después
+  de su lanzador), y solo se cambia cuando cambia lo abierto: un cambio a mano se respeta. Renombrar o borrar escenas
+  actualiza las reglas. *Probado* con `noobs run` y un `ping` oculto como «juego»: a la escena B al abrirse y de vuelta
+  6 s después, al cerrarse. Falta verlo con el LoL de verdad.
+- ✅ **Música fuera del VOD de Twitch**: cada entrada de audio puede ir «Solo en directo». El mezclador hace dos mezclas;
+  la que no la lleva se codifica aparte y va a Twitch como pista 1 de Enhanced RTMP (lo mismo que la «pista VOD de
+  Twitch» de OBS: `ExHeader|Multitrack`, `mp4a`, pista 1), solo a destinos de Twitch; la grabación y la repetición
+  usan esa mezcla (opción en Ajustes, activada de serie). *Probado:* el receptor local recibe las dos pistas (572
+  frames cada una, la cabecera del VOD antes que la del vídeo) y un destino que no es Twitch no recibe la segunda; la
+  grabación sin la música da −12,0 dBFS (solo el sonido web) frente a −8,4 dBFS con el tono. **Falta comprobar en
+  Twitch** que el VOD sale sin la música (necesita un directo real con los VOD activados).
+- ✅ **La misma escena en horizontal y vertical**: «Crear su versión vertical (9:16)» en el menú de una escena crea una
+  vertical con la horizontal dentro y emparejada: al poner la horizontal (a mano, con atajo, deck o escena automática)
+  sale también su versión vertical en los destinos «9:16». Una vertical se puede emparejar con cualquier horizontal.
+  Y **grabar también en vertical** (Ajustes): a la vez, en «… (vertical).mp4». *Probado:* grabación horizontal y
+  vertical a la vez, emitiendo en vertical, 720 frames en 12 s en cada una (1920×1080 y 1080×1920), audio entero.
+  Arreglado de paso: el nombre con «:» creaba un archivo vacío en Windows, y `config.json` con BOM se rechazaba.
+
 ## Cómo se reparte el trabajo
 
 | Línea de trabajo | Sesión | Archivos |
