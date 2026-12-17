@@ -27,6 +27,13 @@ pub struct Config {
     /// grabación y la repetición no se retrasan.
     #[serde(skip_serializing_if = "is_zero")]
     pub stream_delay_secs: u32,
+    /// La colección de escenas activa (ver `collections.rs`).
+    #[serde(default = "default_collection")]
+    pub collection: String,
+}
+
+fn default_collection() -> String {
+    crate::collections::DEFAULT.to_owned()
 }
 
 /// Escenas automáticas (ver `autoscene.rs`).
@@ -468,6 +475,7 @@ impl Default for Config {
             vertical: VerticalSettings::default(),
             auto_scenes: AutoScenes::default(),
             stream_delay_secs: 0,
+            collection: default_collection(),
         }
     }
 }

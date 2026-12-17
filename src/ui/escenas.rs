@@ -19,6 +19,11 @@ const MENU_TRANS_KIND: u32 = 2200;
 const MENU_TRANS_DIR: u32 = 2210;
 const MENU_STUDIO_HOTKEY: u32 = 2222;
 const MENU_STINGER: u32 = 2223;
+// Colecciones de escenas.
+const MENU_COL_NEW: u32 = 2590;
+const MENU_COL_COPY: u32 = 2591;
+const MENU_COL_FOLDER: u32 = 2592;
+const MENU_COL_PICK: u32 = 2600; // 2600–2699
 // Escenas automáticas.
 const MENU_AUTO_ON: u32 = 2300;
 const MENU_AUTO_ADD: u32 = 2301;
@@ -144,6 +149,23 @@ impl App {
             let title = if auto.enabled { format!("Escenas automáticas ({})", auto.rules.len()) } else { "Escenas automáticas".to_owned() };
             menu_sub(menu, am, &title);
             menu_sep(menu);
+            let cm = CreatePopupMenu().unwrap_or_default();
+            let mut names = crate::collections::list_in(&crate::collections::dir());
+            if !names.contains(&cfg.collection) {
+                names.push(cfg.collection.clone());
+                names.sort_by_key(|n| n.to_lowercase());
+            }
+            for (i, n) in names.iter().enumerate().take(100) {
+                menu_add(cm, MENU_COL_PICK + i as u32, n, true);
+                if *n == cfg.collection {
+                    let _ = CheckMenuItem(cm, MENU_COL_PICK + i as u32, MF_CHECKED.0);
+                }
+            }
+            menu_sep(cm);
+            menu_add(cm, MENU_COL_NEW, "Nueva colección vacía…", true);
+            menu_add(cm, MENU_COL_COPY, "Guardar una copia como…", true);
+            menu_add(cm, MENU_COL_FOLDER, "Abrir la carpeta de colecciones", true);
+            menu_sub(menu, cm, &format!("Colección: {}", cfg.collection));
             menu_add(menu, MENU_SCENE_IMPORT, "Importar de OBS…", crate::obs_import::current().is_some());
             popup(self.hwnd, menu, at)
         };
@@ -256,6 +278,39 @@ impl App {
                 MENU_STUDIO_GO => self.engine.studio_transition()?,
                 MENU_STUDIO_HOTKEY => self.ask_hotkey(crate::hotkeys::HotkeyAction::Transition)?,
                 MENU_STINGER => self.ask_stinger()?,
+                MENU_COL_FOLDER => {
+                    let d = crate::collections::dir();
+                    std::fs::create_dir_all(&d)?;
+                    unsafe { ShellExecuteW(Some(self.hwnd), w!("open"), &wide(&d.display().to_string()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+                }
+                MENU_COL_COPY => {
+                    let Some(name) = self.ask("Colección", "Nombre de la copia (la actual se queda como está):", &format!("{} (copia)", cfg.collection)) else { return Ok(()) };
+                    let name = crate::collections::check_name(&name)?;
+                    let d = crate::collections::dir();
+                    crate::collections::save_in(&d, &cfg.collection, &crate::collections::Collection::of(&cfg))?;
+                    crate::collections::save_in(&d, &name, &crate::collections::Collection::of(&cfg))?;
+                    self.switch_collection(&name)?;
+                }
+                MENU_COL_NEW => {
+                    let Some(name) = self.ask("Colección", "Nombre de la colección nueva (empieza vacía):", "Nueva") else { return Ok(()) };
+                    let name = crate::collections::check_name(&name)?;
+                    let d = crate::collections::dir();
+                    if crate::collections::list_in(&d).contains(&name) || name == cfg.collection {
+                        anyhow::bail!("ya hay una colección «{name}»");
+                    }
+                    crate::collections::save_in(&d, &name, &crate::collections::Collection::empty())?;
+                    self.switch_collection(&name)?;
+                }
+                c if (MENU_COL_PICK..MENU_COL_PICK + 100).contains(&c) => {
+                    let mut names = crate::collections::list_in(&crate::collections::dir());
+                    if !names.contains(&cfg.collection) {
+                        names.push(cfg.collection.clone());
+                        names.sort_by_key(|n| n.to_lowercase());
+                    }
+                    if let Some(name) = names.get((c - MENU_COL_PICK) as usize).filter(|n| **n != cfg.collection) {
+                        self.switch_collection(name)?;
+                    }
+                }
                 _ if (MENU_TRANS_KIND..MENU_TRANS_KIND + crate::transition::TransitionKind::ALL.len() as u32).contains(&cmd) => {
                     let kind = crate::transition::TransitionKind::ALL[(cmd - MENU_TRANS_KIND) as usize];
                     // Un stinger sin vídeo: se pide antes de elegirlo.
@@ -346,6 +401,24 @@ impl App {
             c if c >= MENU_AUTO_PICK => programs.get((c - MENU_AUTO_PICK) as usize).map(|(e, _)| e.clone()),
             _ => None,
         }
+    }
+
+    /// Cambia a otra colección de escenas (guarda antes la actual).
+    fn switch_collection(&mut self, name: &str) -> Result<()> {
+        if self.engine.is_streaming() || self.engine.is_recording() {
+            anyhow::bail!("termina antes la emisión y la grabación para cambiar de colección");
+        }
+        let cfg = self.engine.config();
+        let next = crate::collections::switch_in(&crate::collections::dir(), &cfg, name)?;
+        self.history.borrow_mut().record(editor::Layout::of(&cfg));
+        self.engine.update_config(|c| *c = next.clone())?;
+        if let Some(p) = &mut self.preview {
+            p.selected = None;
+        }
+        self.refresh_lists();
+        self.rebuild_audio();
+        self.flash(&format!("Colección «{name}»"));
+        Ok(())
     }
 
     /// Elegir el vídeo del stinger, su duración y cuándo cambia la escena.

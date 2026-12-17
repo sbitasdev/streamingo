@@ -13,6 +13,7 @@ mod autoscene;
 mod capture;
 mod chat;
 mod chat_send;
+mod collections;
 mod compositor;
 mod config;
 mod conntest;
