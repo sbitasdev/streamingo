@@ -204,6 +204,14 @@ porque, lanzado desde PowerShell, la salida de una app de ventana se pierde.
     `dist\noobs-X.Y.Z.exe` y `dist\latest.json` (con `NOOBS_DIST_BASE` como base de la url). *Probado* de punta a
     punta con un servidor local: con el hash mal se niega y no toca nada; con el bueno, el actual pasa a
     `noobs.old.exe` y el nuevo ocupa su sitio.
+  - ✅ **Zip portable para la beta (2026-12-17):** `scripts\empaquetar.ps1 X.Y.Z` (lo llama `publicar.ps1`) deja
+    `dist\NoOBS-X.Y.Z.zip` con una carpeta `NoOBS` que lleva `noobs.exe` (2,5 MB comprimido; WebView2 va incrustado,
+    sin DLL) y `LEEME.txt` para los testers: cómo abrirlo pese a SmartScreen, requisitos, dónde están sus datos y
+    qué mandarnos si falla (el informe de sesión y el registro). Avisa si se compiló sin `NOOBS_UPDATE_URL` (ese zip
+    no se actualizaría solo). *Probado* descomprimido fuera del repositorio con una configuración nueva: arranca,
+    dibuja el lienzo y `update --check` dice que no sabe de dónde actualizarse, como debe.
+  - **Decidido por el dueño (2026-12-17):** la beta va **sin firmar** (se decide antes de abrirla al público) y se
+    entrega como **zip portable**, sin instalador.
   - **Decisiones del dueño antes de seguir:** dónde se alojan los binarios (el repositorio es privado: una release de
     GitHub privada no se descarga sin cuenta; opciones: repositorio público solo para releases, o cualquier
     alojamiento estático), si se firma el ejecutable (un certificado de firma de código cuesta dinero al año; sin él,

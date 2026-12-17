@@ -40,10 +40,12 @@ $sha = (Get-FileHash $bin -Algorithm SHA256).Hash.ToLower()
 $base = if ($env:NOOBS_DIST_BASE) { $env:NOOBS_DIST_BASE.TrimEnd('/') } else { 'RELLENAR' }
 $manifest = [ordered]@{ version = $Version; url = "$base/noobs-$Version.exe"; sha256 = $sha } | ConvertTo-Json
 [IO.File]::WriteAllText((Join-Path $dist 'latest.json'), $manifest, $utf8)
+# Y el zip portable para los testers (noobs.exe + LEEME.txt).
+& (Join-Path $PSScriptRoot 'empaquetar.ps1') $Version
 
 git add Cargo.toml Cargo.lock
 git commit -q -m "versión $Version"
 git tag -a "v$Version" -m "NoOBS $Version"
 git push -q origin HEAD --follow-tags
 Write-Host "Publicada v$Version. Los NoOBS instalados la verán en unos minutos (o con: noobs update)."
-Write-Host "Binario en $bin (SHA-256 $sha) y dist\latest.json: súbelos donde apunte NOOBS_UPDATE_URL."
+Write-Host "Binario en $bin (SHA-256 $sha), dist\latest.json y dist\NoOBS-$Version.zip: súbelos donde apunte NOOBS_UPDATE_URL."

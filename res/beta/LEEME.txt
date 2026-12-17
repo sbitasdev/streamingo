@@ -1,0 +1,41 @@
+NoOBS (beta)
+============
+
+Gracias por probar NoOBS. Es un programa para emitir en directo (Twitch, Kick, YouTube…)
+y grabar, pensado para gastar poco: no se instala nada.
+
+EMPEZAR
+1. Descomprime el zip en una carpeta tuya (por ejemplo Documentos\NoOBS). No lo abras
+   desde dentro del zip.
+2. Abre noobs.exe. La primera vez Windows puede avisar de «editor desconocido»
+   (la beta aún no va firmada): pulsa «Más información» y luego «Ejecutar de todas formas».
+3. Sale la ventana «Primeros pasos»: elige dónde emites, pega tu clave de emisión,
+   el micro, la pantalla y la calidad. Si tienes OBS, puedes traer tus escenas tal cual.
+4. Si emites en Twitch, acepta la «prueba de conexión»: son 15 segundos en modo prueba
+   (no sales en directo) y te dice si tu subida aguanta la calidad elegida.
+
+QUÉ HACE FALTA
+- Windows 10 u 11 de 64 bits (no las ediciones «N» sin el paquete multimedia).
+- Una gráfica con codificador de vídeo por hardware: NVIDIA, AMD o Intel de los
+  últimos 10 años. Si NoOBS dice que no encuentra codificador, cuéntanoslo.
+- Las fuentes web (alertas, chat en pantalla) usan WebView2, que ya viene con Windows 11
+  y con Windows 10 actualizado.
+
+TUS DATOS
+- Configuración: %APPDATA%\NoOBS (config.json y copias diarias en «copias»).
+- Las claves de emisión se guardan cifradas con tu usuario de Windows (secrets.bin)
+  y nunca se muestran ni se envían a ningún sitio que no sea tu plataforma.
+- Nada se manda a nadie sin que tú lo hagas: no hay telemetría.
+
+SI ALGO VA MAL (lo que más nos ayuda)
+Al terminar cada emisión, NoOBS guarda un informe de la sesión (fps, cortes, frames
+perdidos, uso de la gráfica y la memoria). La barra de estado dice dónde, y están todos en:
+    %LOCALAPPDATA%\NoOBS\informes
+El registro detallado está en:
+    %LOCALAPPDATA%\NoOBS\logs\noobs.log
+Mándanos el informe de la sesión que falló (y el registro, si puedes) y cuéntanos qué
+estabas haciendo. Pega esas rutas en la barra de direcciones del Explorador para abrirlas.
+
+ACTUALIZAR
+Cuando haya versión nueva, NoOBS lo avisa con un botón «Actualizar». Se descarga sola,
+se comprueba y sustituye a la anterior.
