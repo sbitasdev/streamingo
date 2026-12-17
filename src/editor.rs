@@ -169,6 +169,65 @@ pub fn add_scene(cfg: &mut Config, name: &str, copy_of: Option<&str>) -> Result<
 
 /// Escena vertical nueva con algo dentro para empezar: un fondo oscuro y la escena
 /// horizontal `from` entera, a lo ancho, un poco por encima del centro. Devuelve su nombre.
+/// Qué es cada fila de la lista de escenas (en árbol: una horizontal con versión vertical
+/// sale como grupo con sus dos formatos debajo).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneRowKind {
+    /// Escena sin pareja.
+    Single,
+    /// Cabecera de una pareja: la escena horizontal (al pulsarla sale con su vertical).
+    Group,
+    /// La colocación horizontal de la pareja.
+    Horizontal,
+    /// La colocación vertical de la pareja (la última fila del grupo).
+    Vertical,
+}
+
+/// Una fila de la lista de escenas: la escena que representa y qué es.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneRow {
+    pub scene: String,
+    pub kind: SceneRowKind,
+}
+
+impl SceneRow {
+    /// Lo que se lee en la fila.
+    pub fn label(&self) -> &str {
+        match self.kind {
+            SceneRowKind::Single | SceneRowKind::Group => &self.scene,
+            SceneRowKind::Horizontal => "Horizontal",
+            SceneRowKind::Vertical => "Vertical (9:16)",
+        }
+    }
+}
+
+/// Las filas de la lista de escenas, en el orden de las escenas. Las verticales emparejadas
+/// salen debajo de su horizontal y no sueltas.
+pub fn scene_rows(cfg: &Config) -> Vec<SceneRow> {
+    let paired = |s: &crate::config::Scene| s.vertical && s.pair.as_deref().is_some_and(|h| cfg.scene(h).is_some_and(|hs| !hs.vertical));
+    let mut rows = Vec::new();
+    for s in &cfg.scenes {
+        if paired(s) {
+            continue;
+        }
+        match (!s.vertical).then(|| cfg.paired_vertical(&s.name)).flatten() {
+            Some(v) => {
+                rows.push(SceneRow { scene: s.name.clone(), kind: SceneRowKind::Group });
+                rows.push(SceneRow { scene: s.name.clone(), kind: SceneRowKind::Horizontal });
+                rows.push(SceneRow { scene: v.to_owned(), kind: SceneRowKind::Vertical });
+            }
+            None => rows.push(SceneRow { scene: s.name.clone(), kind: SceneRowKind::Single }),
+        }
+    }
+    rows
+}
+
+/// La fila que va marcada: la de la escena que se edita. De una pareja, su formato (la
+/// cabecera no se marca: pulsarla es lo mismo que pulsar «Horizontal»).
+pub fn selected_row(rows: &[SceneRow], current: &str) -> Option<usize> {
+    rows.iter().position(|r| r.scene == current && r.kind != SceneRowKind::Group)
+}
+
 /// La versión vertical de una escena horizontal: una escena vertical con la horizontal dentro,
 /// emparejada con ella (al poner la horizontal sale también esta en vertical).
 pub fn add_vertical_version(cfg: &mut Config, horizontal: &str) -> Result<String> {
@@ -577,6 +636,36 @@ mod tests {
         assert!(set_pair(&mut c, "Partida", Some("Charla")).is_err());
         delete_scene(&mut c, "Partida").unwrap();
         assert!(c.scene("Charla vertical").unwrap().pair.is_none());
+    }
+
+    #[test]
+    fn lista_de_escenas_en_arbol() {
+        let mut c = cfg();
+        add_scene(&mut c, "Charla", None).unwrap();
+        let suelta = add_vertical_scene(&mut c, "TikTok", None).unwrap();
+        add_vertical_version(&mut c, "Escena").unwrap();
+        let rows = scene_rows(&c);
+        let view: Vec<(&str, SceneRowKind)> = rows.iter().map(|r| (r.label(), r.kind)).collect();
+        assert_eq!(
+            view,
+            vec![
+                ("Escena", SceneRowKind::Group),
+                ("Horizontal", SceneRowKind::Horizontal),
+                ("Vertical (9:16)", SceneRowKind::Vertical),
+                ("Charla", SceneRowKind::Single),
+                (suelta.as_str(), SceneRowKind::Single),
+            ]
+        );
+        // La pareja se queda debajo de su horizontal aunque la vertical esté al final.
+        assert_eq!(rows[2].scene, "Escena (9:16)");
+        // Se marca el formato que se edita, nunca la cabecera.
+        assert_eq!(selected_row(&rows, "Escena"), Some(1));
+        assert_eq!(selected_row(&rows, "Escena (9:16)"), Some(2));
+        assert_eq!(selected_row(&rows, "Charla"), Some(3));
+        // Al soltar la pareja, las dos vuelven a ser escenas sueltas.
+        set_pair(&mut c, "Escena (9:16)", None).unwrap();
+        assert!(scene_rows(&c).iter().all(|r| r.kind == SceneRowKind::Single));
+        assert_eq!(scene_rows(&c).len(), 4);
     }
 
     #[test]

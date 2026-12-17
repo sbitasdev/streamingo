@@ -41,9 +41,10 @@ impl App {
             }
             let r = unsafe { SendMessageW(lb, LB_ITEMFROMPOINT, None, Some(LPARAM(((pt.y as u16 as isize) << 16) | pt.x as u16 as isize))) }.0 as usize;
             // Palabra alta = 1 si el punto cae fuera de los elementos.
-            (r >> 16 == 0 && (r & 0xFFFF) < cfg.scenes.len()).then_some(r & 0xFFFF)
+            (r >> 16 == 0).then_some(r & 0xFFFF)
         };
-        let target = idx.and_then(|i| cfg.scenes.get(i)).map(|s| s.name.clone());
+        // Cada fila es una escena (la cabecera y «Horizontal» de una pareja, su horizontal).
+        let target = idx.and_then(|i| editor::scene_rows(&cfg).get(i).map(|r| r.scene.clone()));
         let has = target.is_some();
         let cmd = unsafe {
             let menu = CreatePopupMenu().unwrap_or_default();

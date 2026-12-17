@@ -313,19 +313,37 @@ impl App {
             }
             ODT_STATIC => theme::draw_status(dis),
             ODT_LISTBOX if dis.itemID != u32::MAX => {
-                let text = list_text(dis.hwndItem, dis.itemID as usize);
                 if dis.CtlID as i32 == ID_SCENES {
-                    let hotkey = self.hotkey_for(&crate::hotkeys::HotkeyAction::Scene { scene: text.clone() });
-                    // Las verticales llevan «9:16» (y un punto la que sale en vertical).
                     let cfg = self.engine.config();
-                    let tag = cfg.is_vertical(&text).then(|| if cfg.vertical_program() == Some(text.as_str()) { "● 9:16" } else { "9:16" });
+                    let rows = editor::scene_rows(&cfg);
+                    let Some(row) = rows.get(dis.itemID as usize) else { return };
+                    use editor::SceneRowKind as K;
+                    // El atajo va en la cabecera (o en la escena suelta); las verticales llevan
+                    // «9:16», y un punto la que sale ahora en vertical.
+                    let hotkey = match row.kind {
+                        K::Horizontal => None,
+                        _ => self.hotkey_for(&crate::hotkeys::HotkeyAction::Scene { scene: row.scene.clone() }),
+                    };
+                    let live_vertical = cfg.vertical_program() == Some(row.scene.as_str());
+                    let tag = match row.kind {
+                        K::Single if cfg.is_vertical(&row.scene) => Some(if live_vertical { "● 9:16" } else { "9:16" }),
+                        K::Vertical if live_vertical => Some("●"),
+                        _ => None,
+                    };
                     let right = match (tag, hotkey.as_deref()) {
                         (Some(t), Some(k)) => Some(format!("{t} · {k}")),
                         (Some(t), None) => Some(t.to_owned()),
                         (None, k) => k.map(str::to_owned),
                     };
-                    theme::draw_scene(dis, &text, right.as_deref());
+                    let depth = match row.kind {
+                        K::Horizontal => theme::SceneDepth::Child { last: false },
+                        K::Vertical => theme::SceneDepth::Child { last: true },
+                        K::Group => theme::SceneDepth::Group,
+                        K::Single => theme::SceneDepth::Top,
+                    };
+                    theme::draw_scene(dis, row.label(), right.as_deref(), depth);
                 } else {
+                    let text = list_text(dis.hwndItem, dis.itemID as usize);
                     theme::draw_chat(dis, &text);
                 }
             }
@@ -398,12 +416,14 @@ impl App {
         let lv = item(self.hwnd, ID_SOURCES);
         unsafe {
             SendMessageW(scenes, LB_RESETCONTENT, None, None);
-            for (i, s) in cfg.scenes.iter().enumerate() {
-                let t = wide(&s.name);
+            // En árbol: una escena con versión vertical sale con sus dos formatos debajo.
+            let rows = editor::scene_rows(&cfg);
+            for r in &rows {
+                let t = wide(r.label());
                 SendMessageW(scenes, LB_ADDSTRING, None, Some(LPARAM(t.as_ptr() as isize)));
-                if s.name == cfg.current_scene {
-                    SendMessageW(scenes, LB_SETCURSEL, Some(WPARAM(i)), None);
-                }
+            }
+            if let Some(i) = editor::selected_row(&rows, &cfg.current_scene) {
+                SendMessageW(scenes, LB_SETCURSEL, Some(WPARAM(i)), None);
             }
             SendMessageW(lv, LVM_DELETEALLITEMS, None, None);
             if let Some(scene) = cfg.scene(&cfg.current_scene) {
@@ -433,10 +453,14 @@ impl App {
             match id {
                 ID_SCENES if code == LBN_SELCHANGE => {
                     let sel = unsafe { SendMessageW(item(self.hwnd, ID_SCENES), LB_GETCURSEL, None, None) }.0;
-                    if let Some(s) = engine.config().scenes.get(sel as usize) {
-                        engine.set_scene(&s.name)?;
+                    if let Some(r) = editor::scene_rows(&engine.config()).get(sel as usize) {
+                        engine.set_scene(&r.scene)?;
                         if let Some(p) = &mut self.preview {
                             p.selected = None;
+                        }
+                        // La cabecera de una pareja no se queda marcada: pasa a «Horizontal».
+                        if r.kind == editor::SceneRowKind::Group {
+                            self.refresh_lists();
                         }
                     }
                 }

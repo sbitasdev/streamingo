@@ -766,11 +766,32 @@ pub fn draw_status(dis: &DRAWITEMSTRUCT) {
 // ------------------------------------------------------------------ lista de escenas
 
 /// Fila de la lista de escenas: la actual resaltada con el color de acento.
-pub fn draw_scene(dis: &DRAWITEMSTRUCT, name: &str, hotkey: Option<&str>) {
-    let selected = dis.itemState.0 & ODS_SELECTED.0 != 0;
+/// Dónde va una fila en el árbol de escenas.
+#[derive(Clone, Copy, PartialEq)]
+pub enum SceneDepth {
+    /// Escena suelta.
+    Top,
+    /// Cabecera de una escena con sus dos formatos.
+    Group,
+    /// Uno de los formatos, debajo de la cabecera (`last`: el último, que cierra la rama).
+    Child { last: bool },
+}
+
+pub fn draw_scene(dis: &DRAWITEMSTRUCT, name: &str, hotkey: Option<&str>, depth: SceneDepth) {
+    // La cabecera de un grupo no se marca nunca: pulsarla lleva a su formato horizontal.
+    let selected = dis.itemState.0 & ODS_SELECTED.0 != 0 && depth != SceneDepth::Group;
     let f = fonts();
     buffered(dis.hDC, dis.rcItem, |hdc, r| {
         fill(hdc, r, PANEL);
+        let indent = if let SceneDepth::Child { last } = depth {
+            // Rama del árbol: «├» o «└» delante del formato.
+            let glyph = RECT { left: r.left + px(16), right: r.left + px(34), ..r };
+            text(hdc, if last { "└" } else { "├" }, glyph, f.text, MUTED, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+            px(26)
+        } else {
+            0
+        };
+        let r = RECT { left: r.left + indent, ..r };
         let inner = RECT { left: r.left + px(2), top: r.top + px(2), right: r.right - px(2), bottom: r.bottom - px(2) };
         if selected {
             round(hdc, inner, px(6), ACCENT_DIM, None);
@@ -782,7 +803,13 @@ pub fn draw_scene(dis: &DRAWITEMSTRUCT, name: &str, hotkey: Option<&str>) {
             text(hdc, k, tr, f.small, MUTED, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
             tr.right -= kw + px(10);
         }
-        text(hdc, name, tr, if selected { f.bold } else { f.text }, if selected { WHITE } else { TEXT }, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+        let font = if selected || depth == SceneDepth::Group { f.bold } else { f.text };
+        let color = match (selected, depth) {
+            (true, _) => WHITE,
+            (false, SceneDepth::Child { .. }) => MUTED,
+            _ => TEXT,
+        };
+        text(hdc, name, tr, font, color, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
     });
 }
 
