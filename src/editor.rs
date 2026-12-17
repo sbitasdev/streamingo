@@ -70,6 +70,7 @@ fn new_item(source: &str, rect: (f32, f32, f32, f32)) -> SceneItem {
         rotation: 0.0,
         flip_h: false,
         flip_v: false,
+        fade_ms: 0,
     }
 }
 
@@ -284,6 +285,7 @@ pub fn add_vertical_scene(cfg: &mut Config, name: &str, from: Option<&str>) -> R
         rotation: 0.0,
         flip_h: false,
         flip_v: false,
+        fade_ms: 0,
     };
     let bg = unique_name(cfg.sources.iter().map(|s| s.name.as_str()), "Fondo vertical");
     cfg.sources.push(SourceConfig { name: bg.clone(), kind: crate::config::SourceKind::Color { bgra: [16, 12, 10, 255] }, delay_ms: 0 });

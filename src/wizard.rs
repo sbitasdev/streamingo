@@ -145,6 +145,7 @@ impl Choices {
                 rotation: 0.0,
                 flip_h: false,
                 flip_v: false,
+                fade_ms: 0,
             }],
             vertical: false,
             pair: None,

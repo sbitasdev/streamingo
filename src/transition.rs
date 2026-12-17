@@ -4,6 +4,7 @@
 //! el motor congela el último frame de la escena anterior y dibuja las capas.
 
 use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -141,6 +142,20 @@ pub fn layers(kind: TransitionKind, dir: Direction, p: f32, w: f32, h: f32) -> V
     }
 }
 
+/// Fundido de un elemento al mostrarlo u ocultarlo: cuánto se ve (0–1). `state` recuerda si
+/// estaba visible y desde cuándo; la primera vez se toma como ya asentado (sin fundido al abrir).
+pub fn item_fade(state: &mut Option<(bool, Instant)>, visible: bool, fade_ms: u32, now: Instant) -> f32 {
+    let (was, since) = *state.get_or_insert((visible, now.checked_sub(Duration::from_secs(3600)).unwrap_or(now)));
+    let since = if was != visible {
+        *state = Some((visible, now));
+        now
+    } else {
+        since
+    };
+    let t = if fade_ms == 0 { 1.0 } else { (now.duration_since(since).as_secs_f32() * 1000.0 / fade_ms as f32).min(1.0) };
+    if visible { t } else { 1.0 - t }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,5 +190,26 @@ mod tests {
         assert_eq!(TransitionKind::from_obs_kind("obs_stinger_transition"), None);
         let v: crate::transition::TransitionKind = serde_json::from_str("\"swipe\"").unwrap();
         assert_eq!(v, TransitionKind::Swipe);
+    }
+
+    #[test]
+    fn fundido_al_mostrar_y_ocultar() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut st = None;
+        // La primera vez, sin fundido.
+        assert_eq!(item_fade(&mut st, true, 400, ms(0)), 1.0);
+        // Se oculta: baja en 400 ms y se queda en 0.
+        assert_eq!(item_fade(&mut st, false, 400, ms(1000)), 1.0);
+        assert!((item_fade(&mut st, false, 400, ms(1200)) - 0.5).abs() < 0.01);
+        assert_eq!(item_fade(&mut st, false, 400, ms(1500)), 0.0);
+        // Se muestra: sube igual.
+        assert_eq!(item_fade(&mut st, true, 400, ms(2000)), 0.0);
+        assert!((item_fade(&mut st, true, 400, ms(2100)) - 0.25).abs() < 0.01);
+        assert_eq!(item_fade(&mut st, true, 400, ms(2600)), 1.0);
+        // Sin fundido: de golpe.
+        let mut st = None;
+        assert_eq!(item_fade(&mut st, true, 0, ms(0)), 1.0);
+        assert_eq!(item_fade(&mut st, false, 0, ms(1)), 0.0);
     }
 }

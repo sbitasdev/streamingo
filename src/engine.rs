@@ -241,6 +241,8 @@ struct Inner {
     opened_kinds: Mutex<HashMap<String, SourceKind>>,
     /// Retardo de la imagen aplicado a cada fuente abierta (ver `sources::Delayed`).
     video_delays: Mutex<HashMap<String, u32>>,
+    /// Fundido al mostrar u ocultar: si estaba visible y desde cuándo, por (escena, fuente, posición).
+    item_fades: Mutex<HashMap<(String, String, usize), (bool, Instant)>>,
     /// Búfer de audio de cada fuente multimedia (por nombre): lo llena la fuente y lo lee el
     /// mezclador como una entrada más. Existe aunque la fuente esté cerrada.
     media_audio: Mutex<HashMap<String, Arc<audio::SourceBuffer>>>,
@@ -313,6 +315,7 @@ impl Engine {
             source_errors: Mutex::new(HashMap::new()),
             opened_kinds: Mutex::new(HashMap::new()),
             video_delays: Mutex::new(HashMap::new()),
+            item_fades: Mutex::new(HashMap::new()),
             media_audio: Mutex::new(HashMap::new()),
             masks: Mutex::new(HashMap::new()),
             luts: Mutex::new(HashMap::new()),
@@ -1353,7 +1356,7 @@ impl Inner {
             let Some(src) = sources.get(&it.source) else { continue };
             let Some((texture, frame_id)) = src.frame() else { continue };
             if let Some(h) = hasher.as_deref_mut() {
-                (it.source.as_str(), frame_id).hash(h);
+                (it.source.as_str(), frame_id, it.opacity.to_bits()).hash(h);
                 if it.filters.scroll.is_some() {
                     time.to_bits().hash(h); // corre: se redibuja cada frame
                 }
@@ -1373,7 +1376,27 @@ impl Inner {
         let Some(s) = cfg.scene(scene) else { return };
         let (cw, ch) = cfg.canvas_of(scene);
         let canvas = (cw as f32, ch as f32);
-        for it in s.items.iter().filter(|i| i.visible) {
+        let now = Instant::now();
+        for (idx, it) in s.items.iter().enumerate() {
+            // Visible, oculto o a medio fundido (sigue dibujándose mientras se apaga).
+            let shown = {
+                let mut fades = self.item_fades.lock();
+                let st = fades.entry((scene.to_owned(), it.source.clone(), idx)).or_insert((it.visible, now.checked_sub(Duration::from_secs(3600)).unwrap_or(now)));
+                let mut state = Some(*st);
+                let f = crate::transition::item_fade(&mut state, it.visible, it.fade_ms, now);
+                *st = state.unwrap_or(*st);
+                f
+            };
+            if shown <= 0.0 {
+                continue;
+            }
+            let faded;
+            let it = if shown < 1.0 {
+                faded = SceneItem { opacity: it.opacity * shown, ..it.clone() };
+                &faded
+            } else {
+                it
+            };
             let placed = match parent {
                 Some(p) => crate::editor::nest(p, it, canvas),
                 None => it.clone(),

@@ -228,6 +228,7 @@ impl<'a> Obs<'a> {
                 rotation: turn.rotation.rem_euclid(360.0),
                 flip_h: turn.flip_h,
                 flip_v: turn.flip_v,
+                fade_ms: 0,
             });
         }
         out

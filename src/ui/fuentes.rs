@@ -53,6 +53,7 @@ const MENU_FILTER_SCROLL: u32 = 1528;
 const MENU_FILTER_BLUR: u32 = 1550;
 const MENU_FILTER_SHARPEN: u32 = 1551;
 const MENU_VIDEO_DELAY: u32 = 1560;
+const MENU_ITEM_FADE: u32 = 1561;
 const MENU_FILTER_LUT: u32 = 1552;
 const MENU_FILTER_LUT_AMOUNT: u32 = 1553;
 const MENU_FILTER_LUT_OFF: u32 = 1554;
@@ -291,6 +292,9 @@ impl App {
             let delay = current.as_ref().and_then(|it| cfg.sources.iter().find(|s| s.name == it.source)).map_or(0, |s| s.delay_ms);
             let delay_txt = if delay > 0 { format!(" ({delay} ms)") } else { String::new() };
             menu_add(menu, MENU_VIDEO_DELAY, &format!("Retraso de la imagen…{delay_txt}"), has);
+            let fade = current.as_ref().map_or(0, |it| it.fade_ms);
+            let fade_txt = if fade > 0 { format!(" ({fade} ms)") } else { String::new() };
+            menu_add(menu, MENU_ITEM_FADE, &format!("Fundido al mostrar u ocultar…{fade_txt}"), has);
             menu_sep(menu);
             menu_add(menu, MENU_REMOVE, "Quitar de la escena", has);
             popup(self.hwnd, menu, at)
@@ -613,6 +617,20 @@ impl App {
                     })?;
                 }
                 MENU_CSS => self.edit_css(&current.clone().unwrap().source)?,
+                MENU_ITEM_FADE => {
+                    let i = index.unwrap();
+                    let it = current.clone().unwrap();
+                    let label = format!("Fundido de «{}» al mostrarla u ocultarla, en milisegundos (0 = de golpe; 300–600 queda suave):", it.source);
+                    let Some(v) = self.ask("Fundido", &label, &it.fade_ms.to_string()) else { return Ok(()) };
+                    let ms: u32 = v.trim().trim_end_matches("ms").trim().parse().map_err(|_| anyhow::anyhow!("«{v}» no es un número de milisegundos"))?;
+                    let ms = ms.min(5000);
+                    self.edit(|c| {
+                        if let Some(item) = c.scenes.iter_mut().find(|s| s.name == scene).and_then(|s| s.items.get_mut(i)) {
+                            item.fade_ms = ms;
+                        }
+                        Ok(())
+                    })?;
+                }
                 MENU_VIDEO_DELAY => {
                     let name = current.clone().unwrap().source;
                     let now = self.engine.config().sources.iter().find(|s| s.name == name).map_or(0, |s| s.delay_ms);

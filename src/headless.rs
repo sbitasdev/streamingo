@@ -22,6 +22,9 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut rtmp = Vec::new();
     let mut rtmp_vertical: Vec<String> = Vec::new();
     let mut scene_after = None;
+    // Pruebas: ocultar una fuente de la escena actual a los N s, y capturas del lienzo a los N s.
+    let mut hide: Vec<(String, f64)> = Vec::new();
+    let mut shots: Vec<(f64, String)> = Vec::new();
     let mut ws = false;
     let mut chat_demo = false;
     let mut replay = false;
@@ -43,6 +46,18 @@ pub fn run(args: &[String]) -> Result<()> {
             "--rtmp-vertical" => rtmp_vertical.push(val()?),
             // Cambia de escena a mitad de la prueba: --switch "Nombre"
             "--switch" => scene_after = Some(val()?),
+            // --ocultar "Fuente@3.5": oculta esa fuente de la escena actual a los 3,5 s.
+            "--ocultar" => {
+                let v = val()?;
+                let (name, at) = v.rsplit_once('@').context("--ocultar Fuente@segundos")?;
+                hide.push((name.to_owned(), at.parse()?));
+            }
+            // --captura "4.2:lienzo.png": guarda el lienzo a los 4,2 s.
+            "--captura" => {
+                let v = val()?;
+                let (at, path) = v.split_once(':').context("--captura segundos:archivo.png")?;
+                shots.push((at.parse()?, path.to_owned()));
+            }
             "--ws" => ws = true,
             "--chat-demo" => chat_demo = true,
             // Activa la repetición instantánea y la guarda al final.
@@ -168,6 +183,18 @@ pub fn run(args: &[String]) -> Result<()> {
             if let Some(g) = engine.gpu_lost() {
                 log::error!("[{el:>4} s] gráfica perdida: {g}");
             }
+        }
+        let now_s = start.elapsed().as_secs_f64();
+        if let Some(i) = hide.iter().position(|(_, at)| now_s >= *at) {
+            let (name, _) = hide.remove(i);
+            let scene = engine.config().current_scene;
+            engine.set_item_visible(&scene, &name, false)?;
+            println!("[{now_s:.2} s] oculta «{name}»");
+        }
+        if let Some(i) = shots.iter().position(|(at, _)| now_s >= *at) {
+            let (_, path) = shots.remove(i);
+            engine.snapshot(&path)?;
+            println!("[{now_s:.2} s] lienzo en {path}");
         }
         if !switched && start.elapsed() > Duration::from_secs(secs / 2) {
             switched = true;

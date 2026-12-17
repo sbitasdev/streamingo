@@ -308,6 +308,9 @@ pub struct SceneItem {
     pub flip_h: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub flip_v: bool,
+    /// Fundido al mostrar u ocultar el elemento, en milisegundos (0 = de golpe).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub fade_ms: u32,
 }
 
 fn is_zero_f32(v: &f32) -> bool {
@@ -421,6 +424,7 @@ impl Default for Config {
                     rotation: 0.0,
                     flip_h: false,
                     flip_v: false,
+                    fade_ms: 0,
                 }],
                 vertical: false,
                 pair: None,
