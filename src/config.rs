@@ -267,6 +267,10 @@ pub struct Scene {
     /// Escena del lienzo vertical (sus coordenadas son las de ese lienzo).
     #[serde(default, skip_serializing_if = "is_false")]
     pub vertical: bool,
+    /// En una vertical: la escena horizontal con la que va. Al poner esa, sale también esta
+    /// en vertical (la misma escena en los dos formatos).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -344,6 +348,9 @@ pub struct RecordingSettings {
     pub replay_secs: u32,
     /// Activar la repetición sola al empezar el directo (solo gasta memoria: ~25 MB a 6000 kbps).
     pub replay_with_stream: bool,
+    /// Grabar también el lienzo vertical, en otro archivo «… (vertical).mp4».
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub vertical: bool,
 }
 
 impl Default for VideoSettings {
@@ -373,7 +380,7 @@ impl Default for AudioSettings {
 impl Default for RecordingSettings {
     fn default() -> Self {
         let videos = std::env::var("USERPROFILE").map(|p| format!("{p}\\Videos")).unwrap_or_else(|_| ".".into());
-        Self { folder: videos, replay_secs: 30, replay_with_stream: true }
+        Self { folder: videos, replay_secs: 30, replay_with_stream: true, vertical: false }
     }
 }
 
@@ -400,6 +407,7 @@ impl Default for Config {
                     flip_v: false,
                 }],
                 vertical: false,
+                pair: None,
             }],
             current_scene: "Escena".into(),
             destinations: vec![
@@ -426,7 +434,9 @@ pub fn config_dir() -> PathBuf {
 impl Config {
     pub fn load_from(path: &std::path::Path) -> Result<Self> {
         let text = std::fs::read_to_string(path).with_context(|| format!("no se pudo leer {}", path.display()))?;
-        let cfg: Config = serde_json::from_str(&text).with_context(|| format!("{} no es válido", path.display()))?;
+        // Un editor que guarda con BOM (marca UTF-8 al principio) no debe romperla.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        let cfg: Config = serde_json::from_str(text).with_context(|| format!("{} no es válido", path.display()))?;
         cfg.validate()?;
         Ok(cfg)
     }
@@ -547,6 +557,11 @@ impl Config {
     /// Tamaño del lienzo en el que se coloca una escena.
     pub fn canvas_of(&self, scene: &str) -> (u32, u32) {
         if self.is_vertical(scene) { (self.vertical.width, self.vertical.height) } else { (self.video.width, self.video.height) }
+    }
+
+    /// La versión vertical de una escena horizontal, si tiene.
+    pub fn paired_vertical(&self, horizontal: &str) -> Option<&str> {
+        self.scenes.iter().find(|s| s.vertical && s.pair.as_deref() == Some(horizontal)).map(|s| s.name.as_str())
     }
 
     /// La escena vertical en directo: la elegida, o la primera vertical. None si no hay ninguna.

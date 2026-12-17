@@ -14,6 +14,7 @@ const ID_KEY_DEL: i32 = 1300;
 const ID_KEY_TEST: i32 = 803;
 // Ventana de Ajustes.
 const ID_SET_RES: i32 = 1100;
+const ID_SET_REC_VERT: i32 = 1120;
 const ID_SET_FPS: i32 = 1101;
 const ID_SET_VKBPS: i32 = 1102;
 const ID_SET_ADAPTIVE: i32 = 1103;
@@ -119,7 +120,7 @@ impl App {
         if let Some(d) = e.record_duration().filter(|_| recording_failure.is_none()) {
             let s = d.as_secs();
             let what = if e.is_recording_paused() { "GRABACIÓN EN PAUSA" } else { "GRABANDO" };
-            parts.push(format!("{what} {:02}:{:02}", s / 60, s % 60));
+            parts.push(format!("{what} {:02}:{:02}{}", s / 60, s % 60, if e.is_recording_vertical() { " + 9:16" } else { "" }));
         }
         if let Some(sel) = self.preview.as_ref().and_then(|p| p.selected) {
             let cfg = e.config();
@@ -326,6 +327,7 @@ impl App {
             Row::Folder(&form.folder),
             Row::Field("Repetición instantánea (s)", ID_SET_REPLAY, &form.replay_secs, "segundos que guarda"),
             Row::Toggle("Activar la repetición al empezar a emitir", ID_SET_REPLAY_AUTO, form.replay_with_stream),
+            Row::Toggle("Grabar también la vertical (9:16), en otro archivo", ID_SET_REC_VERT, form.record_vertical),
         ];
         let section_h = self.px(30);
         let row_h = |r: &Row| match r {
@@ -421,6 +423,7 @@ impl App {
             folder: text(ID_SET_FOLDER),
             replay_secs: text(ID_SET_REPLAY),
             replay_with_stream: theme::is_on(item(dlg, ID_SET_REPLAY_AUTO)),
+            record_vertical: theme::is_on(item(dlg, ID_SET_REC_VERT)),
         };
         let mut cfg = self.engine.config().clone();
         let restart = match form.apply(&mut cfg) {

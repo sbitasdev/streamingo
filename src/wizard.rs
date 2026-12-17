@@ -146,6 +146,7 @@ impl Choices {
                 flip_v: false,
             }],
             vertical: false,
+            pair: None,
         }];
         c.current_scene = "Escena".into();
         c.validate()?;

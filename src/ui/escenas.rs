@@ -12,6 +12,9 @@ const MENU_SCENE_HOTKEY: u32 = 2006;
 const MENU_SCENE_FADE: u32 = 2007;
 const MENU_SCENE_IMPORT: u32 = 2008;
 const MENU_SCENE_NEW_VERTICAL: u32 = 2009;
+const MENU_SCENE_VVERSION: u32 = 2010;
+const MENU_PAIR_NONE: u32 = 2500;
+const MENU_PAIR: u32 = 2501;
 const MENU_TRANS_KIND: u32 = 2200;
 const MENU_TRANS_DIR: u32 = 2210;
 const MENU_STUDIO_HOTKEY: u32 = 2222;
@@ -46,6 +49,35 @@ impl App {
             let menu = CreatePopupMenu().unwrap_or_default();
             menu_add(menu, MENU_SCENE_NEW, "Nueva escena…", true);
             menu_add(menu, MENU_SCENE_NEW_VERTICAL, "Nueva escena vertical (9:16)…", true);
+            // La misma escena en los dos formatos: una horizontal y su versión vertical van juntas.
+            let target_scene = target.as_deref().and_then(|t| cfg.scene(t));
+            let horizontals: Vec<&str> = cfg.scenes.iter().filter(|s| !s.vertical).map(|s| s.name.as_str()).collect();
+            match target_scene {
+                Some(s) if !s.vertical => match cfg.paired_vertical(&s.name) {
+                    Some(v) => menu_add(menu, MENU_SCENE_VVERSION, &format!("Versión vertical: «{v}»"), false),
+                    None => menu_add(menu, MENU_SCENE_VVERSION, "Crear su versión vertical (9:16)", true),
+                },
+                Some(s) => {
+                    let pm = CreatePopupMenu().unwrap_or_default();
+                    menu_add(pm, MENU_PAIR_NONE, "Ninguna (se elige aparte)", true);
+                    if s.pair.is_none() {
+                        let _ = CheckMenuItem(pm, MENU_PAIR_NONE, MF_CHECKED.0);
+                    }
+                    menu_sep(pm);
+                    for (i, h) in horizontals.iter().enumerate().take(200) {
+                        menu_add(pm, MENU_PAIR + i as u32, h, true);
+                        if s.pair.as_deref() == Some(*h) {
+                            let _ = CheckMenuItem(pm, MENU_PAIR + i as u32, MF_CHECKED.0);
+                        }
+                    }
+                    let title = match &s.pair {
+                        Some(h) => format!("Sale en vertical con «{h}»"),
+                        None => "Sale en vertical con…".to_owned(),
+                    };
+                    menu_sub(menu, pm, &title);
+                }
+                None => {}
+            }
             menu_add(menu, MENU_SCENE_DUP, "Duplicar…", has);
             menu_add(menu, MENU_SCENE_RENAME, "Renombrar…", has);
             let keys = target.as_ref().and_then(|t| self.hotkey_for(&crate::hotkeys::HotkeyAction::Scene { scene: t.clone() }));
@@ -136,6 +168,28 @@ impl App {
                         self.hwnd,
                         "Escena vertical creada con tu escena horizontal dentro. Coloca y añade fuentes como en cualquier otra. Para emitirla, en «Claves y destinos» marca «9:16» en los destinos que deban recibirla (TikTok…).",
                     );
+                }
+                MENU_SCENE_VVERSION => {
+                    let h = target.clone().unwrap();
+                    self.edit(|c| editor::add_vertical_version(c, &h).map(|_| ()))?;
+                    message_box(
+                        self.hwnd,
+                        &format!(
+                            "Creada «{h} (9:16)», con «{h}» dentro: colócala a tu gusto como cualquier escena vertical. A partir de ahora, al poner «{h}» sale también esta en vertical (en los destinos marcados «9:16» y, si lo activas en Ajustes, en la grabación vertical)."
+                        ),
+                    );
+                }
+                MENU_PAIR_NONE => {
+                    let v = target.clone().unwrap();
+                    self.edit(|c| editor::set_pair(c, &v, None))?;
+                }
+                c if (MENU_PAIR..MENU_PAIR + 200).contains(&c) => {
+                    let v = target.clone().unwrap();
+                    let cfg = self.engine.config();
+                    let horizontals: Vec<String> = cfg.scenes.iter().filter(|s| !s.vertical).map(|s| s.name.clone()).collect();
+                    if let Some(h) = horizontals.get((c - MENU_PAIR) as usize) {
+                        self.edit(|c| editor::set_pair(c, &v, Some(h)))?;
+                    }
                 }
                 MENU_SCENE_RENAME => {
                     let old = target.clone().unwrap();

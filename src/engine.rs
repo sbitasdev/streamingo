@@ -467,9 +467,12 @@ impl Engine {
         }
         self.update_config(|c| {
             c.current_scene = name.to_owned();
-            // Una escena vertical elegida pasa a ser la que sale en vertical.
+            // Una escena vertical elegida pasa a ser la que sale en vertical; una horizontal con
+            // versión vertical se lleva también esa.
             if c.is_vertical(name) {
                 c.vertical.scene = Some(name.to_owned());
+            } else if let Some(v) = c.paired_vertical(name).map(str::to_owned) {
+                c.vertical.scene = Some(v);
             }
         })?;
         if self.studio_mode() {
@@ -489,6 +492,10 @@ impl Engine {
             bail!("no existe la escena «{name}»");
         }
         *self.inner.studio.lock() = Some(name.to_owned());
+        let paired = self.inner.config.read().paired_vertical(name).map(str::to_owned);
+        if let Some(v) = paired {
+            self.update_config(|c| c.vertical.scene = Some(v))?;
+        }
         self.inner.revision.fetch_add(1, Ordering::Relaxed);
         self.inner.open_missing_sources();
         self.emit(Event::SceneChanged(name.to_owned()));
@@ -647,6 +654,16 @@ impl Engine {
         if !paused && let Some(e) = session.as_ref().and_then(|s| s.encoder.as_ref()) {
             e.force_keyframe();
         }
+        drop(rec);
+        drop(session);
+        if let Some(v) = self.inner.vertical_session.lock().as_ref()
+            && let Some(r) = v.outputs.recorder.lock().as_ref()
+        {
+            r.set_paused(paused);
+        }
+        if !paused {
+            self.inner.force_vertical_keyframe();
+        }
         let mut p = self.inner.record_pause.lock();
         match (paused, p.0) {
             (true, None) => p.0 = Some(Instant::now()),
@@ -728,7 +745,12 @@ impl Engine {
 
     /// Si se está emitiendo también en vertical.
     pub fn is_streaming_vertical(&self) -> bool {
-        self.inner.vertical_session.lock().is_some()
+        self.inner.vertical_session.lock().as_ref().is_some_and(|v| v.outputs.broadcaster.read().is_some())
+    }
+
+    /// Si se está grabando también en vertical.
+    pub fn is_recording_vertical(&self) -> bool {
+        self.inner.vertical_session.lock().as_ref().is_some_and(|v| v.outputs.recorder.lock().is_some())
     }
 
     /// El lienzo vertical (None si no se está dibujando).
@@ -787,7 +809,7 @@ impl Engine {
     }
 
     pub fn stop_stream(&self) {
-        self.inner.stop_vertical();
+        self.inner.stop_vertical_stream();
         let b = self.inner.session.lock().as_ref().and_then(|s| s.outputs.broadcaster.write().take());
         if let Some(b) = b {
             *self.inner.stream_since.lock() = None;
@@ -834,6 +856,14 @@ impl Engine {
         if let Some(e) = self.inner.session.lock().as_ref().and_then(|s| s.encoder.as_ref()) {
             e.force_keyframe();
         }
+        // También en vertical, en otro archivo, si se pidió y hay escena vertical. Si falla,
+        // la grabación horizontal sigue igual.
+        if cfg.recording.vertical
+            && cfg.vertical_program().is_some()
+            && let Err(e) = self.start_vertical_recording(&cfg, &name, pressed)
+        {
+            log::error!("grabación vertical: {e:#}");
+        }
         let p = path.display().to_string();
         *self.inner.record_since.lock() = Some((Instant::now(), p.clone()));
         *self.inner.record_pause.lock() = (None, Duration::ZERO);
@@ -842,8 +872,41 @@ impl Engine {
         Ok(p)
     }
 
+    fn start_vertical_recording(&self, cfg: &Config, name: &str, pressed: Instant) -> Result<()> {
+        let outputs = self.inner.ensure_vertical()?;
+        let path = std::path::Path::new(&cfg.recording.folder).join(format!("NoOBS {name} (vertical).mp4"));
+        let rec = Recorder::create(&path, cfg.vertical.width, cfg.vertical.height, cfg.video.fps, SAMPLE_RATE, CHANNELS as u16, pressed)?;
+        for h in outputs.headers.lock().iter() {
+            rec.push(h);
+        }
+        *outputs.recorder.lock() = Some(rec);
+        self.inner.force_vertical_keyframe();
+        log::info!("grabando también en vertical en {}", path.display());
+        Ok(())
+    }
+
+    /// Para la grabación vertical, si la hay, y devuelve su archivo.
+    fn stop_vertical_recording(&self) -> Option<String> {
+        let rec = self.inner.vertical_session.lock().as_ref().and_then(|v| v.outputs.recorder.lock().take());
+        let path = rec.map(|r| r.finish());
+        self.inner.end_vertical_if_idle();
+        match path {
+            Some(Ok(p)) => {
+                log::info!("grabación vertical guardada en {p}");
+                Some(p)
+            }
+            Some(Err(e)) => {
+                log::error!("grabación vertical: {e:#}");
+                None
+            }
+            None => None,
+        }
+    }
+
     pub fn stop_recording(&self) -> Option<String> {
         let pressed = Instant::now();
+        // La vertical antes: su audio sale del mezclador de la sesión principal.
+        self.stop_vertical_recording();
         let rec = self.inner.session.lock().as_ref().and_then(|s| s.outputs.recorder.lock().take());
         if rec.is_some() {
             *self.inner.record_since.lock() = None;
@@ -1579,10 +1642,33 @@ impl Inner {
 
     /// Arranca la emisión vertical (con la sesión principal ya en marcha).
     fn start_vertical(&self, dests: Vec<Destination>) -> Result<()> {
+        let outputs = self.ensure_vertical()?;
+        if outputs.broadcaster.read().is_some() {
+            return Ok(());
+        }
+        let b = Broadcaster::start(dests);
+        for h in outputs.headers.lock().iter() {
+            b.push(h);
+        }
+        *outputs.broadcaster.write() = Some(b);
+        self.force_vertical_keyframe();
+        log::info!("emisión vertical iniciada");
+        Ok(())
+    }
+
+    fn force_vertical_keyframe(&self) {
+        if let Some(e) = self.vertical_session.lock().as_ref().and_then(|v| v.encoder.as_ref()) {
+            e.force_keyframe();
+        }
+    }
+
+    /// El codificador y el reparto verticales (los comparten la emisión y la grabación
+    /// verticales), con la sesión principal ya en marcha: el audio sale de su mezclador.
+    fn ensure_vertical(&self) -> Result<Arc<Outputs>> {
         // Cerrojos de uno en uno y nunca el de la vertical antes que el de la sesión (el
         // dibujo de cada frame los toma en el otro orden).
-        if self.vertical_session.lock().is_some() {
-            return Ok(());
+        if let Some(v) = self.vertical_session.lock().as_ref() {
+            return Ok(v.outputs.clone());
         }
         let cfg = self.config.read().clone();
         let v = &cfg.vertical;
@@ -1609,26 +1695,35 @@ impl Inner {
         let VideoPipeline { converter, ring, encoder } =
             video_pipeline(&self.gpu(), (v.width, v.height), cfg.video.fps, v.kbps, VERTICAL_RING, tx.clone()).context("codificador de vídeo vertical")?;
         taps.lock().push(tx.clone());
-        let b = Broadcaster::start(dests);
-        for h in outputs.headers.lock().iter() {
-            b.push(h);
-        }
-        *outputs.broadcaster.write() = Some(b);
         // Si la principal ya llevaba rato (grabando), la vertical empieza en 0 igualmente.
         let base_ms = started.elapsed().as_millis() as u32;
         let out2 = outputs.clone();
         let router = std::thread::Builder::new().name("reparto vertical".into()).spawn(move || route_from(rx, &out2, base_ms))?;
         *self.vertical_session.lock() =
-            Some(VerticalSession { encoder: Some(encoder), router: Some(router), ring, converter, frame: 0, last_slot: -1, outputs, video_tx: Some(tx) });
-        log::info!("emisión vertical iniciada ({}x{}, {} kbps)", v.width, v.height, v.kbps);
-        Ok(())
+            Some(VerticalSession { encoder: Some(encoder), router: Some(router), ring, converter, frame: 0, last_slot: -1, outputs: outputs.clone(), video_tx: Some(tx) });
+        log::info!("vertical en marcha ({}x{}, {} kbps)", v.width, v.height, v.kbps);
+        Ok(outputs)
     }
 
-    fn stop_vertical(&self) {
-        let Some(mut v) = self.vertical_session.lock().take() else { return };
-        if let Some(b) = v.outputs.broadcaster.write().take() {
+    /// Para la emisión vertical (la grabación vertical, si la hay, sigue).
+    fn stop_vertical_stream(&self) {
+        let b = self.vertical_session.lock().as_ref().and_then(|v| v.outputs.broadcaster.write().take());
+        if let Some(b) = b {
             b.stop();
+            log::info!("emisión vertical detenida");
         }
+        self.end_vertical_if_idle();
+    }
+
+    /// Cierra el codificador y el reparto verticales si ya no los usa nadie.
+    fn end_vertical_if_idle(&self) {
+        let mut guard = self.vertical_session.lock();
+        let idle = guard.as_ref().is_some_and(|v| v.outputs.broadcaster.read().is_none() && v.outputs.recorder.lock().is_none());
+        if !idle {
+            return;
+        }
+        let Some(mut v) = guard.take() else { return };
+        drop(guard);
         if let Some(s) = self.session.lock().as_ref() {
             s.audio_taps.lock().clear();
         }
@@ -1639,7 +1734,7 @@ impl Inner {
         if let Some(r) = v.router.take() {
             crate::threads::join_timeout(r, Duration::from_secs(5), "reparto vertical");
         }
-        log::info!("emisión vertical detenida");
+        log::info!("vertical cerrada");
     }
 
     /// Si acaba de cambiar la escena, congela el último frame de la anterior. Devuelve el

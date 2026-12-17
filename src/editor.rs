@@ -162,12 +162,52 @@ pub fn add_scene(cfg: &mut Config, name: &str, copy_of: Option<&str>) -> Result<
         None => (Vec::new(), false),
     };
     let name = unique_name(cfg.scenes.iter().map(|s| s.name.as_str()), name);
-    cfg.scenes.push(Scene { name: name.clone(), items, vertical });
+    cfg.scenes.push(Scene { name: name.clone(), items, vertical, pair: None });
     Ok(name)
 }
 
 /// Escena vertical nueva con algo dentro para empezar: un fondo oscuro y la escena
 /// horizontal `from` entera, a lo ancho, un poco por encima del centro. Devuelve su nombre.
+/// La versión vertical de una escena horizontal: una escena vertical con la horizontal dentro,
+/// emparejada con ella (al poner la horizontal sale también esta en vertical).
+pub fn add_vertical_version(cfg: &mut Config, horizontal: &str) -> Result<String> {
+    if cfg.scene(horizontal).is_none_or(|s| s.vertical) {
+        bail!("«{horizontal}» no es una escena horizontal");
+    }
+    if let Some(v) = cfg.paired_vertical(horizontal) {
+        bail!("«{horizontal}» ya tiene versión vertical: «{v}»");
+    }
+    let name = add_vertical_scene(cfg, &format!("{horizontal} (9:16)"), Some(horizontal))?;
+    if let Some(s) = cfg.scenes.iter_mut().find(|s| s.name == name) {
+        s.pair = Some(horizontal.to_owned());
+    }
+    if cfg.current_scene == horizontal || cfg.vertical.scene.is_none() {
+        cfg.vertical.scene = Some(name.clone());
+    }
+    Ok(name)
+}
+
+/// Empareja una escena vertical con una horizontal (o la suelta con None). Cada horizontal
+/// tiene como mucho una versión vertical.
+pub fn set_pair(cfg: &mut Config, vertical: &str, horizontal: Option<&str>) -> Result<()> {
+    if let Some(h) = horizontal {
+        if cfg.scene(h).is_none_or(|s| s.vertical) {
+            bail!("«{h}» no es una escena horizontal");
+        }
+        for s in &mut cfg.scenes {
+            if s.pair.as_deref() == Some(h) {
+                s.pair = None;
+            }
+        }
+    }
+    let s = scene_mut(cfg, vertical)?;
+    if !s.vertical {
+        bail!("«{vertical}» no es una escena vertical");
+    }
+    s.pair = horizontal.map(str::to_owned);
+    Ok(())
+}
+
 pub fn add_vertical_scene(cfg: &mut Config, name: &str, from: Option<&str>) -> Result<String> {
     let name = add_scene(cfg, name, None)?;
     let (w, h) = (cfg.vertical.width as f32, cfg.vertical.height as f32);
@@ -233,6 +273,11 @@ pub fn rename_scene(cfg: &mut Config, old: &str, new: &str) -> Result<()> {
     if cfg.vertical.scene.as_deref() == Some(old) {
         cfg.vertical.scene = Some(new.to_owned());
     }
+    for s in &mut cfg.scenes {
+        if s.pair.as_deref() == Some(old) {
+            s.pair = Some(new.to_owned());
+        }
+    }
     for r in &mut cfg.auto_scenes.rules {
         if r.scene == old {
             r.scene = new.to_owned();
@@ -258,6 +303,11 @@ pub fn delete_scene(cfg: &mut Config, name: &str) -> Result<()> {
     }
     if cfg.vertical.scene.as_deref() == Some(name) {
         cfg.vertical.scene = None;
+    }
+    for s in &mut cfg.scenes {
+        if s.pair.as_deref() == Some(name) {
+            s.pair = None;
+        }
     }
     // Las fuentes que eran esta escena desaparecen de las demás.
     let gone: Vec<String> = cfg.sources.iter().filter(|s| matches!(&s.kind, crate::config::SourceKind::Scene { scene } if scene == name)).map(|s| s.name.clone()).collect();
@@ -501,6 +551,44 @@ mod tests {
 
     fn color(name: &str) -> SourceConfig {
         SourceConfig { name: name.into(), kind: SourceKind::Color { bgra: [0, 0, 0, 255] } }
+    }
+
+    #[test]
+    fn la_misma_escena_en_los_dos_formatos() {
+        let mut c = cfg();
+        let v = add_vertical_version(&mut c, "Escena").unwrap();
+        assert_eq!(v, "Escena (9:16)");
+        assert_eq!(c.paired_vertical("Escena"), Some("Escena (9:16)"));
+        assert_eq!(c.vertical.scene.as_deref(), Some("Escena (9:16)"));
+        c.validate().unwrap();
+        // Solo una versión vertical por escena, y solo de horizontales.
+        assert!(add_vertical_version(&mut c, "Escena").is_err());
+        assert!(add_vertical_version(&mut c, "Escena (9:16)").is_err());
+        // Renombrar la horizontal mantiene la pareja; borrarla la suelta.
+        rename_scene(&mut c, "Escena", "Partida").unwrap();
+        assert_eq!(c.paired_vertical("Partida"), Some("Escena (9:16)"));
+        add_scene(&mut c, "Charla", None).unwrap();
+        // Emparejar con otra horizontal quita la pareja anterior de esa horizontal.
+        let v2 = add_vertical_scene(&mut c, "Charla vertical", None).unwrap();
+        set_pair(&mut c, &v2, Some("Partida")).unwrap();
+        assert_eq!(c.paired_vertical("Partida"), Some("Charla vertical"));
+        assert!(c.scene("Escena (9:16)").unwrap().pair.is_none());
+        assert!(set_pair(&mut c, "Partida", Some("Charla")).is_err());
+        delete_scene(&mut c, "Partida").unwrap();
+        assert!(c.scene("Charla vertical").unwrap().pair.is_none());
+    }
+
+    #[test]
+    fn las_escenas_automaticas_siguen_a_la_escena() {
+        let mut c = cfg();
+        add_scene(&mut c, "Partida", None).unwrap();
+        c.auto_scenes.rules.push(crate::config::AutoSceneRule { exe: "juego.exe".into(), scene: "Partida".into() });
+        c.auto_scenes.fallback = Some("Partida".into());
+        rename_scene(&mut c, "Partida", "En partida").unwrap();
+        assert_eq!(c.auto_scenes.rules[0].scene, "En partida");
+        assert_eq!(c.auto_scenes.fallback.as_deref(), Some("En partida"));
+        delete_scene(&mut c, "En partida").unwrap();
+        assert!(c.auto_scenes.rules.is_empty() && c.auto_scenes.fallback.is_none());
     }
 
     #[test]

@@ -649,7 +649,7 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
         .collect();
     for name in order.iter().filter(|n| !nested.contains(n)) {
         let items = obs.flatten(name, 0);
-        cfg.scenes.push(Scene { name: name.clone(), items, vertical: false });
+        cfg.scenes.push(Scene { name: name.clone(), items, vertical: false, pair: None });
     }
     // Fuentes usadas por alguna escena.
     let mut used: Vec<String> = Vec::new();
@@ -888,7 +888,7 @@ mod tests {
             serde_json::json!({"id":"scene","name":"Final","hotkeys":{"OBSBasic.SelectScene":[{"key":"OBS_KEY_PAGEUP","control":true}]}}),
             serde_json::json!({"id":"scene","name":"Anidada","hotkeys":{"OBSBasic.SelectScene":[{"key":"OBS_KEY_9","control":true}]}}),
         ];
-        let scene = |n: &str| Scene { name: n.into(), items: vec![], vertical: false };
+        let scene = |n: &str| Scene { name: n.into(), items: vec![], vertical: false, pair: None };
         let scenes = vec![scene("Juego"), scene("Charla"), scene("Pausa"), scene("Final")];
         let mut cfg = Config { scenes: scenes.clone(), ..Config::default() };
         cfg.audio.inputs.clear();

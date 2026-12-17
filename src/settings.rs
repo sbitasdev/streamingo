@@ -18,6 +18,7 @@ pub struct Form {
     pub replay_with_stream: bool,
     pub vertical_resolution: String,
     pub vertical_kbps: String,
+    pub record_vertical: bool,
 }
 
 impl Form {
@@ -34,6 +35,7 @@ impl Form {
             replay_with_stream: c.recording.replay_with_stream,
             vertical_resolution: format!("{}x{}", c.vertical.width, c.vertical.height),
             vertical_kbps: c.vertical.kbps.to_string(),
+            record_vertical: c.recording.vertical,
         }
     }
 
@@ -66,6 +68,7 @@ impl Form {
         c.vertical.width = vw;
         c.vertical.height = vh;
         c.vertical.kbps = vertical_kbps;
+        c.recording.vertical = self.record_vertical;
         Ok(restart)
     }
 }
