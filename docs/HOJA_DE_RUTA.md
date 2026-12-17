@@ -206,8 +206,12 @@ porque, lanzado desde PowerShell, la salida de una app de ventana se pierde.
 - **Asistente del primer arranque:** ✅ ventana «Primeros pasos» antes de arrancar el motor (el lienzo nace con la
   resolución elegida, sin reiniciar): plataforma (Twitch, Kick, YouTube u otro servidor) y su clave, dónde sacarla,
   micro, sonido del PC, pantalla (encajada sin deformar) y calidad propuesta según la pantalla. Si hay OBS, un botón
-  trae sus escenas. Falta: la prueba de conexión con `bandwidthtest` de Twitch (emitir sin salir en directo y medir
-  la subida real para proponer la calidad).
+  trae sus escenas.
+  - ✅ Prueba de conexión: «Claves y destinos» → «Probar conexión» (y se ofrece al acabar «Primeros pasos» si hay
+    clave de Twitch). Emite 15 s a Twitch con `bandwidthtest` (no sale en directo), rellenando cada frame con NAL de
+    relleno hasta el bitrate en uso para que la imagen quieta no engañe, y propone un bitrate a partir de lo que de
+    verdad pasó por la conexión. Probado contra el receptor local: con subida de sobra «aguanta 6000», con
+    `sink --kbps 3000` propone 2000. **Falta probarlo contra Twitch de verdad** (necesita la clave del dueño).
 - **Decisiones del dueño:** licencia, nombre (marca), si el repositorio será público y política de privacidad del chat y las alertas.
 - **Beta cerrada** con 2 o 3 streamers de confianza y un formulario para enviar el informe de sesión.
 

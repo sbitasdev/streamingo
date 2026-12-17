@@ -9,7 +9,7 @@ use crate::rtmp::RtmpClient;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError, bounded};
 use parking_lot::Mutex;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -78,6 +78,8 @@ pub struct Broadcaster {
     headers: Arc<Mutex<Headers>>,
     workers: Vec<Worker>,
     stop: Arc<AtomicBool>,
+    /// Prueba de conexión: bytes a los que se rellena cada frame de vídeo (0 = sin relleno).
+    pad_frame_bytes: AtomicU32,
 }
 
 /// Espera entre reintentos: 1, 2, 4, 8 y luego 10 s.
@@ -117,7 +119,7 @@ impl Broadcaster {
                 Worker { tx, congested, status, thread: Some(thread) }
             })
             .collect();
-        Self { headers, workers, stop }
+        Self { headers, workers, stop, pad_frame_bytes: AtomicU32::new(0) }
     }
 
     pub fn statuses(&self) -> Vec<Arc<DestStatus>> {
@@ -135,7 +137,27 @@ impl Broadcaster {
         self.workers.iter().map(|w| w.status.dropped_frames.load(Ordering::Relaxed)).sum()
     }
 
+    /// Rellena los frames de vídeo hasta `kbps` (prueba de conexión). 0 lo apaga.
+    pub fn set_padding(&self, kbps: u32, fps: u32) {
+        self.pad_frame_bytes.store(kbps * 125 / fps.max(1), Ordering::Relaxed);
+    }
+
+    /// Si hay relleno, lo ajusta al bitrate en uso (el adaptativo puede haberlo bajado).
+    pub fn follow_padding(&self, kbps: u32, fps: u32) {
+        if self.pad_frame_bytes.load(Ordering::Relaxed) > 0 {
+            self.set_padding(kbps, fps);
+        }
+    }
+
     pub fn push(&self, p: &MediaPacket) {
+        let pad = self.pad_frame_bytes.load(Ordering::Relaxed) as usize;
+        if pad > 0
+            && p.kind == PacketKind::Video
+            && !p.is_header
+            && let Some(data) = crate::flv::pad_avc(&p.data, pad)
+        {
+            return self.push(&MediaPacket { data, ..p.clone() });
+        }
         if p.is_header {
             // NVENC repite SPS/PPS en cada keyframe: solo se reenvía si cambió.
             let mut h = self.headers.lock();

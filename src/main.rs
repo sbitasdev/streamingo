@@ -14,6 +14,7 @@ mod chat;
 mod chat_send;
 mod compositor;
 mod config;
+mod conntest;
 mod convert;
 mod editor;
 mod emotes;

@@ -122,6 +122,23 @@ pub fn avc_frame(annex_b: &[u8], composition_offset_ms: i32) -> AvcFrame {
     AvcFrame { header: sps.zip(pps).map(|(s, p)| avc_sequence_header(s, p)), frame: has_picture.then(|| Bytes::from(body)), keyframe }
 }
 
+/// Rellena un frame de vídeo (ya en formato FLV) hasta `target` bytes con un NAL de relleno
+/// (tipo 12, «filler data»), que los descodificadores ignoran. Para la prueba de conexión: así
+/// se envía el bitrate entero aunque la imagen apenas cambie. None si no hace falta o no cabe.
+pub fn pad_avc(frame: &[u8], target: usize) -> Option<Bytes> {
+    if frame.len() < 5 || frame[1] != 1 || frame.len() + 6 > target {
+        return None;
+    }
+    let nal_len = target - frame.len() - 4;
+    let mut out = Vec::with_capacity(target);
+    out.extend_from_slice(frame);
+    out.extend_from_slice(&(nal_len as u32).to_be_bytes());
+    out.push(0x0C);
+    out.resize(target - 1, 0xFF);
+    out.push(0x80);
+    Some(Bytes::from(out))
+}
+
 /// AudioSpecificConfig de AAC-LC.
 pub fn aac_sequence_header(sample_rate: u32, channels: u8) -> Bytes {
     let freq_index: u8 = match sample_rate {
@@ -211,5 +228,22 @@ mod tests {
     fn config_aac_48k_estereo() {
         assert_eq!(&aac_sequence_header(48000, 2)[..], &[0xAF, 0x00, 0x11, 0x90]);
         assert_eq!(&aac_sequence_header(44100, 2)[..], &[0xAF, 0x00, 0x12, 0x10]);
+    }
+
+    #[test]
+    fn relleno_de_un_frame() {
+        let f = avc_frame(&[0, 0, 0, 1, 0x41, 0xAA, 0xBB], 0).frame.unwrap();
+        let p = pad_avc(&f, 100).unwrap();
+        assert_eq!(p.len(), 100);
+        assert_eq!(&p[..f.len()], &f[..]);
+        // El NAL añadido: longitud, tipo 12, 0xFF… y el bit de cierre.
+        let nal = &p[f.len()..];
+        assert_eq!(u32::from_be_bytes(nal[..4].try_into().unwrap()) as usize, nal.len() - 4);
+        assert_eq!(nal_type(&nal[4..]), 12);
+        assert!(nal[5..nal.len() - 1].iter().all(|&b| b == 0xFF));
+        assert_eq!(*nal.last().unwrap(), 0x80);
+        // Ya grande, o una cabecera de secuencia: se deja como está.
+        assert!(pad_avc(&f, f.len() + 3).is_none());
+        assert!(pad_avc(&avc_sequence_header(&[0x67, 1, 2, 3], &[0x68, 4]), 1000).is_none());
     }
 }

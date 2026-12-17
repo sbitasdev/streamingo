@@ -11,6 +11,7 @@ const ID_KEY_CANCEL: i32 = 801;
 const ID_KEY_ADD: i32 = 802;
 const ID_KEY_VERT: i32 = 1200;
 const ID_KEY_DEL: i32 = 1300;
+const ID_KEY_TEST: i32 = 803;
 // Ventana de Ajustes.
 const ID_SET_RES: i32 = 1100;
 const ID_SET_FPS: i32 = 1101;
@@ -78,7 +79,12 @@ impl App {
         if let Some(cpu) = self.cpu.borrow_mut().sample() {
             parts.push(format!("CPU {cpu:.1} %"));
         }
-        if let Some(since) = e.stream_since() {
+        if let Some(t) = &self.conn_test {
+            parts.push(format!("PRUEBA DE CONEXIÓN (no sale en directo) · {} s", crate::conntest::LIVE_SECS.saturating_sub(t.live_secs)));
+            if st.video_kbps > 0 {
+                parts.push(format!("vídeo {} kbps", st.video_kbps));
+            }
+        } else if let Some(since) = e.stream_since() {
             let s = since.elapsed().as_secs();
             parts.push(format!("EN DIRECTO {:02}:{:02}:{:02}{}", s / 3600, s / 60 % 60, s % 60, if e.is_streaming_vertical() { " + 9:16" } else { "" }));
             for d in &statuses {
@@ -273,6 +279,8 @@ impl App {
             let by = ch - pad - self.px(32);
             let add = theme::button(hwnd, "Añadir destino…", ID_KEY_ADD, Style::Neutral, None);
             let _ = MoveWindow(add, pad, by, self.px(170), self.px(32), true);
+            let test = theme::button(hwnd, "Probar conexión", ID_KEY_TEST, Style::Neutral, None);
+            let _ = MoveWindow(test, pad + self.px(170) + gap, by, self.px(160), self.px(32), true);
             let save = theme::button(hwnd, "Guardar", ID_KEY_SAVE, Style::Primary, None);
             let _ = MoveWindow(save, cw - pad - self.px(232), by, self.px(112), self.px(32), true);
             let cancel = theme::button(hwnd, "Cancelar", ID_KEY_CANCEL, Style::Neutral, None);
@@ -440,6 +448,76 @@ impl App {
         }
     }
 
+    /// «Probar conexión»: emite unos segundos a Twitch en modo prueba (no sale en directo).
+    fn start_conn_test(&mut self, dlg: HWND) {
+        if self.engine.is_streaming() {
+            return message_box(dlg, "Para antes la emisión: la prueba usa la misma conexión.");
+        }
+        if let Err(e) = self.store_keys(dlg) {
+            return message_box(dlg, &format!("{e:#}"));
+        }
+        if twitch_with_key(&self.engine.config()).is_none() {
+            return message_box(dlg, "La prueba usa el modo de prueba de Twitch, que emite sin salir en directo. Pon antes la clave de Twitch.");
+        }
+        unsafe {
+            let _ = DestroyWindow(dlg);
+        }
+        self.begin_conn_test();
+    }
+
+    /// Empieza la prueba con el primer destino de Twitch que tenga clave.
+    pub(super) fn begin_conn_test(&mut self) {
+        let cfg = self.engine.config();
+        let Some((d, key)) = twitch_with_key(&cfg) else { return };
+        let dest = crate::output::Destination { name: d.name, url: d.url, key: crate::conntest::test_key(&key) };
+        match self.engine.start_test(dest) {
+            Ok(()) => {
+                self.conn_test = Some(crate::conntest::ConnTest::new(cfg.video.kbps));
+                self.conn_tick = Instant::now();
+            }
+            Err(e) => message_box(self.hwnd, &format!("No se pudo empezar la prueba: {e:#}")),
+        }
+    }
+
+    /// Una vez por segundo durante la prueba de conexión; al acabar, para y da el veredicto.
+    pub(super) fn tick_conn_test(&mut self) {
+        if self.conn_test.is_none() || self.conn_tick.elapsed() < std::time::Duration::from_secs(1) {
+            return;
+        }
+        self.conn_tick = Instant::now();
+        let Some(since) = self.engine.stream_since() else {
+            self.conn_test = None; // se paró a mano
+            return;
+        };
+        let statuses = self.engine.stream_statuses();
+        let live = statuses.iter().any(|d| matches!(*d.state.lock(), DestState::Live));
+        let kbps = self.engine.stats().video_kbps;
+        let bytes = statuses.iter().map(|d| d.bytes_sent.load(Ordering::Relaxed)).sum();
+        let Some(t) = self.conn_test.as_mut() else { return };
+        t.sample(live, kbps, bytes);
+        if !t.finished() && !(t.live_secs == 0 && since.elapsed() > crate::conntest::CONNECT_TIMEOUT) {
+            return;
+        }
+        let dropped = statuses.iter().map(|d| d.dropped_frames.load(Ordering::Relaxed)).sum();
+        let reconnects = statuses.iter().map(|d| d.reconnects.load(Ordering::Relaxed)).sum();
+        let failure = statuses.iter().find_map(|d| d.failure.lock().clone());
+        let Some(t) = self.conn_test.take() else { return };
+        self.engine.stop_stream();
+        let (text, suggested) = t.verdict(dropped, reconnects, failure.as_deref(), self.engine.config().audio.kbps);
+        log::info!("prueba de conexión: {text}");
+        match suggested {
+            Some(k) => {
+                let q = format!("{text}\n\n¿Poner el bitrate de vídeo a {k} kbps? (Se cambia en Ajustes cuando quieras.)");
+                if unsafe { MessageBoxW(Some(self.hwnd), &HSTRING::from(q), w!("Prueba de conexión"), MB_YESNO | MB_ICONQUESTION) } == IDYES
+                    && let Err(e) = self.engine.update_config(|c| c.video.kbps = k)
+                {
+                    message_box(self.hwnd, &format!("{e:#}"));
+                }
+            }
+            None => message_box(self.hwnd, &text),
+        }
+    }
+
     fn save_keys(&mut self, dlg: HWND) {
         match self.store_keys(dlg) {
             Ok(()) => unsafe {
@@ -543,6 +621,12 @@ impl App {
     }
 }
 
+/// El primer destino de Twitch con clave guardada, y su clave.
+pub(super) fn twitch_with_key(cfg: &Config) -> Option<(crate::config::DestinationConfig, String)> {
+    let secrets = Secrets::load().unwrap_or_default();
+    cfg.destinations.iter().filter(|d| d.url.contains("twitch.tv")).find_map(|d| secrets.get(&d.name).map(|k| (d.clone(), k.to_owned())))
+}
+
 pub(super) unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
         let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut App;
@@ -590,6 +674,10 @@ pub(super) unsafe extern "system" fn keys_proc(hwnd: HWND, msg: u32, wparam: WPA
             }
             WM_COMMAND if loword(wparam.0) as i32 == ID_KEY_CANCEL => {
                 let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
+            WM_COMMAND if loword(wparam.0) as i32 == ID_KEY_TEST && !p.is_null() => {
+                (*p).start_conn_test(hwnd);
                 LRESULT(0)
             }
             WM_COMMAND if loword(wparam.0) as i32 == ID_KEY_ADD && !p.is_null() => {

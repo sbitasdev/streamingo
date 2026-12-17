@@ -141,6 +141,9 @@ struct App {
     audio_failing: RefCell<Vec<String>>,
     /// Resultado del último informe de sesión, para la barra de estado (un rato tras parar).
     report_note: Option<(Instant, String)>,
+    /// Prueba de conexión en marcha y cuándo se tomó su última muestra.
+    conn_test: Option<crate::conntest::ConnTest>,
+    conn_tick: Instant,
     /// Grabar o parar en marcha en otro hilo: encender el codificador o cerrar el MP4
     /// tarda, y la ventana no debe quedarse congelada mientras tanto.
     record_job: Option<RecordJob>,
@@ -595,6 +598,7 @@ impl App {
         self.sync_hotkeys();
         // Mientras se prepara la grabación el motor está ocupado arrancando el codificador:
         // la barra de estado espera para no bloquear la ventana.
+        self.tick_conn_test();
         if self.last_status.elapsed().as_millis() >= 500 && self.record_job.is_none() {
             self.last_status = Instant::now();
             self.update_status();
@@ -882,13 +886,15 @@ pub fn run() -> Result<()> {
     let first_run = !crate::config::config_dir().join("config.json").exists();
     // La primera vez, «Primeros pasos» antes de arrancar el motor: así el lienzo nace con la
     // resolución elegida.
-    let mut import_obs = false;
+    let (mut import_obs, mut wizard_done) = (false, false);
     if first_run {
         let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
         theme::init(scale);
         register(w!("NoOBSWizard"), Some(asistente::wizard_proc), theme::brush(theme::PANEL))?;
         let obs = crate::obs_import::current();
-        import_obs = asistente::run(scale, obs.as_ref().map(|(c, _)| c.as_str())) == asistente::Outcome::ImportObs;
+        let outcome = asistente::run(scale, obs.as_ref().map(|(c, _)| c.as_str()));
+        import_obs = outcome == asistente::Outcome::ImportObs;
+        wizard_done = outcome == asistente::Outcome::Done;
     }
     let (config, recovered) = Config::load_or_recover()?;
     let engine = Engine::start(config)?;
@@ -960,6 +966,8 @@ pub fn run() -> Result<()> {
         cpu: RefCell::new(crate::report::CpuMeter::default()),
         audio_failing: RefCell::new(Vec::new()),
         report_note: None,
+        conn_test: None,
+        conn_tick: Instant::now(),
         record_job: None,
         chat_out: crate::chat_send::ChatSender::start(engine.config().chat.clone()),
         css_done: crossbeam_channel::unbounded(),
@@ -1005,6 +1013,21 @@ pub fn run() -> Result<()> {
     }
     if import_obs {
         a.import_obs(true);
+    }
+    if wizard_done
+        && emision::twitch_with_key(&a.engine.config()).is_some()
+        && unsafe {
+            MessageBoxW(
+                Some(hwnd),
+                w!(
+                    "¿Probamos ahora tu conexión con Twitch? Son 15 segundos en modo prueba: no sales en directo ni lo ve nadie, y te dice si tu subida aguanta la calidad elegida."
+                ),
+                w!("Prueba de conexión"),
+                MB_YESNO | MB_ICONQUESTION,
+            )
+        } == IDYES
+    {
+        a.begin_conn_test();
     }
     if let Some(e) = ws_error {
         message_box(hwnd, &format!("El control remoto (obs-websocket) no arrancó: {e:#}\n\nEl deck del móvil no podrá controlar NoOBS hasta que cierres OBS y reinicies NoOBS."));

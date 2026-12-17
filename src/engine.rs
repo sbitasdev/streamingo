@@ -681,6 +681,25 @@ impl Engine {
         Ok(())
     }
 
+    /// Prueba de conexión (ver `conntest`): emite como siempre, pero sin informe de sesión.
+    pub fn start_test(&self, dest: Destination) -> Result<()> {
+        if self.is_streaming() {
+            bail!("ya se está emitiendo");
+        }
+        self.start_with_destinations(vec![dest])?;
+        *self.inner.report.lock() = None;
+        // Con la imagen quieta el codificador apenas manda nada: se rellena hasta el bitrate
+        // configurado para medir de verdad si la conexión lo aguanta.
+        let v = self.config().video;
+        if let Some(s) = self.inner.session.lock().as_ref()
+            && let Some(b) = s.outputs.broadcaster.read().as_ref()
+        {
+            b.set_padding(v.kbps, v.fps);
+        }
+        log::info!("prueba de conexión: emitiendo en modo bandwidthtest");
+        Ok(())
+    }
+
     /// Reaperturas de los micros y las salidas de audio (para el informe). Los programas y las
     /// fuentes web no cuentan: que «se abran» cuando arranca el juego o la página es lo normal.
     fn device_reopens(&self) -> Vec<(String, u32)> {
@@ -1247,6 +1266,9 @@ impl Inner {
                 v.kbps
             }
         };
+        if let Some(b) = b.as_ref() {
+            b.follow_padding(current, v.fps);
+        }
         let mut st = self.stats.lock();
         st.video_kbps = current;
         st.video_target_kbps = v.kbps;
