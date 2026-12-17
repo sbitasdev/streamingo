@@ -54,6 +54,10 @@ pub(super) struct Preview {
     clear: [f32; 4],
     /// Proyector: siempre el programa, sin partir en modo estudio.
     projector: bool,
+    /// Proyector de multiview: lo que sale y cada escena en miniatura, en cuadrícula.
+    pub(super) multiview: bool,
+    /// Dónde quedó cada miniatura en el último dibujo (para el clic): rectángulo y escena.
+    cells: Vec<(Rect, String)>,
     /// Modo estudio en el último dibujo: a la izquierda la vista previa (la que se edita) y a
     /// la derecha el programa.
     studio: bool,
@@ -75,6 +79,8 @@ impl Preview {
             drag: None,
             clear: theme::PREVIEW_CLEAR,
             projector: false,
+            multiview: false,
+            cells: Vec::new(),
             studio: false,
         })
     }
@@ -125,6 +131,61 @@ impl Preview {
         Ok(())
     }
 
+    /// Multiview: en cuadrícula, lo que sale (borde rojo) y cada escena; la que se edita, con
+    /// borde de color de acento. Las celdas se recuerdan para el clic.
+    fn present_multiview(&mut self, engine: &Engine, swapchain: &IDXGISwapChain1, size: (u32, u32)) -> Result<()> {
+        let Some(rtv) = self.rtv.clone() else { return Ok(()) };
+        let scenes = engine.multiview_scenes();
+        let cfg = engine.config();
+        let program = engine.program_scene();
+        let n = scenes.len() + 1;
+        let cols = (n as f32).sqrt().ceil().max(1.0) as usize;
+        let rows = n.div_ceil(cols);
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        let gap = 6.0;
+        let cell_w = ((w - gap * (cols as f32 + 1.0)) / cols as f32).max(1.0);
+        let cell_h = ((h - gap * (rows as f32 + 1.0)) / rows as f32).max(1.0);
+        let full = |texture, rect| DrawItem { texture, rect, crop: Crop::default(), opacity: 1.0, filters: Default::default(), xform: Default::default(), mask: None, lut: None };
+        let mut items = Vec::new();
+        self.cells.clear();
+        let all = std::iter::once((None, engine.canvas())).chain(scenes.into_iter().map(|(n, t)| (Some(n), t)));
+        for (i, (name, tex)) in all.enumerate() {
+            let (c, r) = (i % cols, i / cols);
+            let area = Rect { x: gap + c as f32 * (cell_w + gap), y: gap + r as f32 * (cell_h + gap), w: cell_w, h: cell_h };
+            let rect = fit_rect(area, (cfg.video.width, cfg.video.height));
+            items.push(full(tex, rect));
+            // Lo que sale, en rojo; la escena en directo y la que se edita, marcadas también.
+            let mark = match &name {
+                None => true,
+                Some(n) => *n == program,
+            };
+            if mark {
+                let t = 3.0;
+                for edge in [
+                    Rect { x: rect.x - t, y: rect.y - t, w: rect.w + 2.0 * t, h: t },
+                    Rect { x: rect.x - t, y: rect.y + rect.h, w: rect.w + 2.0 * t, h: t },
+                    Rect { x: rect.x - t, y: rect.y, w: t, h: rect.h },
+                    Rect { x: rect.x + rect.w, y: rect.y, w: t, h: rect.h },
+                ] {
+                    items.push(full(self.outline.clone(), edge));
+                }
+            }
+            if let Some(n) = name {
+                self.cells.push((rect, n));
+            }
+        }
+        self.comp.render_to(&rtv, size.0, size.1, &items, self.clear)?;
+        unsafe {
+            let _ = swapchain.Present(0, DXGI_PRESENT(0));
+        }
+        Ok(())
+    }
+
+    /// Multiview: la escena de la celda bajo el punto (en píxeles de la ventana).
+    pub(super) fn cell_at(&self, x: i32, y: i32) -> Option<String> {
+        self.cells.iter().find(|(r, _)| x as f32 >= r.x && x as f32 <= r.x + r.w && y as f32 >= r.y && y as f32 <= r.y + r.h).map(|(_, n)| n.clone())
+    }
+
     fn client_size(&self) -> (u32, u32) {
         let mut r = RECT::default();
         unsafe {
@@ -169,6 +230,9 @@ impl Preview {
                 self.rtv = rtv;
             }
             self.size = size;
+        }
+        if self.multiview {
+            return self.present_multiview(engine, &swapchain, size);
         }
         // Escena vertical en edición: se ve (y se edita) el lienzo vertical, solo. Un grupo en
         // edición: su lienzo aparte, solo (lo que sale no cambia).
@@ -258,6 +322,7 @@ const MENU_PROJECTOR_CLOSE: u32 = 4101;
 const MENU_SCREENSHOT: u32 = 4102;
 const MENU_SCREENSHOT_HOTKEY: u32 = 4103;
 const MENU_STATS: u32 = 4104;
+const MENU_MULTIVIEW: u32 = 4105;
 
 impl App {
     /// Clic derecho en la vista previa: proyectores.
@@ -279,6 +344,7 @@ impl App {
             menu_sep(menu);
             menu_sub(menu, full, "Proyector a pantalla completa");
             menu_add(menu, MENU_PROJECTOR_WINDOW, "Proyector en ventana", true);
+            menu_add(menu, MENU_MULTIVIEW, "Multiview (todas las escenas)", true);
             menu_sep(menu);
             menu_add(menu, MENU_PROJECTOR_CLOSE, "Cerrar los proyectores", !self.projectors.is_empty());
             menu_sep(menu);
@@ -303,7 +369,8 @@ impl App {
                 }
                 self.refresh_lists();
             }
-            MENU_PROJECTOR_WINDOW => self.open_projector(None),
+            MENU_PROJECTOR_WINDOW => self.open_projector(None, false),
+            MENU_MULTIVIEW => self.open_projector(None, true),
             MENU_SCREENSHOT => self.save_screenshot(),
             MENU_STATS => self.open_stats(),
             MENU_SCREENSHOT_HOTKEY => {
@@ -318,13 +385,13 @@ impl App {
                     }
                 }
             }
-            _ if (MENU_PROJECTOR..MENU_PROJECTOR + 100).contains(&cmd) => self.open_projector(monitors.get((cmd - MENU_PROJECTOR) as usize).copied()),
+            _ if (MENU_PROJECTOR..MENU_PROJECTOR + 100).contains(&cmd) => self.open_projector(monitors.get((cmd - MENU_PROJECTOR) as usize).copied(), false),
             _ => {}
         }
     }
 
     /// El directo a pantalla completa en `monitor`, o en una ventana normal. Esc lo cierra.
-    fn open_projector(&mut self, monitor: Option<HMONITOR>) {
+    fn open_projector(&mut self, monitor: Option<HMONITOR>, multiview: bool) {
         let result: Result<()> = (|| unsafe {
             let (style, (x, y, w, h)) = match monitor {
                 Some(m) => {
@@ -362,6 +429,13 @@ impl App {
             let mut p = Preview::new(&self.engine, hwnd)?;
             p.clear = [0.0, 0.0, 0.0, 1.0];
             p.projector = true;
+            p.multiview = multiview;
+            if multiview {
+                let _ = SetWindowTextW(hwnd, w!("NoOBS · Multiview (clic en una escena para ponerla; Esc para cerrar)"));
+                self.engine.set_multiview(true);
+            }
+            // Para el clic del multiview, la ventana sabe a qué App pertenece.
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, self as *mut App as isize);
             self.projectors.push(p);
             let _ = SetForegroundWindow(hwnd);
             Ok(())
@@ -378,6 +452,19 @@ pub(super) unsafe extern "system" fn projector_proc(hwnd: HWND, msg: u32, wparam
     unsafe {
         match msg {
             WM_ERASEBKGND => LRESULT(1),
+            WM_LBUTTONDOWN => {
+                let a = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut App;
+                if !a.is_null() {
+                    let (x, y) = ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32);
+                    let scene = (*a).projectors.iter().find(|p| p.hwnd == hwnd && p.multiview).and_then(|p| p.cell_at(x, y));
+                    if let Some(s) = scene
+                        && let Err(e) = (*a).engine.set_program_scene(&s)
+                    {
+                        log::warn!("multiview: {e:#}");
+                    }
+                }
+                LRESULT(0)
+            }
             WM_KEYDOWN if wparam.0 == windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE.0 as usize => {
                 let _ = DestroyWindow(hwnd);
                 LRESULT(0)

@@ -142,6 +142,8 @@ struct App {
     last_cpu: Cell<Option<f32>>,
     /// Ventana de estadísticas, si está abierta.
     stats: Option<estadisticas::StatsWindow>,
+    /// Si hay algún proyector de multiview abierto.
+    multiview_on: bool,
     /// Entradas de audio que no capturan ahora mismo (para repintar sus nombres al cambiar).
     audio_failing: RefCell<Vec<String>>,
     /// Resultado del último informe de sesión, para la barra de estado (un rato tras parar).
@@ -556,6 +558,12 @@ impl App {
         }
         // Los proyectores cerrados (Esc, clic derecho) ya no son ventanas.
         self.projectors.retain(|p| unsafe { IsWindow(Some(p.hwnd)) }.as_bool());
+        // Las miniaturas del multiview solo se dibujan con uno abierto.
+        let mv = self.projectors.iter().any(|p| p.multiview);
+        if mv != self.multiview_on {
+            self.multiview_on = mv;
+            self.engine.set_multiview(mv);
+        }
         for p in &mut self.projectors {
             if let Err(e) = p.present(&self.engine) {
                 log::warn!("proyector: {e:#}");
@@ -998,6 +1006,7 @@ pub fn run() -> Result<()> {
         cpu: RefCell::new(crate::report::CpuMeter::default()),
         last_cpu: Cell::new(None),
         stats: None,
+        multiview_on: false,
         audio_failing: RefCell::new(Vec::new()),
         report_note: None,
         conn_test: None,

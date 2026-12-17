@@ -25,6 +25,7 @@ pub fn run(args: &[String]) -> Result<()> {
     // Pruebas: ocultar una fuente de la escena actual a los N s, y capturas del lienzo a los N s.
     let mut hide: Vec<(String, f64)> = Vec::new();
     let mut shots: Vec<(f64, String)> = Vec::new();
+    let mut multiview_dir: Option<String> = None;
     let mut ws = false;
     let mut chat_demo = false;
     let mut replay = false;
@@ -46,6 +47,8 @@ pub fn run(args: &[String]) -> Result<()> {
             "--rtmp-vertical" => rtmp_vertical.push(val()?),
             // Cambia de escena a mitad de la prueba: --switch "Nombre"
             "--switch" => scene_after = Some(val()?),
+            // --multiview carpeta: dibuja las miniaturas y las guarda al acabar.
+            "--multiview" => multiview_dir = Some(val()?),
             // --ocultar "Fuente@3.5": oculta esa fuente de la escena actual a los 3,5 s.
             "--ocultar" => {
                 let v = val()?;
@@ -144,6 +147,9 @@ pub fn run(args: &[String]) -> Result<()> {
         let p = engine.stop_recording();
         println!("Ciclo {}: grabar {start_ms} ms, reanudar {resume_ms} ms, parar {} ms → {}", i + 1, t.elapsed().as_millis(), p.unwrap_or_default());
     }
+    if multiview_dir.is_some() {
+        engine.set_multiview(true);
+    }
     let start = Instant::now();
     let mut switched = false;
     let mut peaks: Vec<(String, f32)> = Vec::new();
@@ -203,6 +209,9 @@ pub fn run(args: &[String]) -> Result<()> {
                 println!("Escena → {s}");
             }
         }
+    }
+    if let Some(d) = &multiview_dir {
+        println!("Multiview: {} miniaturas en {d}", engine.save_multiview(d)?);
     }
     if replay {
         println!("Repetición: {}", engine.save_replay()?);

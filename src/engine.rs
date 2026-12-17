@@ -195,6 +195,9 @@ impl Outputs {
     }
 }
 
+/// Tamaño de cada miniatura del multiview.
+const MULTIVIEW_SIZE: (u32, u32) = (480, 270);
+
 /// Un elemento de una escena: (escena, fuente, posición).
 type ItemKey = (String, String, usize);
 
@@ -263,6 +266,9 @@ struct Inner {
     item_fades: Mutex<HashMap<ItemKey, (bool, Instant)>>,
     /// El vídeo de la transición «stinger» mientras suena.
     stinger: Mutex<Option<StingerPlay>>,
+    /// Multiview: con un proyector de multiview abierto, cada escena en miniatura.
+    multiview: AtomicBool,
+    multiview_comps: Mutex<Vec<(String, Compositor)>>,
     /// Búfer de audio de cada fuente multimedia (por nombre): lo llena la fuente y lo lee el
     /// mezclador como una entrada más. Existe aunque la fuente esté cerrada.
     media_audio: Mutex<HashMap<String, Arc<audio::SourceBuffer>>>,
@@ -337,6 +343,8 @@ impl Engine {
             video_delays: Mutex::new(HashMap::new()),
             item_fades: Mutex::new(HashMap::new()),
             stinger: Mutex::new(None),
+            multiview: AtomicBool::new(false),
+            multiview_comps: Mutex::new(Vec::new()),
             media_audio: Mutex::new(HashMap::new()),
             masks: Mutex::new(HashMap::new()),
             luts: Mutex::new(HashMap::new()),
@@ -383,6 +391,32 @@ impl Engine {
     pub fn editing_vertical(&self) -> bool {
         let cfg = self.inner.config.read();
         cfg.is_vertical(&cfg.current_scene) && !cfg.is_group(&cfg.current_scene)
+    }
+
+    /// Multiview: dibujar (o dejar de dibujar) cada escena en miniatura.
+    pub fn set_multiview(&self, on: bool) {
+        if !self.inner.multiview.swap(on, Ordering::Relaxed) && on {
+            self.inner.revision.fetch_add(1, Ordering::Relaxed);
+        }
+        if !on {
+            self.inner.multiview_comps.lock().clear();
+        }
+    }
+
+    /// Guarda cada miniatura del multiview como PNG en `dir` (pruebas). Devuelve cuántas.
+    pub fn save_multiview(&self, dir: &str) -> Result<usize> {
+        std::fs::create_dir_all(dir)?;
+        let comps = self.inner.multiview_comps.lock();
+        for (name, c) in comps.iter() {
+            let px = c.read_pixels()?;
+            sources::save_png(&std::path::Path::new(dir).join(format!("{name}.png")).display().to_string(), c.width, c.height, &px)?;
+        }
+        Ok(comps.len())
+    }
+
+    /// Las miniaturas del multiview: (escena, lienzo), en el orden de las escenas.
+    pub fn multiview_scenes(&self) -> Vec<(String, ID3D11Texture2D)> {
+        self.inner.multiview_comps.lock().iter().map(|(n, c)| (n.clone(), c.canvas.clone())).collect()
     }
 
     /// Si se está editando un grupo de fuentes (se ve aparte, sin que salga).
@@ -1684,6 +1718,13 @@ impl Inner {
         } else {
             None
         };
+        // Multiview: las escenas normales (ni verticales ni grupos), en miniatura.
+        let multiview: Vec<(String, Vec<DrawItem>)> = if self.multiview.load(Ordering::Relaxed) {
+            cfg.scenes.iter().filter(|s| !s.vertical && !s.group).take(24).map(|s| (s.name.clone(), self.scene_items(&cfg, &s.name, &sources, time, None))).collect()
+        } else {
+            Vec::new()
+        };
+        let canvas = (cfg.video.width as f32, cfg.video.height as f32);
         let (mut kind, dir) = (cfg.video.transition, cfg.video.transition_dir);
         // Un stinger sin vídeo elegido hace de fundido.
         let stinger = cfg.video.stinger.clone().filter(|_| kind == crate::transition::TransitionKind::Stinger);
@@ -1721,6 +1762,33 @@ impl Inner {
                 *sc = Some(Compositor::new(&self.gpu(), w, h)?);
             }
             sc.as_mut().unwrap().render(&items, [0.0, 0.0, 0.0, 1.0])?;
+        }
+        if !multiview.is_empty() {
+            let (tw, th) = MULTIVIEW_SIZE;
+            let k = tw as f32 / canvas.0.max(1.0);
+            let order: Vec<String> = multiview.iter().map(|(n, _)| n.clone()).collect();
+            let mut comps = self.multiview_comps.lock();
+            comps.retain(|(n, _)| order.contains(n));
+            for (name, items) in multiview {
+                let i = match comps.iter().position(|(n, _)| *n == name) {
+                    Some(i) => i,
+                    None => {
+                        comps.push((name.clone(), Compositor::new(&self.gpu(), tw, th)?));
+                        comps.len() - 1
+                    }
+                };
+                // Las coordenadas son del lienzo: a escala de la miniatura.
+                let small: Vec<DrawItem> = items
+                    .into_iter()
+                    .map(|mut d| {
+                        d.rect = crate::compositor::Rect { x: d.rect.x * k, y: d.rect.y * k, w: d.rect.w * k, h: d.rect.h * k };
+                        d
+                    })
+                    .collect();
+                comps[i].1.render(&small, [0.0, 0.0, 0.0, 1.0])?;
+            }
+            // Mismo orden que las escenas.
+            comps.sort_by_key(|(n, _)| order.iter().position(|m| m == n));
         }
         if let Some((items, (w, h))) = vertical {
             let mut vc = self.vertical_comp.lock();
