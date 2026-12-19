@@ -131,6 +131,51 @@ pub struct VideoSettings {
     /// El vídeo de la transición «stinger» y cuándo cambia la escena.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stinger: Option<Stinger>,
+    /// Códec de la emisión. Twitch y Kick solo aceptan H.264; HEVC y AV1 van por Enhanced
+    /// RTMP (YouTube, por ejemplo).
+    #[serde(default, skip_serializing_if = "VideoCodec::is_h264")]
+    pub codec: VideoCodec,
+}
+
+/// Códec de vídeo. HEVC y AV1 solo si la gráfica los codifica.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoCodec {
+    #[default]
+    H264,
+    Hevc,
+    Av1,
+}
+
+impl VideoCodec {
+    pub const ALL: [VideoCodec; 3] = [VideoCodec::H264, VideoCodec::Hevc, VideoCodec::Av1];
+
+    pub fn is_h264(&self) -> bool {
+        *self == VideoCodec::H264
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            VideoCodec::H264 => "H.264",
+            VideoCodec::Hevc => "HEVC (H.265)",
+            VideoCodec::Av1 => "AV1",
+        }
+    }
+
+    /// Identificador de Enhanced RTMP y del MP4 (`None` en H.264, que va por el FLV de siempre).
+    pub fn fourcc(self) -> Option<[u8; 4]> {
+        match self {
+            VideoCodec::H264 => None,
+            VideoCodec::Hevc => Some(*b"hvc1"),
+            VideoCodec::Av1 => Some(*b"av01"),
+        }
+    }
+}
+
+/// Twitch y Kick no aceptan HEVC ni AV1 en su servidor normal.
+pub fn h264_only(url: &str) -> bool {
+    let u = url.to_ascii_lowercase();
+    u.contains("twitch.tv") || u.contains("kick.com") || u.contains("live-video.net")
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -393,6 +438,10 @@ pub struct RecordingSettings {
     /// Grabar además cada entrada de audio en su propia pista (para editar).
     #[serde(default, skip_serializing_if = "is_false")]
     pub separate_tracks: bool,
+    /// Códec de la grabación y la repetición; sin él, el de la emisión. Si no coinciden, se
+    /// codifica aparte mientras se graba.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codec: Option<VideoCodec>,
 }
 
 impl Default for VideoSettings {
@@ -407,6 +456,7 @@ impl Default for VideoSettings {
             transition: Default::default(),
             transition_dir: Default::default(),
             stinger: None,
+            codec: VideoCodec::H264,
         }
     }
 }
@@ -433,7 +483,7 @@ impl Default for AudioSettings {
 impl Default for RecordingSettings {
     fn default() -> Self {
         let videos = std::env::var("USERPROFILE").map(|p| format!("{p}\\Videos")).unwrap_or_else(|_| ".".into());
-        Self { folder: videos, replay_secs: 30, replay_with_stream: true, vertical: false, without_live_only: true, separate_tracks: false }
+        Self { folder: videos, replay_secs: 30, replay_with_stream: true, vertical: false, without_live_only: true, separate_tracks: false, codec: None }
     }
 }
 

@@ -18,6 +18,8 @@ const ID_SET_REC_VERT: i32 = 1120;
 const ID_SET_REC_NOLIVE: i32 = 1121;
 const ID_SET_DELAY: i32 = 1122;
 const ID_SET_TRACKS: i32 = 1123;
+const ID_SET_CODEC: i32 = 1124;
+const ID_SET_REC_CODEC: i32 = 1125;
 const ID_SET_FPS: i32 = 1101;
 const ID_SET_VKBPS: i32 = 1102;
 const ID_SET_ADAPTIVE: i32 = 1103;
@@ -322,12 +324,15 @@ impl App {
             Field(&'a str, i32, &'a str, &'a str),
             Toggle(&'a str, i32, bool),
             Folder(&'a str),
+            /// Un botón que abre un menú de opciones (los códecs).
+            Choice(&'a str, i32, String),
         }
         let rows = [
             Row::Section("VÍDEO"),
             Row::Field("Resolución del lienzo", ID_SET_RES, &form.resolution, "1920x1080, 1280x720…"),
             Row::Field("Fotogramas por segundo", ID_SET_FPS, &form.fps, "30 o 60"),
             Row::Field("Bitrate de vídeo (kbps)", ID_SET_VKBPS, &form.video_kbps, "Twitch admite hasta 6000"),
+            Row::Choice("Códec de la emisión", ID_SET_CODEC, form.codec.label().to_owned()),
             Row::Toggle("Bajar el bitrate si la conexión no da abasto", ID_SET_ADAPTIVE, form.adaptive),
             Row::Field("Retardo de la emisión (s)", ID_SET_DELAY, &form.stream_delay, "0 = sin retardo; contra el stream sniping"),
             Row::Field("Transición entre escenas (ms)", ID_SET_FADE, &form.transition_ms, "0 = corte seco"),
@@ -338,6 +343,7 @@ impl App {
             Row::Field("Bitrate de audio (kbps)", ID_SET_AKBPS, &form.audio_kbps, "160 está bien"),
             Row::Section("GRABACIÓN"),
             Row::Folder(&form.folder),
+            Row::Choice("Códec de la grabación", ID_SET_REC_CODEC, crate::settings::record_codec_label(form.record_codec)),
             Row::Field("Repetición instantánea (s)", ID_SET_REPLAY, &form.replay_secs, "segundos que guarda"),
             Row::Toggle("Activar la repetición al empezar a emitir", ID_SET_REPLAY_AUTO, form.replay_with_stream),
             Row::Toggle("Grabar también la vertical (9:16), en otro archivo", ID_SET_REC_VERT, form.record_vertical),
@@ -398,6 +404,10 @@ impl App {
                         let t = place(theme::button(hwnd, l, *id, Style::Toggle, None), pad, y, cw - 2 * pad, field);
                         theme::set_on(t, *on);
                     }
+                    Row::Choice(l, id, v) => {
+                        label(l, y);
+                        place(theme::button(hwnd, v, *id, Style::Neutral, None), fx, y, fw, field);
+                    }
                     Row::Folder(v) => {
                         label("Carpeta de las grabaciones", y);
                         let bw = self.px(96);
@@ -424,6 +434,45 @@ impl App {
         }
     }
 
+    /// Menú de códecs bajo su botón de Ajustes: solo los que la gráfica sabe codificar.
+    fn pick_codec(&self, dlg: HWND, id: i32) {
+        let button = item(dlg, id);
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(button, &mut r);
+        }
+        let current = get_text(button);
+        let mut options: Vec<String> = Vec::new();
+        if id == ID_SET_REC_CODEC {
+            options.push(crate::settings::record_codec_label(None));
+        }
+        options.extend(self.engine.available_codecs().into_iter().map(|c| c.label().to_owned()));
+        let menu = unsafe { CreatePopupMenu() }.unwrap_or_default();
+        for (i, o) in options.iter().enumerate() {
+            menu_add(menu, 1 + i as u32, o, true);
+            if *o == current {
+                unsafe {
+                    let _ = CheckMenuItem(menu, 1 + i as u32, MF_CHECKED.0);
+                }
+            }
+        }
+        if id == ID_SET_CODEC {
+            menu_sep(menu);
+            menu_add(menu, 0, "Twitch y Kick solo aceptan H.264; HEVC y AV1, YouTube", false);
+        }
+        let missing: Vec<&str> = crate::config::VideoCodec::ALL.iter().filter(|c| !self.engine.available_codecs().contains(c)).map(|c| c.label()).collect();
+        if !missing.is_empty() {
+            menu_add(menu, 0, &format!("Tu gráfica no codifica {}", missing.join(" ni ")), false);
+        }
+        let cmd = popup(dlg, menu, (r.left, r.bottom));
+        if let Some(o) = options.get((cmd as usize).wrapping_sub(1)) {
+            set_text(button, o);
+            unsafe {
+                let _ = InvalidateRect(Some(button), None, false);
+            }
+        }
+    }
+
     fn save_settings(&mut self, dlg: HWND) {
         let text = |id: i32| get_text(item(dlg, id));
         let form = crate::settings::Form {
@@ -442,6 +491,8 @@ impl App {
             record_without_live_only: theme::is_on(item(dlg, ID_SET_REC_NOLIVE)),
             stream_delay: text(ID_SET_DELAY),
             separate_tracks: theme::is_on(item(dlg, ID_SET_TRACKS)),
+            codec: crate::settings::codec_from_label(&text(ID_SET_CODEC)).unwrap_or_default(),
+            record_codec: crate::settings::codec_from_label(&text(ID_SET_REC_CODEC)),
         };
         let mut cfg = self.engine.config().clone();
         let restart = match form.apply(&mut cfg) {
@@ -490,7 +541,7 @@ impl App {
     pub(super) fn begin_conn_test(&mut self) {
         let cfg = self.engine.config();
         let Some((d, key)) = twitch_with_key(&cfg) else { return };
-        let dest = crate::output::Destination { name: d.name, url: d.url, key: crate::conntest::test_key(&key) };
+        let dest = crate::output::Destination { name: d.name, url: d.url, key: crate::conntest::test_key(&key), video_fourcc: None };
         match self.engine.start_test(dest) {
             Ok(()) => {
                 self.conn_test = Some(crate::conntest::ConnTest::new(cfg.video.kbps));
@@ -657,6 +708,10 @@ pub(super) unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam:
                     ID_SET_SAVE => (*p).save_settings(hwnd),
                     ID_SET_CANCEL => {
                         let _ = DestroyWindow(hwnd);
+                    }
+                    ID_SET_CODEC | ID_SET_REC_CODEC => {
+                        let id = (wparam.0 & 0xFFFF) as i32;
+                        (*p).pick_codec(hwnd, id);
                     }
                     ID_SET_BROWSE => {
                         let folder = item(hwnd, ID_SET_FOLDER);

@@ -1,7 +1,7 @@
 //! Ajustes generales tal como se escriben en la ventana de Ajustes: se comprueban aquí
 //! (sin ventanas, para poder probarlo) y se pasan a la configuración.
 
-use crate::config::Config;
+use crate::config::{Config, VideoCodec};
 use anyhow::{Result, bail};
 
 /// Lo que se ve en la ventana de Ajustes, como texto (lo que escribe el usuario).
@@ -22,6 +22,22 @@ pub struct Form {
     pub record_without_live_only: bool,
     pub stream_delay: String,
     pub separate_tracks: bool,
+    /// Códec de la emisión y de la grabación (`None`: el de la emisión).
+    pub codec: VideoCodec,
+    pub record_codec: Option<VideoCodec>,
+}
+
+/// Cómo se ve el códec de la grabación en Ajustes.
+pub fn record_codec_label(c: Option<VideoCodec>) -> String {
+    match c {
+        None => "Igual que la emisión".to_owned(),
+        Some(c) => c.label().to_owned(),
+    }
+}
+
+/// Lo contrario de `label()` (y de `record_codec_label`: «Igual…» es `None`).
+pub fn codec_from_label(s: &str) -> Option<VideoCodec> {
+    VideoCodec::ALL.into_iter().find(|c| c.label() == s)
 }
 
 impl Form {
@@ -42,6 +58,8 @@ impl Form {
             record_without_live_only: c.recording.without_live_only,
             stream_delay: c.stream_delay_secs.to_string(),
             separate_tracks: c.recording.separate_tracks,
+            codec: c.video.codec,
+            record_codec: c.recording.codec,
         }
     }
 
@@ -79,6 +97,9 @@ impl Form {
         c.recording.without_live_only = self.record_without_live_only;
         c.stream_delay_secs = stream_delay;
         c.recording.separate_tracks = self.separate_tracks;
+        c.video.codec = self.codec;
+        // Elegir para la grabación el mismo que la emisión es lo mismo que «igual que la emisión».
+        c.recording.codec = self.record_codec.filter(|r| *r != self.codec);
         Ok(restart)
     }
 }
@@ -159,5 +180,21 @@ mod tests {
         assert!(bad(|f| f.video_kbps = "mucho".into()).contains("no es un número"));
         assert!(bad(|f| f.folder = " ".into()).contains("carpeta"));
         assert_eq!(parse_resolution("2560 × 1440").unwrap(), (2560, 1440));
+    }
+
+    #[test]
+    fn codecs_de_emision_y_grabacion() {
+        let mut c = Config::default();
+        let mut f = Form::of(&c);
+        assert_eq!((f.codec, f.record_codec), (VideoCodec::H264, None));
+        f.record_codec = Some(VideoCodec::Hevc);
+        f.apply(&mut c).unwrap();
+        assert_eq!((c.video.codec, c.recording.codec), (VideoCodec::H264, Some(VideoCodec::Hevc)));
+        // El mismo que la emisión se guarda como «igual».
+        f.codec = VideoCodec::Hevc;
+        f.apply(&mut c).unwrap();
+        assert_eq!((c.video.codec, c.recording.codec), (VideoCodec::Hevc, None));
+        assert_eq!(codec_from_label(&record_codec_label(Some(VideoCodec::Av1))), Some(VideoCodec::Av1));
+        assert_eq!(codec_from_label(&record_codec_label(None)), None);
     }
 }

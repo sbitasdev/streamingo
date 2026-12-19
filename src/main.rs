@@ -13,6 +13,7 @@ mod autoscene;
 mod capture;
 mod chat;
 mod chat_send;
+mod codec;
 mod collections;
 mod compositor;
 mod config;
@@ -34,6 +35,7 @@ mod obsws;
 mod output;
 mod overlay;
 mod panels;
+mod probe;
 mod recorder;
 mod report;
 mod resample;
@@ -77,6 +79,7 @@ fn main() {
         None => ui::run(),
         Some("selftest") => selftest::Options::parse(&args[1..]).and_then(selftest::run),
         Some("sink") => sink::run(&args[1..]),
+        Some("probe") => probe::run(&args[1..]),
         Some("run") => headless::run(&args[1..]),
         Some("update") => update::cli(&args[1..]),
         Some("import-obs") => obs_import::run(&args[1..]),
@@ -119,6 +122,10 @@ fn main() {
             let default = audio::default_render_id();
             for (id, name) in audio::render_devices() {
                 println!("  {}{name}    ({id})", if default.as_deref() == Some(id.as_str()) { "* " } else { "  " });
+            }
+            match encoder::startup().and_then(|_| gpu::Gpu::new()) {
+                Ok(g) => println!("Códecs por hardware en la gráfica del lienzo: {}", encoder::available(&g).iter().map(|c| c.label()).collect::<Vec<_>>().join(", ")),
+                Err(e) => println!("Códecs: no se pudo abrir la gráfica ({e:#})"),
             }
             Ok(())
         }

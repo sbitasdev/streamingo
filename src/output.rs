@@ -21,6 +21,8 @@ pub struct Destination {
     pub name: String,
     pub url: String,
     pub key: String,
+    /// FourCC del vídeo si va por Enhanced RTMP (HEVC o AV1); `None` en H.264.
+    pub video_fourcc: Option<[u8; 4]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -57,7 +59,7 @@ impl Headers {
             PacketKind::Video => Some(&mut self.video),
             PacketKind::Audio => Some(&mut self.audio),
             PacketKind::VodAudio => Some(&mut self.vod_audio),
-            PacketKind::TrackAudio(_) => None,
+            PacketKind::TrackAudio(_) | PacketKind::RecordVideo => None,
         }
     }
 
@@ -249,8 +251,8 @@ impl Broadcaster {
 
 impl Fanout {
     fn dispatch(&self, p: &MediaPacket) {
-        // Las pistas de audio aparte son solo para la grabación.
-        if matches!(p.kind, PacketKind::TrackAudio(_)) {
+        // Las pistas de audio aparte y el vídeo de la grabación en otro códec son solo para ella.
+        if matches!(p.kind, PacketKind::TrackAudio(_) | PacketKind::RecordVideo) {
             return;
         }
         let pad = self.pad_frame_bytes.load(Ordering::Relaxed) as usize;
@@ -337,7 +339,7 @@ impl WorkerCtx {
         let mut attempt = 0u32;
         while !self.stop.load(Ordering::Relaxed) {
             self.set_state(if attempt == 0 { DestState::Connecting } else { self.status.state.lock().clone() });
-            let err = match RtmpClient::publish(&self.dest.url, &self.dest.key) {
+            let err = match RtmpClient::publish_with(&self.dest.url, &self.dest.key, self.dest.video_fourcc) {
                 Ok(client) => {
                     if attempt > 0 {
                         self.status.reconnects.fetch_add(1, Ordering::Relaxed);
@@ -478,7 +480,7 @@ mod tests {
     fn con_retardo_no_conecta_ni_envia_hasta_que_toca() {
         let server = FakeServer::start(1, |_, _| false);
         let delay = Duration::from_millis(600);
-        let b = Broadcaster::start_with(vec![Destination { name: "prueba".into(), url: server.url(), key: "k".into() }], |_| Duration::from_millis(50), delay);
+        let b = Broadcaster::start_with(vec![Destination { name: "prueba".into(), url: server.url(), key: "k".into(), video_fourcc: None }], |_| Duration::from_millis(50), delay);
         let st = b.statuses()[0].clone();
         let t0 = Instant::now();
         b.push(&pkt(PacketKind::Script, 0, false, true));
@@ -508,7 +510,11 @@ mod tests {
     #[test]
     fn reconecta_y_reenvia_cabeceras() {
         let server = FakeServer::start(2, |conn, msg_index| conn == 0 && msg_index == 2);
-        let b = Broadcaster::start_with(vec![Destination { name: "prueba".into(), url: server.url(), key: "k".into() }], |_| Duration::from_millis(50), Duration::ZERO);
+        let b = Broadcaster::start_with(
+            vec![Destination { name: "prueba".into(), url: server.url(), key: "k".into(), video_fourcc: None }],
+            |_| Duration::from_millis(50),
+            Duration::ZERO,
+        );
         let st = b.statuses()[0].clone();
         b.push(&pkt(PacketKind::Script, 0, false, true));
         b.push(&pkt(PacketKind::Video, 0, true, true));

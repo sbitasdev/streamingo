@@ -270,7 +270,14 @@ pub struct RtmpClient {
 
 impl RtmpClient {
     /// Conecta, hace el handshake y deja el flujo publicado con la clave `key`.
+    #[cfg(test)]
     pub fn publish(server: &str, key: &str) -> Result<Self> {
+        Self::publish_with(server, key, None)
+    }
+
+    /// `video_fourcc`: si el vídeo va por Enhanced RTMP (HEVC, AV1), se anuncia en el connect
+    /// (`fourCcList`), como OBS.
+    pub fn publish_with(server: &str, key: &str, video_fourcc: Option<[u8; 4]>) -> Result<Self> {
         let url = parse_url(server)?;
         let addrs: Vec<_> = (url.host.as_str(), url.port).to_socket_addrs().with_context(|| format!("no se pudo resolver {}", url.host))?.collect();
         let mut last_err = anyhow!("{} no tiene direcciones", url.host);
@@ -298,7 +305,7 @@ impl RtmpClient {
         let mut client =
             RtmpClient { io, reader: ChunkReader::new(), stream_id: 0, next_tx: 1.0, window_ack: 2_500_000, last_ack: 0, out: Vec::with_capacity(64 * 1024), bytes_sent: 0 };
         client.handshake().context("handshake RTMP")?;
-        client.start_publish(&url, key)?;
+        client.start_publish(&url, key, video_fourcc)?;
         Ok(client)
     }
 
@@ -387,13 +394,14 @@ impl RtmpClient {
         bail!("el servidor no respondió a tiempo")
     }
 
-    fn start_publish(&mut self, url: &RtmpUrl, key: &str) -> Result<()> {
+    fn start_publish(&mut self, url: &RtmpUrl, key: &str, video_fourcc: Option<[u8; 4]>) -> Result<()> {
         self.send_raw(CSID_PROTOCOL, MSG_SET_CHUNK_SIZE, 0, 0, &(OUT_CHUNK_SIZE as u32).to_be_bytes())?;
-        let tx = self.command(
-            0,
-            "connect",
-            &[Amf::obj(&[("app", Amf::str(&url.app)), ("type", Amf::str("nonprivate")), ("flashVer", Amf::str("FMLE/3.0 (compatible; NoOBS)")), ("tcUrl", Amf::str(&url.tc_url))])],
-        )?;
+        let mut fields =
+            vec![("app", Amf::str(&url.app)), ("type", Amf::str("nonprivate")), ("flashVer", Amf::str("FMLE/3.0 (compatible; NoOBS)")), ("tcUrl", Amf::str(&url.tc_url))];
+        if let Some(f) = video_fourcc {
+            fields.push(("fourCcList", Amf::StrictArray(vec![Amf::str(&String::from_utf8_lossy(&f))])));
+        }
+        let tx = self.command(0, "connect", &[Amf::obj(&fields)])?;
         self.io.flush()?;
         self.wait_reply(Some(tx)).context("connect")?;
 
@@ -423,7 +431,7 @@ impl RtmpClient {
         use crate::flv::PacketKind::*;
         let csid = match pkt.kind {
             Audio | VodAudio | TrackAudio(_) => CSID_AUDIO,
-            Video => CSID_VIDEO,
+            Video | RecordVideo => CSID_VIDEO,
             Script => CSID_DATA,
         };
         let sid = self.stream_id;

@@ -280,6 +280,17 @@ los testers de la beta.
 - ✅ Ventana de estadísticas. ✅ Colecciones de escenas. ✅ Multiview con clic para cambiar de escena.
 - `noobs run` gana `--ocultar`, `--captura` y `--multiview` para probar todo esto sin ventanas.
 
+- ✅ **HEVC y AV1 (2026-12-19):** Ajustes → «Códec de la emisión» y «Códec de la grabación» (solo salen los que la
+  gráfica codifica: `noobs devices` los lista). La emisión en HEVC/AV1 va por Enhanced RTMP (`hvc1`/`av01`, cabecera
+  `hvcC`/`av1C`, `fourCcList` en el connect y `videocodecid` = FourCC); Twitch y Kick no la aceptan y NoOBS se niega a
+  empezar con un aviso. La grabación (y la repetición) puede ir en otro códec que la emisión: un segundo codificador
+  solo mientras se graba, con el mismo lienzo y reloj (lo típico: H.264 a Twitch y HEVC al disco). La vertical sigue
+  en H.264. *Probado* en la RTX 3080 (HEVC sí, AV1 no): emitir H.264 al receptor local grabando y con repetición en
+  HEVC → el receptor recibe H.264 y los dos MP4 son `hvc1` y se descodifican enteros con Media Foundation (484 frames
+  en 8 s, sin huecos; nuevo `noobs probe archivo.mp4`); emitir en HEVC → llegan la cabecera `0x90 hvc1` y 508
+  frames, con keyframe cada 2 s. AV1 solo con tests (no hay gráfica que lo codifique aquí). **Falta probar HEVC
+  contra YouTube de verdad.**
+
 **Queda (cada uno, una sesión propia):**
 - **Cámara virtual:** Windows 11 tiene `MFCreateVirtualCamera`, pero pide una DLL COM (un `IMFMediaSource`) registrada
   en el sistema, que carga el servicio Frame Server en otro proceso; los frames le llegarían por memoria compartida.
@@ -287,9 +298,6 @@ los testers de la beta.
   Estimado: 3–4 días.
 - **SRT y WHIP:** SRT necesita libsrt (C, con su compilación en Windows) o un crate maduro; WHIP es WebRTC (mucho
   más). Solo merece la pena si un destino lo pide.
-- **HEVC/AV1:** el codificador de Media Foundation los da en NVIDIA/AMD/Intel modernas, y Enhanced RTMP los admite
-  (`hvc1`/`av01`). YouTube los acepta; Twitch solo dentro de Enhanced Broadcasting (varias calidades, con su API).
-  Encaja con la fase 4.
 - **Plugins y scripts:** cuando haya testers que los pidan.
 
 ## Cómo se reparte el trabajo

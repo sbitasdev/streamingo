@@ -121,7 +121,7 @@ pub fn run(o: Options) -> Result<()> {
         .collect::<Result<_>>()?;
 
     let (pkt_tx, pkt_rx) = unbounded::<MediaPacket>();
-    let cfg = VideoConfig { width: o.width, height: o.height, fps: o.fps, kbps: o.kbps, keyframe_secs: 2 };
+    let cfg = VideoConfig { width: o.width, height: o.height, fps: o.fps, kbps: o.kbps, keyframe_secs: 2, codec: crate::config::VideoCodec::H264 };
     let video_tx = pkt_tx.clone();
     let encoder = VideoEncoder::start(&gpu, cfg, move |frame| {
         let ts = (frame.pts_100ns / 10_000) as u32;
@@ -143,6 +143,7 @@ pub fn run(o: Options) -> Result<()> {
         audio_kbps: if has_audio { o.audio_kbps } else { 0 },
         sample_rate: SAMPLE_RATE,
         channels: if has_audio { CHANNELS as u8 } else { 0 },
+        video_fourcc: None,
     };
     let mut headers = vec![MediaPacket { kind: PacketKind::Script, timestamp_ms: 0, keyframe: false, is_header: true, data: flv::metadata(&info) }];
     if has_audio {
@@ -160,7 +161,7 @@ pub fn run(o: Options) -> Result<()> {
                 .or_else(|_| if i == 0 { std::env::var("NOOBS_STREAM_KEY") } else { Err(std::env::VarError::NotPresent) })
                 .with_context(|| format!("falta la clave de {url} en {var}"))?;
             let name = crate::rtmp::parse_url(url)?.host;
-            Ok(Destination { name, url: url.clone(), key })
+            Ok(Destination { name, url: url.clone(), key, video_fourcc: None })
         })
         .collect::<Result<Vec<_>>>()?;
     let broadcaster = (!dests.is_empty()).then(|| Broadcaster::start(dests));
@@ -194,7 +195,7 @@ pub fn run(o: Options) -> Result<()> {
                 match p.kind {
                     PacketKind::Video => vframes += 1,
                     PacketKind::Audio => aframes += 1,
-                    PacketKind::Script | PacketKind::VodAudio | PacketKind::TrackAudio(_) => {}
+                    PacketKind::Script | PacketKind::VodAudio | PacketKind::TrackAudio(_) | PacketKind::RecordVideo => {}
                 }
             }
         }

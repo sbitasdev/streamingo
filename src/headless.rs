@@ -115,7 +115,7 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     if !rtmp.is_empty() || !rtmp_vertical.is_empty() {
         let key = std::env::var("NOOBS_STREAM_KEY").unwrap_or_else(|_| "prueba".into());
-        let mk = |v: &Vec<String>| v.iter().map(|u| Destination { name: u.clone(), url: u.clone(), key: key.clone() }).collect::<Vec<_>>();
+        let mk = |v: &Vec<String>| v.iter().map(|u| Destination { name: u.clone(), url: u.clone(), key: key.clone(), video_fourcc: None }).collect::<Vec<_>>();
         engine.start_with_destinations(mk(&rtmp))?;
         if !rtmp_vertical.is_empty() {
             engine.start_vertical_with(mk(&rtmp_vertical))?;
@@ -276,7 +276,7 @@ fn saved_destinations(names: &[String], bandwidthtest: bool) -> Result<Vec<Desti
                 }
             }
             println!("Destino «{}» → {}{}", d.name, d.url, if bandwidthtest { " (modo prueba, no sale en directo)" } else { "" });
-            Ok(Destination { name: d.name.clone(), url: d.url.clone(), key })
+            Ok(Destination { name: d.name.clone(), url: d.url.clone(), key, video_fourcc: None })
         })
         .collect()
 }

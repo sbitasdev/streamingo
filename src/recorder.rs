@@ -233,7 +233,9 @@ pub struct Muxer<W: Write + Seek> {
     fps: u32,
     sample_rate: u32,
     channels: u16,
+    /// Configuración del códec (avcC, hvcC o av1C) y su FourCC en el MP4.
     avcc: Option<Vec<u8>>,
+    fourcc: [u8; 4],
     asc: Option<Vec<u8>>,
     wrote_header: bool,
     /// Marca del primer keyframe: el archivo empieza en 0 a partir de ahí.
@@ -289,6 +291,7 @@ impl<W: Write + Seek> Muxer<W> {
             sample_rate,
             channels,
             avcc: None,
+            fourcc: *b"avc1",
             asc: None,
             wrote_header: false,
             t0: None,
@@ -305,6 +308,7 @@ impl<W: Write + Seek> Muxer<W> {
             (PacketKind::Video, true) => {
                 if p.data.len() > 5 && self.avcc.is_none() {
                     self.avcc = Some(p.data[5..].to_vec());
+                    self.fourcc = crate::codec::fourcc_of(&p.data).unwrap_or(*b"avc1");
                 }
             }
             (PacketKind::Audio, true) => {
@@ -323,9 +327,15 @@ impl<W: Write + Seek> Muxer<W> {
                 if key && !self.video.is_empty() {
                     self.flush_fragment(Some(p.timestamp_ms))?;
                 }
-                let c = &p.data[2..5];
+                // H.264: tiempo de composición en los bytes 2–4. Enhanced RTMP: HEVC con
+                // CodedFrames (1) lo lleva tras el FourCC; CodedFramesX y AV1, no.
+                let (c, start) = match crate::codec::fourcc_of(&p.data) {
+                    None => (&p.data[2..5], 5),
+                    Some(f) if &f == b"hvc1" && p.data[0] & 0x0F == 1 && p.data.len() > 8 => (&p.data[5..8], 8),
+                    Some(_) => (&[0u8, 0, 0][..], 5),
+                };
                 let cts = ((((c[0] as u32) << 16) | ((c[1] as u32) << 8) | c[2] as u32) << 8) as i32 >> 8;
-                self.video.push(VideoSample { dts_ms: p.timestamp_ms.saturating_sub(self.t0.unwrap()), cts, key, data: p.data[5..].to_vec() });
+                self.video.push(VideoSample { dts_ms: p.timestamp_ms.saturating_sub(self.t0.unwrap()), cts, key, data: p.data[start..].to_vec() });
             }
             (PacketKind::Audio | PacketKind::TrackAudio(_), false) if p.data.len() > 2 => {
                 let index = match p.kind {
@@ -349,7 +359,7 @@ impl<W: Write + Seek> Muxer<W> {
     }
 
     fn header(&self) -> Vec<u8> {
-        let ftyp = bx(b"ftyp", &[b"isom".as_slice(), &0x200u32.to_be_bytes(), b"isom", b"iso6", b"avc1", b"mp41"].concat());
+        let ftyp = bx(b"ftyp", &[b"isom".as_slice(), &0x200u32.to_be_bytes(), b"isom", b"iso6", &self.fourcc, b"mp41"].concat());
         let tracks = if self.asc.is_some() { self.audio.len() as u32 } else { 0 };
         let mvhd = full(
             b"mvhd",
@@ -391,7 +401,12 @@ impl<W: Write + Seek> Muxer<W> {
     }
 
     fn video_trak(&self) -> Vec<u8> {
-        let avcc = bx(b"avcC", self.avcc.as_deref().unwrap_or_default());
+        let config_box = match &self.fourcc {
+            b"hvc1" => b"hvcC",
+            b"av01" => b"av1C",
+            _ => b"avcC",
+        };
+        let avcc = bx(config_box, self.avcc.as_deref().unwrap_or_default());
         let mut avc1 = cat(&[vec![0; 6], vec![0, 1], vec![0; 16], (self.width as u16).to_be_bytes().to_vec(), (self.height as u16).to_be_bytes().to_vec()]);
         avc1.extend_from_slice(&u32s(&[0x0048_0000, 0x0048_0000, 0]));
         avc1.extend_from_slice(&[0, 1]);
@@ -402,7 +417,7 @@ impl<W: Write + Seek> Muxer<W> {
         avc1.extend_from_slice(&[0x00, 0x18, 0xFF, 0xFF]);
         avc1.extend_from_slice(&avcc);
         let vmhd = full(b"vmhd", 0, 1, &[0; 8]);
-        let mdia = Self::mdia(VIDEO_TIMESCALE, b"vide", "NoOBS video", vmhd, bx(b"avc1", &avc1));
+        let mdia = Self::mdia(VIDEO_TIMESCALE, b"vide", "NoOBS video", vmhd, bx(&self.fourcc, &avc1));
         bx(b"trak", &cat(&[Self::tkhd(VIDEO_TRACK, 0, self.width, self.height, 0), mdia]))
     }
 

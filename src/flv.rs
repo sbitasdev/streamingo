@@ -18,13 +18,16 @@ pub enum PacketKind {
     /// Una entrada de audio sola, para grabarla en su propia pista (índice de la entrada
     /// grabada aparte). Solo va a la grabación, nunca a los destinos.
     TrackAudio(u8),
+    /// Vídeo de la grabación cuando va en otro códec que la emisión (un segundo codificador).
+    /// Solo va a la grabación y a la repetición, como vídeo normal.
+    RecordVideo,
 }
 
 impl PacketKind {
     pub fn rtmp_type(self) -> u8 {
         match self {
             PacketKind::Audio | PacketKind::VodAudio | PacketKind::TrackAudio(_) => 8,
-            PacketKind::Video => 9,
+            PacketKind::Video | PacketKind::RecordVideo => 9,
             PacketKind::Script => 18,
         }
     }
@@ -210,6 +213,8 @@ pub struct StreamInfo {
     pub audio_kbps: u32,
     pub sample_rate: u32,
     pub channels: u8,
+    /// FourCC del vídeo en Enhanced RTMP (HEVC, AV1); `None` en H.264.
+    pub video_fourcc: Option<[u8; 4]>,
 }
 
 /// Cuerpo de @setDataFrame/onMetaData.
@@ -218,7 +223,8 @@ pub fn metadata(info: &StreamInfo) -> Bytes {
         ("width".to_owned(), Amf::Number(info.width as f64)),
         ("height".to_owned(), Amf::Number(info.height as f64)),
         ("framerate".to_owned(), Amf::Number(info.fps)),
-        ("videocodecid".to_owned(), Amf::Number(7.0)),
+        // H.264 es el 7; en Enhanced RTMP, el FourCC leído como número (como OBS).
+        ("videocodecid".to_owned(), Amf::Number(info.video_fourcc.map_or(7.0, |f| u32::from_be_bytes(f) as f64))),
         ("videodatarate".to_owned(), Amf::Number(info.video_kbps as f64)),
         ("audiocodecid".to_owned(), Amf::Number(10.0)),
         ("audiodatarate".to_owned(), Amf::Number(info.audio_kbps as f64)),

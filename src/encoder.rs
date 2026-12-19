@@ -1,9 +1,10 @@
-//! Codificador H.264 por hardware a través de Media Foundation (en una RTX es NVENC).
+//! Codificador H.264, HEVC o AV1 por hardware a través de Media Foundation (en una RTX es NVENC).
 //!
 //! Los MFT de hardware son asíncronos: piden entrada (METransformNeedInput) y avisan
 //! cuando hay salida (METransformHaveOutput). Todo eso vive en un hilo propio; el
 //! compositor solo le manda texturas NV12 que ya están en la GPU.
 
+use crate::config::VideoCodec;
 use crate::gpu::Gpu;
 use anyhow::{Context, Result, anyhow, bail};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
@@ -25,6 +26,32 @@ pub struct VideoConfig {
     pub kbps: u32,
     /// Segundos entre keyframes (Twitch y Kick piden 2).
     pub keyframe_secs: u32,
+    pub codec: VideoCodec,
+}
+
+fn subtype(codec: VideoCodec) -> GUID {
+    match codec {
+        VideoCodec::H264 => MFVideoFormat_H264,
+        VideoCodec::Hevc => MFVideoFormat_HEVC,
+        VideoCodec::Av1 => MFVideoFormat_AV1,
+    }
+}
+
+/// Los códecs que la gráfica donde se dibuja sabe codificar por hardware (H.264 siempre
+/// va primero, aunque no se encuentre: el error saldrá al arrancar).
+pub fn available(gpu: &Gpu) -> Vec<VideoCodec> {
+    let ours = adapter_vendor(gpu);
+    let mut out = vec![VideoCodec::H264];
+    for codec in [VideoCodec::Hevc, VideoCodec::Av1] {
+        let found = find_encoders(codec).unwrap_or_default();
+        if found.iter().any(|a| ours.as_ref().is_none_or(|v| vendor_of(a).is_some_and(|x| x.eq_ignore_ascii_case(v)))) {
+            out.push(codec);
+        }
+        for a in found {
+            let _ = unsafe { a.ShutdownObject() };
+        }
+    }
+    out
 }
 
 pub struct EncodedFrame {
@@ -71,10 +98,10 @@ fn pack(hi: u32, lo: u32) -> u64 {
     ((hi as u64) << 32) | lo as u64
 }
 
-/// Busca los codificadores H.264 por hardware, el preferido primero.
-fn find_encoders() -> Result<Vec<IMFActivate>> {
+/// Busca los codificadores por hardware de ese códec, el preferido primero.
+fn find_encoders(codec: VideoCodec) -> Result<Vec<IMFActivate>> {
     let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_NV12 };
-    let output = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_H264 };
+    let output = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: subtype(codec) };
     let mut list: *mut Option<IMFActivate> = std::ptr::null_mut();
     let mut count = 0u32;
     unsafe {
@@ -109,7 +136,7 @@ fn friendly_name(a: &IMFActivate) -> String {
     let mut len = 0u32;
     match unsafe { a.GetString(&MFT_FRIENDLY_NAME_Attribute, &mut buf, Some(&mut len)) } {
         Ok(()) => String::from_utf16_lossy(&buf[..len as usize]),
-        Err(_) => "codificador H.264".into(),
+        Err(_) => "codificador por hardware".into(),
     }
 }
 
@@ -122,14 +149,14 @@ struct Mft {
 }
 
 fn create_mft(gpu: &Gpu, cfg: &VideoConfig) -> Result<(Mft, String)> {
-    let mut encoders = find_encoders()?;
+    let mut encoders = find_encoders(cfg.codec)?;
     // Primero el codificador de la gráfica donde se dibuja (con varias GPU, los de las
     // otras fallan al recibir nuestras texturas).
     let ours = adapter_vendor(gpu);
     let on_our_gpu = |a: &IMFActivate| ours.as_ref().is_some_and(|v| vendor_of(a).is_some_and(|x| x.eq_ignore_ascii_case(v)));
     encoders.sort_by_key(|a| !on_our_gpu(a));
     if encoders.is_empty() {
-        bail!("no hay codificador H.264 por hardware (¿drivers de la gráfica?)");
+        bail!("no hay codificador {} por hardware (¿drivers de la gráfica?)", cfg.codec.label());
     }
     let mut last = anyhow!("ningún codificador aceptó la configuración");
     for activate in encoders {
@@ -191,14 +218,19 @@ fn configure(gpu: &Gpu, cfg: &VideoConfig, activate: &IMFActivate) -> Result<Mft
         // El tipo de salida va antes que el de entrada en los codificadores.
         let out = MFCreateMediaType()?;
         out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-        out.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+        out.SetGUID(&MF_MT_SUBTYPE, &subtype(cfg.codec))?;
         out.SetUINT32(&MF_MT_AVG_BITRATE, cfg.kbps * 1000)?;
         out.SetUINT64(&MF_MT_FRAME_SIZE, pack(cfg.width, cfg.height))?;
         out.SetUINT64(&MF_MT_FRAME_RATE, pack(cfg.fps, 1))?;
         out.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
         out.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-        out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
-        transform.SetOutputType(0, &out, 0).context("tipo de salida H.264")?;
+        match cfg.codec {
+            VideoCodec::H264 => out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?,
+            VideoCodec::Hevc => out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH265VProfile_Main_420_8.0 as u32)?,
+            // AV1: el perfil Main (8 bits, 4:2:0) es el que dan todos por defecto.
+            VideoCodec::Av1 => {}
+        }
+        transform.SetOutputType(0, &out, 0).with_context(|| format!("tipo de salida {}", cfg.codec.label()))?;
 
         let input = MFCreateMediaType()?;
         input.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
