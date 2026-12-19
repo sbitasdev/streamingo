@@ -161,9 +161,17 @@ impl Arrangement {
             return;
         };
         if cuts_ok(&self.column_cuts, self.column.len()) {
-            let start = if pos == 0 { 0.0 } else { self.column_cuts[pos - 1] };
-            let end = self.column_cuts.get(pos).copied().unwrap_or(1.0);
-            self.column_cuts.insert(pos, (start + NEW_PANEL_H).min((start + end) / 2.0));
+            // `cuts[i]` es donde acaba el panel `i`.
+            let cut = |i: usize| if i == 0 { 0.0 } else { self.column_cuts[i - 1] };
+            if pos < self.column.len() {
+                // Hay un panel debajo: le quita la parte de arriba.
+                let (start, end) = (cut(pos), self.column_cuts.get(pos).copied().unwrap_or(1.0));
+                self.column_cuts.insert(pos, (start + NEW_PANEL_H).min((start + end) / 2.0));
+            } else {
+                // Las fuentes son las últimas: les quita la parte de abajo.
+                let start = cut(pos - 1);
+                self.column_cuts.push((1.0 - NEW_PANEL_H).max((start + 1.0) / 2.0));
+            }
         } else {
             self.column_cuts.clear();
         }
@@ -582,6 +590,28 @@ mod tests {
         let cuts = cuts_of(&geo, &a.column, geo.column.unwrap(), false, 8);
         assert_eq!(cuts.len(), 3);
         assert!(cuts.iter().zip(DEFAULT_CUTS_4).all(|(c, d)| (c - d).abs() < 0.01), "{cuts:?}");
+    }
+
+    #[test]
+    fn transiciones_con_las_fuentes_al_final_de_la_columna() {
+        for json in [
+            r#"{"column":["Chat","Scenes","Sources"],"bottom":["Mixer","Controls"],"column_cuts":[0.3,0.6]}"#,
+            r#"{"column":["Chat","Scenes","Sources"],"bottom":["Mixer","Controls"]}"#,
+            r#"{"column":["Sources"],"bottom":["Mixer","Controls"]}"#,
+            r#"{"column":["Scenes","Chat"],"bottom":["Sources","Mixer","Controls"]}"#,
+            r#"{"column":[],"bottom":["Sources","Mixer","Controls"]}"#,
+        ] {
+            let mut a: Arrangement = serde_json::from_str(json).unwrap();
+            a.normalize();
+            assert!(a.is_shown(Panel::Transitions), "{json}");
+            assert!(a.column_cuts.is_empty() || cuts_ok(&a.column_cuts, a.column.len()), "{json}: {:?}", a.column_cuts);
+            no_overlap(&geometry(1400, 900, &a, &metrics()));
+        }
+        let mut a: Arrangement = serde_json::from_str(r#"{"column":["Chat","Scenes","Sources"],"column_cuts":[0.3,0.6]}"#).unwrap();
+        a.normalize();
+        assert_eq!(a.column, [Panel::Chat, Panel::Scenes, Panel::Sources, Panel::Transitions]);
+        assert_eq!(a.column_cuts[..2], [0.3, 0.6]);
+        assert!((a.column_cuts[2] - (1.0 - NEW_PANEL_H)).abs() < 1e-6);
     }
 
     #[test]
