@@ -290,6 +290,11 @@ los testers de la beta.
   en 8 s, sin huecos; nuevo `noobs probe archivo.mp4`); emitir en HEVC → llegan la cabecera `0x90 hvc1` y 508
   frames, con keyframe cada 2 s. AV1 solo con tests (no hay gráfica que lo codifique aquí). **Falta probar HEVC
   contra YouTube de verdad.**
+- ✅ **Bitrate propio de la grabación (2026-12-19):** Ajustes → «Bitrate de la grabación» (vacío = el de la emisión);
+  vale también para la repetición y no baja con el adaptativo. La vertical sigue con el suyo. *Probado* emitiendo
+  H.264 a 6000 al receptor local con la repetición puesta y cuatro grabaciones seguidas cambiando códec y bitrate
+  (`noobs run --record-cycles 4 --record-video ":20000,hevc:3000,hevc:3000,:"`): todas se descodifican sin huecos, la
+  emisión no pierde frames y cada una empieza en menos de 80 ms. Cambiar estos ajustes vacía la repetición.
 
 **Queda (cada uno, una sesión propia):**
 - **Cámara virtual:** Windows 11 tiene `MFCreateVirtualCamera`, pero pide una DLL COM (un `IMFMediaSource`) registrada

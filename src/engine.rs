@@ -112,11 +112,21 @@ struct Session {
     track_names: Vec<String>,
     /// Códec del codificador principal (el de la emisión), fijo para toda la sesión.
     codec: VideoCodec,
-    /// Codificador aparte para la grabación y la repetición, si van en otro códec.
+    /// Codificador aparte para la grabación y la repetición, si van en otro códec o bitrate.
     record: Option<RecordVideo>,
 }
 
-/// El vídeo de la grabación en otro códec que la emisión: el mismo lienzo, su propio
+impl Session {
+    /// El codificador del que salen la grabación y la repetición.
+    fn local_encoder(&self) -> Option<&VideoEncoder> {
+        match &self.record {
+            Some(r) => r.encoder.as_ref(),
+            None => self.encoder.as_ref(),
+        }
+    }
+}
+
+/// El vídeo de la grabación en otro códec o bitrate que la emisión: el mismo lienzo, su propio
 /// convertidor y codificador. Manda `RecordVideo` al mismo reparto que la sesión.
 struct RecordVideo {
     encoder: Option<VideoEncoder>,
@@ -124,6 +134,7 @@ struct RecordVideo {
     converter: Converter,
     frame: u64,
     codec: VideoCodec,
+    kbps: u32,
     video_tx: Option<Sender<MediaPacket>>,
 }
 
@@ -221,6 +232,12 @@ impl Outputs {
                 _ => Some(h.clone()),
             })
             .collect()
+    }
+
+    /// Olvida la cabecera del codificador aparte: la del siguiente puede ser otra (y el archivo
+    /// se queda con la primera que le llega).
+    fn forget_record_header(&self) {
+        self.headers.lock().retain(|h| h.kind != PacketKind::RecordVideo);
     }
 
     /// Vídeo menos audio, en ms, con lo último que pasó por el reparto.
@@ -764,7 +781,7 @@ impl Engine {
         let rec = session.as_ref().map(|s| s.outputs.recorder.lock());
         let Some(Some(r)) = rec.as_deref() else { bail!("no se está grabando") };
         r.set_paused(paused);
-        if !paused && let Some(e) = session.as_ref().and_then(|s| s.encoder.as_ref()) {
+        if !paused && let Some(e) = session.as_ref().and_then(|s| s.local_encoder()) {
             e.force_keyframe();
         }
         drop(rec);
@@ -993,11 +1010,9 @@ impl Engine {
             rec.push(&h);
         }
         *outputs.recorder.lock() = Some(rec);
-        // Si ya se estaba emitiendo, el siguiente keyframe del GOP podría tardar hasta 2 s (con
-        // su propio codificador no hace falta: empieza con uno).
-        if !outputs.record_video_apart.load(Ordering::Relaxed)
-            && let Some(e) = self.inner.session.lock().as_ref().and_then(|s| s.encoder.as_ref())
-        {
+        // Si ya se estaba emitiendo (o con la repetición), el siguiente keyframe del GOP podría
+        // tardar hasta 2 s.
+        if let Some(e) = self.inner.session.lock().as_ref().and_then(|s| s.local_encoder()) {
             e.force_keyframe();
         }
         // También en vertical, en otro archivo, si se pidió y hay escena vertical. Si falla,
@@ -1261,11 +1276,11 @@ impl Inner {
         let kbps = self.stats.lock().video_kbps;
         let kbps = if kbps > 0 { kbps } else { cfg.video.kbps };
         let (main_tx, main_codec, record) = match self.session.lock().as_ref() {
-            Some(s) => (s.video_tx.clone(), s.codec, s.record.as_ref().and_then(|r| Some((r.video_tx.clone()?, r.codec)))),
+            Some(s) => (s.video_tx.clone(), s.codec, s.record.as_ref().and_then(|r| Some((r.video_tx.clone()?, r.codec, r.kbps)))),
             None => (None, VideoCodec::H264, None),
         };
         let main = main_tx.map(|tx| video_pipeline(&gpu, (w, h), cfg.video.fps, kbps, MAIN_RING, main_codec, PacketKind::Video, tx)).transpose()?;
-        let record = record.map(|(tx, codec)| video_pipeline(&gpu, (w, h), cfg.video.fps, cfg.video.kbps, MAIN_RING, codec, PacketKind::RecordVideo, tx)).transpose()?;
+        let record = record.map(|(tx, codec, kbps)| video_pipeline(&gpu, (w, h), cfg.video.fps, kbps, MAIN_RING, codec, PacketKind::RecordVideo, tx)).transpose()?;
         let vertical_tx = self.vertical_session.lock().as_ref().and_then(|v| v.video_tx.clone());
         let vertical = vertical_tx
             .map(|tx| video_pipeline(&gpu, (cfg.vertical.width, cfg.vertical.height), cfg.video.fps, cfg.vertical.kbps, VERTICAL_RING, VideoCodec::H264, PacketKind::Video, tx))
@@ -2251,45 +2266,72 @@ impl Inner {
         Ok(outputs)
     }
 
-    /// Si la grabación va en otro códec que la emisión, arranca su codificador aparte (si no
-    /// estaba ya). Si va en el mismo, la grabación toma el vídeo de la emisión.
+    /// Si la grabación va en otro códec o bitrate que la emisión, arranca su codificador aparte;
+    /// si no, la grabación toma el vídeo de la emisión. Con una grabación en marcha no se toca
+    /// nada; si solo está la repetición y los ajustes han cambiado, se cambia y empieza de nuevo
+    /// (un archivo no puede mezclar vídeo de dos codificadores).
     fn ensure_record_video(&self, cfg: &Config) -> Result<()> {
-        let want = cfg.recording.codec.unwrap_or(cfg.video.codec);
-        let mut guard = self.session.lock();
-        let Some(s) = guard.as_mut() else { return Ok(()) };
-        if want == s.codec || s.record.is_some() {
-            return Ok(());
-        }
-        let tx = s.video_tx.clone().context("la sesión se está cerrando")?;
-        let v = &cfg.video;
-        let size = {
-            let c = self.compositor.lock();
-            (c.width, c.height)
+        // None: no hay que cambiar nada.
+        let change = |s: &Session| {
+            let want = cfg.record_video_apart(s.codec);
+            let same = s.outputs.recorder.lock().is_some() || s.record.as_ref().map(|r| (r.codec, r.kbps)) == want;
+            (!same).then_some(want)
         };
-        let VideoPipeline { converter, ring, encoder } = video_pipeline(&self.gpu(), size, v.fps, v.kbps, MAIN_RING, want, PacketKind::RecordVideo, tx.clone())
-            .with_context(|| format!("codificador {} de la grabación", want.label()))?;
-        log::info!("grabación en {} con su propio codificador ({}; la emisión va en {})", want.label(), encoder.name, s.codec.label());
-        s.record = Some(RecordVideo { encoder: Some(encoder), ring, converter, frame: 0, codec: want, video_tx: Some(tx) });
-        s.outputs.record_video_apart.store(true, Ordering::Relaxed);
+        let (want, tx) = match self.session.lock().as_ref() {
+            Some(s) => match change(s) {
+                Some(want) => (want, s.video_tx.clone()),
+                None => return Ok(()),
+            },
+            None => return Ok(()),
+        };
+        // Crear el codificador tarda decenas de ms: sin el cerrojo, para no frenar el directo.
+        let new = match want {
+            None => None,
+            Some((codec, kbps)) => {
+                let tx = tx.context("la sesión se está cerrando")?;
+                let size = {
+                    let c = self.compositor.lock();
+                    (c.width, c.height)
+                };
+                let VideoPipeline { converter, ring, encoder } = video_pipeline(&self.gpu(), size, cfg.video.fps, kbps, MAIN_RING, codec, PacketKind::RecordVideo, tx.clone())
+                    .with_context(|| format!("codificador {} de la grabación", codec.label()))?;
+                log::info!("grabación en {} a {kbps} kbps con su propio codificador ({})", codec.label(), encoder.name);
+                Some(RecordVideo { encoder: Some(encoder), ring, converter, frame: 0, codec, kbps, video_tx: Some(tx) })
+            }
+        };
+        let mut guard = self.session.lock();
+        let Some(s) = guard.as_mut().filter(|s| change(s) == Some(want)) else {
+            // Otro hilo lo cambió entretanto: sobra este.
+            drop(guard);
+            if let Some(e) = new.and_then(|mut r| r.encoder.take()) {
+                e.stop();
+            }
+            return Ok(());
+        };
+        s.outputs.record_video_apart.store(new.is_some(), Ordering::Relaxed);
+        if let Some(e) = std::mem::replace(&mut s.record, new).and_then(|mut r| r.encoder.take()) {
+            e.stop();
+        }
+        s.outputs.forget_record_header();
+        if let Some(r) = s.outputs.replay.lock().as_mut() {
+            r.clear();
+            log::info!("la repetición empieza de nuevo: ha cambiado el códec o el bitrate de la grabación");
+        }
         Ok(())
     }
 
     /// Para el codificador aparte de la grabación si ya no hay grabación ni repetición.
     fn end_record_video_if_idle(&self) {
-        let record = {
-            let mut guard = self.session.lock();
-            let Some(s) = guard.as_mut() else { return };
-            if s.outputs.recorder.lock().is_some() || s.outputs.replay.lock().is_some() {
-                return;
-            }
-            s.outputs.record_video_apart.store(false, Ordering::Relaxed);
-            s.record.take()
-        };
-        if let Some(mut r) = record
-            && let Some(e) = r.encoder.take()
-        {
+        let mut guard = self.session.lock();
+        let Some(s) = guard.as_mut() else { return };
+        if s.outputs.recorder.lock().is_some() || s.outputs.replay.lock().is_some() {
+            return;
+        }
+        s.outputs.record_video_apart.store(false, Ordering::Relaxed);
+        if let Some(e) = s.record.take().and_then(|mut r| r.encoder.take()) {
             e.stop();
         }
+        s.outputs.forget_record_header();
     }
 
     fn end_session_if_idle(&self) {
@@ -2400,9 +2442,10 @@ fn route(rx: Receiver<MediaPacket>, outputs: &Outputs) {
             continue;
         }
         if !p.is_header {
-            let last = if p.kind == PacketKind::Video { &outputs.last_video_ms } else { &outputs.last_audio_ms };
-            if p.kind != PacketKind::Script {
-                last.store(p.timestamp_ms as i64, Ordering::Relaxed);
+            match p.kind {
+                PacketKind::Video => outputs.last_video_ms.store(p.timestamp_ms as i64, Ordering::Relaxed),
+                PacketKind::Audio => outputs.last_audio_ms.store(p.timestamp_ms as i64, Ordering::Relaxed),
+                _ => {}
             }
         }
         if p.kind == PacketKind::RecordVideo && p.is_header {

@@ -30,6 +30,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut chat_demo = false;
     let mut replay = false;
     let mut cycles = 0u32;
+    let mut cycle_video = Vec::new();
     let mut record_dir = None;
     let mut saved_dests: Vec<String> = Vec::new();
     let mut bandwidthtest = false;
@@ -67,6 +68,9 @@ pub fn run(args: &[String]) -> Result<()> {
             "--replay" => replay = true,
             // Mide cuánto tardan Grabar/Pausa/Reanudar/Parar (los tiempos van al registro).
             "--record-cycles" => cycles = val()?.parse()?,
+            // Ajustes de la grabación de cada ciclo: --record-video "h264:20000,hevc:3000,hevc:"
+            // (códec:kbps; vacío = como la emisión). Prueba a cambiarlos sin parar el directo.
+            "--record-video" => cycle_video = val()?.split(',').map(cycle_video_of).collect::<Result<_>>()?,
             "--record-dir" => record_dir = Some(val()?),
             // Un destino de «Claves y destinos» (su URL y su clave guardada; la clave no se muestra).
             "--destino" => saved_dests.push(val()?),
@@ -133,6 +137,9 @@ pub fn run(args: &[String]) -> Result<()> {
     for i in 0..cycles {
         // Un poco de margen para que el motor (y el directo, si lo hay) esté en marcha.
         std::thread::sleep(Duration::from_secs(1));
+        if let Some((codec, kbps)) = cycle_video.get(i as usize).copied() {
+            engine.update_config(|c| (c.recording.codec, c.recording.kbps) = (codec, kbps))?;
+        }
         let t = Instant::now();
         engine.start_recording()?;
         let start_ms = t.elapsed().as_millis();
@@ -250,6 +257,20 @@ pub fn run(args: &[String]) -> Result<()> {
         stats.encoder_dropped
     );
     Ok(())
+}
+
+/// «hevc:3000», «h264:», «:20000»…
+fn cycle_video_of(s: &str) -> Result<(Option<crate::config::VideoCodec>, Option<u32>)> {
+    use crate::config::VideoCodec;
+    let (codec, kbps) = s.split_once(':').context("--record-video códec:kbps")?;
+    let codec = match codec {
+        "" => None,
+        "h264" => Some(VideoCodec::H264),
+        "hevc" => Some(VideoCodec::Hevc),
+        "av1" => Some(VideoCodec::Av1),
+        _ => anyhow::bail!("códec desconocido: {codec}"),
+    };
+    Ok((codec, if kbps.is_empty() { None } else { Some(kbps.parse()?) }))
 }
 
 /// Destinos guardados del usuario (URL de su configuración y clave cifrada), por nombre.

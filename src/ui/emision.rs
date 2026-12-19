@@ -20,6 +20,7 @@ const ID_SET_DELAY: i32 = 1122;
 const ID_SET_TRACKS: i32 = 1123;
 const ID_SET_CODEC: i32 = 1124;
 const ID_SET_REC_CODEC: i32 = 1125;
+const ID_SET_REC_KBPS: i32 = 1126;
 const ID_SET_FPS: i32 = 1101;
 const ID_SET_VKBPS: i32 = 1102;
 const ID_SET_ADAPTIVE: i32 = 1103;
@@ -344,6 +345,7 @@ impl App {
             Row::Section("GRABACIÓN"),
             Row::Folder(&form.folder),
             Row::Choice("Códec de la grabación", ID_SET_REC_CODEC, crate::settings::record_codec_label(form.record_codec)),
+            Row::Field("Bitrate de la grabación (kbps)", ID_SET_REC_KBPS, &form.record_kbps, "vacío = igual que la emisión"),
             Row::Field("Repetición instantánea (s)", ID_SET_REPLAY, &form.replay_secs, "segundos que guarda"),
             Row::Toggle("Activar la repetición al empezar a emitir", ID_SET_REPLAY_AUTO, form.replay_with_stream),
             Row::Toggle("Grabar también la vertical (9:16), en otro archivo", ID_SET_REC_VERT, form.record_vertical),
@@ -493,6 +495,7 @@ impl App {
             separate_tracks: theme::is_on(item(dlg, ID_SET_TRACKS)),
             codec: crate::settings::codec_from_label(&text(ID_SET_CODEC)).unwrap_or_default(),
             record_codec: crate::settings::codec_from_label(&text(ID_SET_REC_CODEC)),
+            record_kbps: text(ID_SET_REC_KBPS),
         };
         let mut cfg = self.engine.config().clone();
         let restart = match form.apply(&mut cfg) {

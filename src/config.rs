@@ -442,6 +442,19 @@ pub struct RecordingSettings {
     /// codifica aparte mientras se graba.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codec: Option<VideoCodec>,
+    /// Bitrate de la grabación y la repetición; sin él, el de la emisión. Con él se codifica
+    /// aparte, así que tampoco baja si la conexión no da abasto.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kbps: Option<u32>,
+}
+
+impl Config {
+    /// Códec y bitrate del codificador aparte de la grabación, si hace falta uno: en otro códec
+    /// que `main` (el de la sesión) o con bitrate propio.
+    pub fn record_video_apart(&self, main: VideoCodec) -> Option<(VideoCodec, u32)> {
+        let codec = self.recording.codec.unwrap_or(self.video.codec);
+        (codec != main || self.recording.kbps.is_some()).then(|| (codec, self.recording.kbps.unwrap_or(self.video.kbps)))
+    }
 }
 
 impl Default for VideoSettings {
@@ -483,7 +496,7 @@ impl Default for AudioSettings {
 impl Default for RecordingSettings {
     fn default() -> Self {
         let videos = std::env::var("USERPROFILE").map(|p| format!("{p}\\Videos")).unwrap_or_else(|_| ".".into());
-        Self { folder: videos, replay_secs: 30, replay_with_stream: true, vertical: false, without_live_only: true, separate_tracks: false, codec: None }
+        Self { folder: videos, replay_secs: 30, replay_with_stream: true, vertical: false, without_live_only: true, separate_tracks: false, codec: None, kbps: None }
     }
 }
 

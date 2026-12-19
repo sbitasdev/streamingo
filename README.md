@@ -30,7 +30,7 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
   en su parte de abajo (a la franja inferior). Clic derecho en un título para ocultarlo, volver a mostrar los
   ocultos, cambiar la columna de lado o **Restablecer paneles** (también en **Paneles** del menú de la vista
   previa). En una columna estrecha el mezclador pone cada entrada en dos líneas.
-- **Ajustes sin JSON**: botón **Ajustes** para resolución, fps, bitrate de vídeo y audio, bitrate adaptativo,
+- **Ajustes sin JSON**: botón **Ajustes** para resolución, fps, bitrate de vídeo, audio y grabación, bitrate adaptativo,
   duración de la transición, carpeta de grabaciones y repetición instantánea. Todo se comprueba antes de guardar.
 - **Editor en la interfaz**: clic derecho en Escenas o Fuentes para añadir (pantalla, ventana, cámara, imagen, color,
   web o una fuente de otra escena), ordenar, renombrar, ajustar al lienzo, recortar, cambiar propiedades y quitar. En las

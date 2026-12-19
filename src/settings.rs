@@ -25,6 +25,8 @@ pub struct Form {
     /// Códec de la emisión y de la grabación (`None`: el de la emisión).
     pub codec: VideoCodec,
     pub record_codec: Option<VideoCodec>,
+    /// Vacío: el de la emisión.
+    pub record_kbps: String,
 }
 
 /// Cómo se ve el códec de la grabación en Ajustes.
@@ -60,6 +62,7 @@ impl Form {
             separate_tracks: c.recording.separate_tracks,
             codec: c.video.codec,
             record_codec: c.recording.codec,
+            record_kbps: c.recording.kbps.map(|k| k.to_string()).unwrap_or_default(),
         }
     }
 
@@ -75,6 +78,10 @@ impl Form {
         let (vw, vh) = parse_resolution(&self.vertical_resolution)?;
         let vertical_kbps = number(&self.vertical_kbps, "Bitrate de la emisión vertical", 500, 50_000)?;
         let stream_delay = number(&self.stream_delay, "Retardo de la emisión", 0, 900)?;
+        let record_kbps = match self.record_kbps.trim() {
+            "" => None,
+            k => Some(number(k, "Bitrate de la grabación", 500, 100_000)?),
+        };
         let folder = self.folder.trim();
         if folder.is_empty() {
             bail!("Elige una carpeta para las grabaciones.");
@@ -100,6 +107,7 @@ impl Form {
         c.video.codec = self.codec;
         // Elegir para la grabación el mismo que la emisión es lo mismo que «igual que la emisión».
         c.recording.codec = self.record_codec.filter(|r| *r != self.codec);
+        c.recording.kbps = record_kbps;
         Ok(restart)
     }
 }
@@ -180,6 +188,27 @@ mod tests {
         assert!(bad(|f| f.video_kbps = "mucho".into()).contains("no es un número"));
         assert!(bad(|f| f.folder = " ".into()).contains("carpeta"));
         assert_eq!(parse_resolution("2560 × 1440").unwrap(), (2560, 1440));
+    }
+
+    #[test]
+    fn bitrate_propio_de_la_grabacion() {
+        let mut c = Config::default();
+        let mut f = Form::of(&c);
+        assert_eq!(f.record_kbps, "");
+        assert_eq!(c.record_video_apart(VideoCodec::H264), None);
+        // Con número, codificador aparte aunque el códec sea el mismo.
+        f.record_kbps = "20000 kbps".into();
+        f.apply(&mut c).unwrap();
+        assert_eq!(c.record_video_apart(VideoCodec::H264), Some((VideoCodec::H264, 20_000)));
+        assert_eq!(Form::of(&c).record_kbps, "20000");
+        // Vacío vuelve al de la emisión; en otro códec, con el bitrate de la emisión.
+        f.record_kbps = " ".into();
+        f.record_codec = Some(VideoCodec::Hevc);
+        f.apply(&mut c).unwrap();
+        assert_eq!(c.recording.kbps, None);
+        assert_eq!(c.record_video_apart(VideoCodec::H264), Some((VideoCodec::Hevc, c.video.kbps)));
+        f.record_kbps = "100".into();
+        assert!(f.apply(&mut c).unwrap_err().to_string().contains("grabación"));
     }
 
     #[test]

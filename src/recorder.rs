@@ -186,6 +186,10 @@ impl ReplayBuffer {
         }
     }
 
+    pub fn clear(&mut self) {
+        self.packets.clear();
+    }
+
     /// Duración aproximada guardada ahora mismo.
     pub fn span_ms(&self) -> u32 {
         match (self.packets.front(), self.packets.back()) {
