@@ -128,7 +128,7 @@ pub fn decode_file(bytes: &[u8]) -> String {
     text.replace("\r\n", "\n").trim_end_matches(['\n', '\r']).to_owned()
 }
 
-/// En los cuadros de texto de NoOBS, «\n» escrito a mano es un salto de línea.
+/// En los cuadros de texto de Streamingo, «\n» escrito a mano es un salto de línea.
 pub fn unescape(s: &str) -> String {
     s.replace("\\n", "\n")
 }

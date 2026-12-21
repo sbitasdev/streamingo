@@ -1028,7 +1028,7 @@ mod tests {
     /// Una imagen apaisada en una caja cuadrada: ocupa el ancho y queda centrada en alto.
     #[test]
     fn imagen_encajada_en_la_caja() {
-        let path = std::env::temp_dir().join(format!("noobs-caja-{}.png", std::process::id()));
+        let path = std::env::temp_dir().join(format!("streamingo-caja-{}.png", std::process::id()));
         let red: Vec<u8> = (0..4 * 2).flat_map(|_| [0u8, 0, 255, 255]).collect();
         save_png(&path.to_string_lossy(), 4, 2, &red).unwrap();
         let px = load_image_boxed(&path.to_string_lossy(), 8, 8).unwrap();

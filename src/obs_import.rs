@@ -1,16 +1,16 @@
-//! Importa una colección de escenas de OBS a la configuración de NoOBS.
+//! Importa una colección de escenas de OBS a la configuración de Streamingo.
 //!
-//!   noobs import-obs [--coleccion Multistream] [--perfil Multistream] [--salida config.json] [--claves]
+//!   streamingo import-obs [--coleccion Multistream] [--perfil Multistream] [--salida config.json] [--claves]
 //!
-//! - Escenas anidadas: se aplanan (NoOBS no anida); cada fuente hija se recoloca en la escena padre.
+//! - Escenas anidadas: se aplanan (Streamingo no anida); cada fuente hija se recoloca en la escena padre.
 //! - Grupos: OBS guarda una copia de sus elementos en la escena (`group_item_backup`) con
 //!   coordenadas absolutas; se usan esas y se ignora el grupo.
 //! - Audio: todas las fuentes de audio pasan al mezclador global con su volumen.
 //! - Atajos: cambiar a escena y silenciar (de la colección), emitir, grabar y guardar
-//!   repetición (del perfil), si NoOBS puede registrarlos (con Ctrl/Alt/Shift/Win, o F13–F24
-//!   y teclado numérico solos). Empezar y parar se juntan en un atajo, como en NoOBS.
+//!   repetición (del perfil), si Streamingo puede registrarlos (con Ctrl/Alt/Shift/Win, o F13–F24
+//!   y teclado numérico solos). Empezar y parar se juntan en un atajo, como en Streamingo.
 //! - `--claves`: copia las claves de emisión de OBS (y las salidas de Aitum Multistream) al
-//!   almacén cifrado de NoOBS. Nunca se muestran.
+//!   almacén cifrado de Streamingo. Nunca se muestran.
 
 use crate::compositor::Rect;
 use crate::config::{AudioInputConfig, AudioKind, Config, DestinationConfig, Scene, SceneItem, SourceConfig, SourceKind};
@@ -106,7 +106,7 @@ impl<'a> Obs<'a> {
 
     /// Rectángulo final de un elemento (en coordenadas de su escena), recorte de la fuente y
     /// giro/volteo. OBS gira y voltea alrededor de `pos` (la esquina de arriba a la
-    /// izquierda); NoOBS, alrededor del centro: se recoloca el rectángulo para que quede igual.
+    /// izquierda); Streamingo, alrededor del centro: se recoloca el rectángulo para que quede igual.
     fn place(&mut self, it: &Value, scene_ref: (f32, f32)) -> (Rect, [u32; 4], Turn) {
         let (mut r, crop, pos) = self.place_unturned(it, scene_ref);
         let scale = v2(&it["scale"]).unwrap_or((1.0, 1.0));
@@ -383,7 +383,7 @@ fn obs_filters(src: &Value) -> Vec<(&str, &Value, &str)> {
         .collect()
 }
 
-/// Filtros de audio y de vídeo que NoOBS entiende: una fuente multimedia tiene de los dos
+/// Filtros de audio y de vídeo que Streamingo entiende: una fuente multimedia tiene de los dos
 /// y cada lado no avisa de los del otro.
 const AUDIO_FILTERS: [&str; 6] = ["noise_suppress_filter", "noise_suppress_filter_v2", "noise_gate_filter", "compressor_filter", "gain_filter", "limiter_filter"];
 const VIDEO_FILTERS: [&str; 10] = [
@@ -405,7 +405,7 @@ fn warn_once(warnings: &mut Vec<String>, w: String) {
     }
 }
 
-/// Croma y corrección de color de una fuente (OBS los pone en la fuente; NoOBS, en cada
+/// Croma y corrección de color de una fuente (OBS los pone en la fuente; Streamingo, en cada
 /// elemento que la usa) y la opacidad del filtro de color.
 fn video_filters(src: &Value, warnings: &mut Vec<String>) -> (crate::compositor::Filters, f32) {
     let mut f = crate::compositor::Filters::default();
@@ -437,17 +437,17 @@ fn video_filters(src: &Value, warnings: &mut Vec<String>) -> (crate::compositor:
                 let o = num("opacity", 1.0);
                 opacity = if id == "color_filter" { o / 100.0 } else { o };
                 if num("hue_shift", 0.0) != 0.0 {
-                    warn_once(warnings, format!("«{name}»: el giro de tono de «{fname}» aún no está en NoOBS"));
+                    warn_once(warnings, format!("«{name}»: el giro de tono de «{fname}» aún no está en Streamingo"));
                 }
             }
             "mask_filter" | "mask_filter_v2" => {
                 let kind = st["type"].as_str().unwrap_or("mask_color_filter.effect");
                 match st["image_path"].as_str().filter(|p| !p.is_empty()) {
-                    // Las de mezcla (blend_*) no recortan: NoOBS no las tiene.
+                    // Las de mezcla (blend_*) no recortan: Streamingo no las tiene.
                     Some(path) if kind.starts_with("mask_") => {
                         f.mask = Some(crate::compositor::Mask { path: path.replace('/', "\\"), luma: kind.starts_with("mask_color") });
                     }
-                    _ => warn_once(warnings, format!("«{name}»: la máscara «{fname}» ({kind}) aún no está en NoOBS; se omite")),
+                    _ => warn_once(warnings, format!("«{name}»: la máscara «{fname}» ({kind}) aún no está en Streamingo; se omite")),
                 }
             }
             "scroll_filter" => {
@@ -460,7 +460,7 @@ fn video_filters(src: &Value, warnings: &mut Vec<String>) -> (crate::compositor:
                 None => warn_once(warnings, format!("«{name}»: «{fname}» no tiene tabla de color; se omite")),
             },
             _ if AUDIO_FILTERS.contains(&id) => {}
-            _ => warn_once(warnings, format!("«{name}»: el filtro «{fname}» ({id}) aún no está en NoOBS; se omite")),
+            _ => warn_once(warnings, format!("«{name}»: el filtro «{fname}» ({id}) aún no está en Streamingo; se omite")),
         }
     }
     (f, opacity.clamp(0.0, 1.0))
@@ -485,7 +485,7 @@ fn audio_filters(src: &Value, warnings: &mut Vec<String>) -> (crate::audio_fx::A
             _ if VIDEO_FILTERS.contains(&id) => {}
             // Los de vídeo que no conoce ya avisan desde la imagen; aquí solo los de audio.
             _ if !id.contains("audio") && !id.contains("noise") && !id.contains("vst") && !id.contains("expander") => {}
-            _ => warn_once(warnings, format!("«{name}»: el filtro de audio «{fname}» ({id}) aún no está en NoOBS; se omite")),
+            _ => warn_once(warnings, format!("«{name}»: el filtro de audio «{fname}» ({id}) aún no está en Streamingo; se omite")),
         }
     }
     (f, gain)
@@ -526,15 +526,15 @@ fn import_transition(j: &Value, cfg: &mut Config, warnings: &mut Vec<String>) {
                 }
             }
         }
-        None => warnings.push(format!("transición «{name}»: NoOBS aún no la tiene; se usa fundido")),
+        None => warnings.push(format!("transición «{name}»: Streamingo aún no la tiene; se usa fundido")),
     }
 }
 
 /// Tecla de OBS ("OBS_KEY_1", "OBS_KEY_F9", "OBS_KEY_NUM3"…) con sus modificadores →
-/// atajo de NoOBS ("Ctrl+Alt+1"). Err con el motivo si NoOBS no puede usarla.
+/// atajo de Streamingo ("Ctrl+Alt+1"). Err con el motivo si Streamingo no puede usarla.
 fn obs_combo(c: &Value) -> Result<String> {
     let key = c["key"].as_str().unwrap_or("");
-    let name = key.strip_prefix("OBS_KEY_").ok_or_else(|| anyhow!("NoOBS no usa «{key}» (solo teclas del teclado)"))?;
+    let name = key.strip_prefix("OBS_KEY_").ok_or_else(|| anyhow!("Streamingo no usa «{key}» (solo teclas del teclado)"))?;
     let name = match name {
         "PAGEUP" => "PageUp".to_owned(),
         "PAGEDOWN" => "PageDown".to_owned(),
@@ -553,15 +553,15 @@ fn obs_combo(c: &Value) -> Result<String> {
     crate::hotkeys::normalize(&parts.join("+"))
 }
 
-/// Añade el atajo de `action` con la primera combinación de OBS que NoOBS pueda usar.
-/// NoOBS tiene un atajo por acción: las demás combinaciones salen como aviso.
+/// Añade el atajo de `action` con la primera combinación de OBS que Streamingo pueda usar.
+/// Streamingo tiene un atajo por acción: las demás combinaciones salen como aviso.
 fn push_binding(out: &mut Vec<Hotkey>, action: HotkeyAction, combos: &[Value], warnings: &mut Vec<String>) {
     for c in combos {
         let what = action.describe();
         match obs_combo(c) {
-            // Empezar y parar con la misma tecla en OBS: en NoOBS es el mismo atajo.
+            // Empezar y parar con la misma tecla en OBS: en Streamingo es el mismo atajo.
             Ok(keys) if out.iter().any(|h| h.action == action && h.keys == keys) => {}
-            Ok(keys) if out.iter().any(|h| h.action == action) => warnings.push(format!("{what}: NoOBS admite un solo atajo; se ignora {keys}")),
+            Ok(keys) if out.iter().any(|h| h.action == action) => warnings.push(format!("{what}: Streamingo admite un solo atajo; se ignora {keys}")),
             Ok(keys) => match out.iter().find(|h| h.keys == keys) {
                 Some(other) => warnings.push(format!("{what}: {keys} ya es el atajo de {}", other.action.describe())),
                 None => out.push(Hotkey { keys, action: action.clone() }),
@@ -577,7 +577,7 @@ fn ini_bindings(ini: &str, key: &str) -> Vec<Value> {
     ini_value(ini, key).and_then(|v| serde_json::from_str::<Value>(&v.replace("\\n", " ")).ok()).and_then(|v| v["bindings"].as_array().cloned()).unwrap_or_default()
 }
 
-/// Atajos de OBS que NoOBS entiende: cambiar a escena, silenciar (de la colección),
+/// Atajos de OBS que Streamingo entiende: cambiar a escena, silenciar (de la colección),
 /// emitir, grabar y guardar repetición (del perfil). Empezar y parar van al mismo atajo.
 fn obs_hotkeys(all: &[Value], cfg: &Config, ini: &str, warnings: &mut Vec<String>) -> Vec<Hotkey> {
     let mut out: Vec<Hotkey> = Vec::new();
@@ -593,7 +593,7 @@ fn obs_hotkeys(all: &[Value], cfg: &Config, ini: &str, warnings: &mut Vec<String
         push_binding(&mut out, HotkeyAction::ToggleMute { input: input.name.clone() }, &combos, warnings);
         for ptt in ["libobs.push-to-mute", "libobs.push-to-talk"] {
             if !hotkeys_of(&input.name, "", ptt).is_empty() {
-                warnings.push(format!("«{}»: NoOBS no tiene pulsar para hablar/silenciar; ese atajo no se importa", input.name));
+                warnings.push(format!("«{}»: Streamingo no tiene pulsar para hablar/silenciar; ese atajo no se importa", input.name));
             }
         }
     }
@@ -612,7 +612,7 @@ fn obs_hotkeys(all: &[Value], cfg: &Config, ini: &str, warnings: &mut Vec<String
     out
 }
 
-/// Atajos tras importar: los de OBS, más los que ya tenía NoOBS que no sean de escenas
+/// Atajos tras importar: los de OBS, más los que ya tenía Streamingo que no sean de escenas
 /// que desaparecen, de una escena que ya trae atajo ni de una tecla que ahora usa OBS.
 pub fn merge_hotkeys(old: &[Hotkey], imported: &Config) -> Vec<Hotkey> {
     let mut out = imported.hotkeys.clone();
@@ -692,7 +692,7 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
     for src in all {
         let (Some(id), Some(name)) = (src["id"].as_str(), src["name"].as_str()) else { continue };
         let kind = match id {
-            // OBS guarda el id del dispositivo de Windows: NoOBS lo entiende tal cual.
+            // OBS guarda el id del dispositivo de Windows: Streamingo lo entiende tal cual.
             "wasapi_input_capture" => AudioKind::Mic { device: src["settings"]["device_id"].as_str().filter(|d| *d != "default").map(str::to_owned) },
             "wasapi_output_capture" => AudioKind::Desktop,
             "wasapi_process_output_capture" => match src["settings"]["window"].as_str().and_then(exe_of) {
@@ -789,7 +789,7 @@ pub fn current() -> Option<(String, String)> {
     obs_dir().join("basic/scenes").join(format!("{collection}.json")).is_file().then_some((collection, profile))
 }
 
-/// Guarda las claves importadas en el almacén cifrado de NoOBS. Devuelve cuántas.
+/// Guarda las claves importadas en el almacén cifrado de Streamingo. Devuelve cuántas.
 pub fn save_keys(imported: &Imported) -> Result<usize> {
     let mut secrets = Secrets::load().unwrap_or_default();
     for (name, _, key) in &imported.keys {
@@ -848,7 +848,7 @@ pub fn run(args: &[String]) -> Result<()> {
         println!("  aviso: {w}");
     }
     if with_keys {
-        println!("  {} claves copiadas al almacén cifrado de NoOBS", save_keys(&imported)?);
+        println!("  {} claves copiadas al almacén cifrado de Streamingo", save_keys(&imported)?);
     } else if !imported.keys.is_empty() {
         println!("  hay {} claves en OBS; repite con --claves para copiarlas (cifradas)", imported.keys.len());
     }
@@ -968,7 +968,7 @@ mod tests {
                 ("Alt+Shift+R", HotkeyAction::SaveReplay),
             ]
         );
-        // Pulsar para hablar no existe en NoOBS, y parar la grabación tenía otra tecla.
+        // Pulsar para hablar no existe en Streamingo, y parar la grabación tenía otra tecla.
         assert_eq!(warnings.len(), 2, "{warnings:?}");
     }
 
@@ -1035,7 +1035,7 @@ mod tests {
         assert_eq!(f.scroll.map(|s| (s.x, s.y)), Some((120.0, 0.0)));
         assert_eq!(f.sharpen, 0.2); // la encendida; la apagada no cuenta
         assert_eq!(f.lut, Some(crate::compositor::Lut { path: "C:\\luts\\cine.cube".into(), amount: 0.6 }));
-        assert_eq!(w.len(), 1, "{w:?}"); // solo el filtro que NoOBS no conoce
+        assert_eq!(w.len(), 1, "{w:?}"); // solo el filtro que Streamingo no conoce
         let mic = serde_json::json!({"name":"Mic","filters":[
             {"id":"noise_suppress_filter_v2","name":"Ruido","settings":{"method":"rnnoise"}},
             {"id":"noise_gate_filter","name":"Puerta","settings":{"open_threshold":-30.0}},
@@ -1073,7 +1073,7 @@ mod tests {
     /// con su audio y filtros, micro, transición, atajos y destino.
     #[test]
     fn importa_una_coleccion_entera() {
-        let dir = std::env::temp_dir().join(format!("noobs-obs-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("streamingo-obs-{}", std::process::id()));
         let obs = dir.join("obs-studio");
         std::fs::create_dir_all(obs.join("basic/scenes")).unwrap();
         std::fs::create_dir_all(obs.join("basic/profiles/Directo")).unwrap();

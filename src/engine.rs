@@ -509,7 +509,7 @@ impl Engine {
         let audio_changed = cfg.audio != self.inner.config.read().audio;
         *self.inner.config.write() = cfg.clone();
         self.inner.revision.fetch_add(1, Ordering::Relaxed);
-        if save && std::env::var_os("NOOBS_NO_SAVE").is_none() {
+        if save && std::env::var_os("STREAMINGO_NO_SAVE").is_none() {
             cfg.save()?;
         }
         if audio_changed {
@@ -527,7 +527,7 @@ impl Engine {
     }
 
     pub fn save_config(&self) -> Result<()> {
-        if std::env::var_os("NOOBS_NO_SAVE").is_some() {
+        if std::env::var_os("STREAMINGO_NO_SAVE").is_some() {
             return Ok(());
         }
         self.inner.config.read().save()
@@ -812,7 +812,7 @@ impl Engine {
 
     /// Si se perdió el dispositivo de la gráfica (reinicio del controlador, TDR), el porqué. El
     /// lienzo se queda parado (los espectadores ven la imagen congelada) pero el audio, la
-    /// emisión y la grabación siguen; para recuperar la imagen hay que reiniciar NoOBS. La
+    /// emisión y la grabación siguen; para recuperar la imagen hay que reiniciar Streamingo. La
     /// interfaz debería avisar con un cartel bien visible.
     pub fn gpu_lost(&self) -> Option<String> {
         self.inner.gpu_lost.lock().clone()
@@ -876,7 +876,7 @@ impl Engine {
         Ok(())
     }
 
-    /// Emisión vertical a destinos concretos (pruebas y `noobs run`).
+    /// Emisión vertical a destinos concretos (pruebas y `streamingo run`).
     pub fn start_vertical_with(&self, dests: Vec<Destination>) -> Result<()> {
         if self.config().vertical_program().is_none() {
             bail!("no hay ninguna escena vertical");
@@ -899,7 +899,7 @@ impl Engine {
         self.inner.vertical_comp.lock().as_ref().map(|c| (c.canvas.clone(), (c.width, c.height)))
     }
 
-    /// Emite a destinos concretos (también para pruebas y para `noobs run`).
+    /// Emite a destinos concretos (también para pruebas y para `streamingo run`).
     pub fn start_with_destinations(&self, dests: Vec<Destination>) -> Result<()> {
         let delay = Duration::from_secs(self.config().stream_delay_secs as u64);
         self.start_broadcast(dests, delay)
@@ -994,7 +994,7 @@ impl Engine {
         let cfg = self.config();
         std::fs::create_dir_all(&cfg.recording.folder).ok();
         let name = chrono_like_now();
-        let path = std::path::Path::new(&cfg.recording.folder).join(format!("NoOBS {name}.mp4"));
+        let path = std::path::Path::new(&cfg.recording.folder).join(format!("Streamingo {name}.mp4"));
         let pressed = Instant::now();
         let outputs = self.inner.ensure_session()?;
         outputs.record_vod.store(cfg.recording.without_live_only, Ordering::Relaxed);
@@ -1034,7 +1034,7 @@ impl Engine {
     fn start_vertical_recording(&self, cfg: &Config, name: &str, pressed: Instant) -> Result<()> {
         let outputs = self.inner.ensure_vertical()?;
         outputs.record_vod.store(cfg.recording.without_live_only, Ordering::Relaxed);
-        let path = std::path::Path::new(&cfg.recording.folder).join(format!("NoOBS {name} (vertical).mp4"));
+        let path = std::path::Path::new(&cfg.recording.folder).join(format!("Streamingo {name} (vertical).mp4"));
         let tracks = self.inner.session.lock().as_ref().map(|s| s.track_names.clone()).unwrap_or_default();
         let rec = Recorder::create(&path, cfg.vertical.width, cfg.vertical.height, cfg.video.fps, SAMPLE_RATE, CHANNELS as u16, pressed, tracks)?;
         for h in outputs.headers.lock().iter() {
@@ -1125,7 +1125,7 @@ impl Engine {
         let replay = outputs.replay.lock();
         let r = replay.as_ref().ok_or_else(|| anyhow!("la repetición no está activa"))?;
         std::fs::create_dir_all(&cfg.recording.folder).ok();
-        let path = std::path::Path::new(&cfg.recording.folder).join(format!("NoOBS repetición {}.mp4", chrono_like_now()));
+        let path = std::path::Path::new(&cfg.recording.folder).join(format!("Streamingo repetición {}.mp4", chrono_like_now()));
         r.save(&path, &headers, cfg.video.width, cfg.video.height, cfg.video.fps, SAMPLE_RATE, CHANNELS as u16)?;
         drop(replay);
         let p = path.display().to_string();
@@ -1134,16 +1134,16 @@ impl Engine {
         Ok(p)
     }
 
-    /// Captura del lienzo en la carpeta de las grabaciones («NoOBS captura <fecha>.png»), y
+    /// Captura del lienzo en la carpeta de las grabaciones («Streamingo captura <fecha>.png»), y
     /// también del vertical si se está dibujando. Devuelve la ruta de la horizontal.
     pub fn save_screenshot(&self) -> Result<String> {
         let folder = self.config().recording.folder;
         std::fs::create_dir_all(&folder).ok();
         let name = chrono_like_now();
-        let path = std::path::Path::new(&folder).join(format!("NoOBS captura {name}.png")).display().to_string();
+        let path = std::path::Path::new(&folder).join(format!("Streamingo captura {name}.png")).display().to_string();
         self.snapshot(&path)?;
         if self.inner.vertical_comp.lock().is_some() {
-            let v = std::path::Path::new(&folder).join(format!("NoOBS captura {name} (vertical).png")).display().to_string();
+            let v = std::path::Path::new(&folder).join(format!("Streamingo captura {name} (vertical).png")).display().to_string();
             if let Err(e) = self.snapshot_vertical(&v) {
                 log::warn!("captura vertical: {e:#}");
             }
@@ -1182,7 +1182,7 @@ impl Engine {
 /// Cómo acabó un destino, para el informe de sesión. Cada cerrojo se toma una sola vez y se
 /// suelta en el acto: tomar `failure` dos veces en la misma expresión dejaba la primera guarda
 /// viva como temporal y la segunda se bloqueaba para siempre (los Mutex de parking_lot no son
-/// reentrantes), y `noobs run` se colgaba al parar.
+/// reentrantes), y `streamingo run` se colgaba al parar.
 fn dest_summary(s: &DestStatus) -> crate::report::DestSummary {
     let failure = s.failure.lock().clone();
     let state = s.state.lock().clone();

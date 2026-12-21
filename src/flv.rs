@@ -232,7 +232,7 @@ pub fn metadata(info: &StreamInfo) -> Bytes {
         ("audiosamplesize".to_owned(), Amf::Number(16.0)),
         ("audiochannels".to_owned(), Amf::Number(info.channels as f64)),
         ("stereo".to_owned(), Amf::Bool(info.channels == 2)),
-        ("encoder".to_owned(), Amf::str(concat!("NoOBS ", env!("CARGO_PKG_VERSION")))),
+        ("encoder".to_owned(), Amf::str(concat!("Streamingo ", env!("CARGO_PKG_VERSION")))),
     ];
     Bytes::from(crate::amf::encode_all(&[Amf::str("@setDataFrame"), Amf::str("onMetaData"), Amf::EcmaArray(fields)]))
 }

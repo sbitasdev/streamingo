@@ -1,8 +1,8 @@
 //! Receptor RTMP local para pruebas: acepta publicaciones y guarda cada una en un .flv.
 //!
-//!   noobs sink --port 1935 --dir salida      (y luego emitir a rtmp://127.0.0.1:1935/app)
-//!   noobs sink --kbps 3000                   (simula una subida lenta: lee como mucho 3000 kbps)
-//!   noobs sink --descartar                   (no guarda nada: para pruebas de horas sin llenar el disco)
+//!   streamingo sink --port 1935 --dir salida      (y luego emitir a rtmp://127.0.0.1:1935/app)
+//!   streamingo sink --kbps 3000                   (simula una subida lenta: lee como mucho 3000 kbps)
+//!   streamingo sink --descartar                   (no guarda nada: para pruebas de horas sin llenar el disco)
 
 use crate::amf::{self, Amf};
 use crate::rtmp::{CSID_COMMAND, ChunkReader, HANDSHAKE_SIZE, MSG_COMMAND_AMF0, write_chunks};

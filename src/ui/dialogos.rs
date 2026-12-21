@@ -4,7 +4,7 @@
 use super::*;
 
 pub(super) fn message_box(parent: HWND, text: &str) {
-    unsafe { MessageBoxW(Some(parent), &wide(text), w!("NoOBS"), MB_OK | MB_ICONWARNING) };
+    unsafe { MessageBoxW(Some(parent), &wide(text), w!("Streamingo"), MB_OK | MB_ICONWARNING) };
 }
 
 /// Texto de la fila `i` de un LISTBOX.
@@ -83,7 +83,7 @@ pub(super) fn prompt_ex(owner: HWND, font: HFONT, scale: f32, title: &str, label
         let (w, h) = (px(if extra > 0 { 640 } else { 560 }), px(170 + extra));
         let dlg = CreateWindowExW(
             WS_EX_DLGMODALFRAME,
-            w!("NoOBSPrompt"),
+            w!("StreamingoPrompt"),
             &wide(title),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
             r.left + ((r.right - r.left) - w) / 2,

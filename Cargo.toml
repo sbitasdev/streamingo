@@ -1,10 +1,10 @@
 [package]
-name = "noobs"
+name = "streamingo"
 version = "1.6.1"
 edition = "2024"
 description = "App de directo nativa para Windows: captura, composición y multistream en la GPU."
 license = "GPL-3.0-or-later"
-repository = "https://github.com/sbitasdev/noobs"
+repository = "https://github.com/sbitasdev/streamingo"
 publish = false
 
 [dependencies]

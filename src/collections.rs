@@ -1,6 +1,6 @@
 //! Colecciones de escenas (como en OBS): cada una guarda sus escenas, fuentes y entradas de
 //! audio, y sus escenas automáticas; el resto (vídeo, destinos, grabación, chat) es común.
-//! Viven en `%APPDATA%\NoOBS\colecciones\<nombre>.json`; la activa está en config.json.
+//! Viven en `%APPDATA%\Streamingo\colecciones\<nombre>.json`; la activa está en config.json.
 
 use crate::config::{AudioInputConfig, AutoScenes, Config, Scene, SourceConfig};
 use anyhow::{Context, Result, bail};
@@ -114,7 +114,7 @@ mod tests {
     use super::*;
 
     fn tmp() -> PathBuf {
-        let d = std::env::temp_dir().join(format!("noobs-col-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let d = std::env::temp_dir().join(format!("streamingo-col-{}-{:?}", std::process::id(), std::thread::current().id()));
         let _ = std::fs::remove_dir_all(&d);
         d
     }

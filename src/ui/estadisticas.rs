@@ -25,7 +25,7 @@ impl App {
         let hwnd = unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
-                w!("NoOBSStats"),
+                w!("StreamingoStats"),
                 w!("Estadísticas"),
                 WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                 CW_USEDEFAULT,

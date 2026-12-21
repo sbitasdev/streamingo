@@ -503,7 +503,7 @@ impl App {
                 ID_TRANS_KIND | ID_TRANS_TIME | ID_TRANS_STUDIO | ID_TRANS_GO => self.on_transition_button(id)?,
                 ID_STREAM => {
                     if engine.is_streaming() {
-                        let ok = unsafe { MessageBoxW(Some(self.hwnd), w!("¿Terminar la emisión en todos los destinos?"), w!("NoOBS"), MB_YESNO | MB_ICONQUESTION) };
+                        let ok = unsafe { MessageBoxW(Some(self.hwnd), w!("¿Terminar la emisión en todos los destinos?"), w!("Streamingo"), MB_YESNO | MB_ICONQUESTION) };
                         if ok == IDYES {
                             engine.stop_stream();
                         }
@@ -880,13 +880,13 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                         let _ = job.thread.join();
                     }
                     let question = match (a.engine.is_streaming(), a.engine.is_recording()) {
-                        (true, true) => Some(w!("Estás en directo y grabando. ¿Cerrar NoOBS y terminar las dos?")),
-                        (true, false) => Some(w!("Estás en directo. ¿Cerrar NoOBS y terminar la emisión?")),
-                        (false, true) => Some(w!("Estás grabando. ¿Cerrar NoOBS y terminar la grabación?")),
+                        (true, true) => Some(w!("Estás en directo y grabando. ¿Cerrar Streamingo y terminar las dos?")),
+                        (true, false) => Some(w!("Estás en directo. ¿Cerrar Streamingo y terminar la emisión?")),
+                        (false, true) => Some(w!("Estás grabando. ¿Cerrar Streamingo y terminar la grabación?")),
                         _ => None,
                     };
                     if let Some(q) = question
-                        && MessageBoxW(Some(hwnd), q, w!("NoOBS"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES
+                        && MessageBoxW(Some(hwnd), q, w!("Streamingo"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES
                     {
                         return LRESULT(0);
                     }
@@ -947,11 +947,11 @@ pub fn run() -> Result<()> {
         let icc = INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES };
         let _ = InitCommonControlsEx(&icc);
     }
-    // Una sola instancia: si ya hay un NoOBS abierto, se trae al frente y este se cierra.
+    // Una sola instancia: si ya hay un Streamingo abierto, se trae al frente y este se cierra.
     // (Dos a la vez se pelearían por los puertos y podrían emitir dos veces.)
-    let _instance = unsafe { windows::Win32::System::Threading::CreateMutexW(None, true, w!("Local\\NoOBS.Instancia")) };
+    let _instance = unsafe { windows::Win32::System::Threading::CreateMutexW(None, true, w!("Local\\Streamingo.Instancia")) };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        if let Ok(existing) = unsafe { FindWindowW(w!("NoOBSMain"), PCWSTR::null()) } {
+        if let Ok(existing) = unsafe { FindWindowW(w!("StreamingoMain"), PCWSTR::null()) } {
             unsafe {
                 let _ = ShowWindow(existing, SW_RESTORE);
                 let _ = SetForegroundWindow(existing);
@@ -969,7 +969,7 @@ pub fn run() -> Result<()> {
     if first_run {
         let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
         theme::init(scale);
-        register(w!("NoOBSWizard"), Some(asistente::wizard_proc), theme::brush(theme::PANEL))?;
+        register(w!("StreamingoWizard"), Some(asistente::wizard_proc), theme::brush(theme::PANEL))?;
         let obs = crate::obs_import::current();
         let outcome = asistente::run(scale, obs.as_ref().map(|(c, _)| c.as_str()));
         import_obs = outcome == asistente::Outcome::ImportObs;
@@ -980,20 +980,20 @@ pub fn run() -> Result<()> {
     let ws_cfg = crate::obsws::obs_config();
     let ws_error = crate::obsws::start(engine.clone(), ws_cfg).err();
 
-    register(w!("NoOBSMain"), Some(main_proc), theme::brush(theme::BG))?;
-    register(w!("NoOBSPreview"), Some(preview_proc), HBRUSH::default())?;
-    register(w!("NoOBSProjector"), Some(projector_proc), HBRUSH::default())?;
-    register(w!("NoOBSKeys"), Some(keys_proc), theme::brush(theme::PANEL))?;
-    register(w!("NoOBSSettings"), Some(settings_proc), theme::brush(theme::PANEL))?;
-    register(w!("NoOBSPrompt"), Some(prompt_proc), theme::brush(theme::PANEL))?;
-    register(w!("NoOBSStats"), Some(estadisticas::stats_proc), theme::brush(theme::PANEL))?;
+    register(w!("StreamingoMain"), Some(main_proc), theme::brush(theme::BG))?;
+    register(w!("StreamingoPreview"), Some(preview_proc), HBRUSH::default())?;
+    register(w!("StreamingoProjector"), Some(projector_proc), HBRUSH::default())?;
+    register(w!("StreamingoKeys"), Some(keys_proc), theme::brush(theme::PANEL))?;
+    register(w!("StreamingoSettings"), Some(settings_proc), theme::brush(theme::PANEL))?;
+    register(w!("StreamingoPrompt"), Some(prompt_proc), theme::brush(theme::PANEL))?;
+    register(w!("StreamingoStats"), Some(estadisticas::stats_proc), theme::brush(theme::PANEL))?;
     theme::register_meter();
     theme::register_fader();
     let hwnd = unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("NoOBSMain"),
-            &wide(concat!("NoOBS ", env!("CARGO_PKG_VERSION"))),
+            w!("StreamingoMain"),
+            &wide(concat!("Streamingo ", env!("CARGO_PKG_VERSION"))),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -1066,7 +1066,7 @@ pub fn run() -> Result<()> {
     let app_ptr = Box::into_raw(app_box);
     unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize) };
     let a = unsafe { &mut *app_ptr };
-    let preview_hwnd = child(hwnd, w!("NoOBSPreview"), "", WS_CLIPSIBLINGS, 50);
+    let preview_hwnd = child(hwnd, w!("StreamingoPreview"), "", WS_CLIPSIBLINGS, 50);
     a.preview = match Preview::new(&engine, preview_hwnd) {
         Ok(p) => Some(p),
         Err(e) => {
@@ -1114,7 +1114,10 @@ pub fn run() -> Result<()> {
         a.begin_conn_test();
     }
     if let Some(e) = ws_error {
-        message_box(hwnd, &format!("El control remoto (obs-websocket) no arrancó: {e:#}\n\nEl deck del móvil no podrá controlar NoOBS hasta que cierres OBS y reinicies NoOBS."));
+        message_box(
+            hwnd,
+            &format!("El control remoto (obs-websocket) no arrancó: {e:#}\n\nEl deck del móvil no podrá controlar Streamingo hasta que cierres OBS y reinicies Streamingo."),
+        );
     }
     let mut msg = MSG::default();
     unsafe {

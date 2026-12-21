@@ -1,4 +1,4 @@
-"""Genera AVISOS-TERCEROS.txt: la licencia de cada dependencia que va dentro de noobs.exe.
+"""Genera AVISOS-TERCEROS.txt: la licencia de cada dependencia que va dentro de streamingo.exe.
 
 Las licencias MIT, Apache, BSD, ISC… piden acompañar el programa con su aviso. Lo llama
 empaquetar.ps1; también se puede lanzar solo:
@@ -42,7 +42,7 @@ EXTRA = {
 
 
 def dependencias():
-    """Los paquetes que se compilan para Windows (sin los de desarrollo), sin NoOBS."""
+    """Los paquetes que se compilan para Windows (sin los de desarrollo), sin Streamingo."""
     salida = subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", "x86_64-pc-windows-msvc"],
         check=True, capture_output=True, text=True, encoding="utf-8",
@@ -85,7 +85,7 @@ def main():
     deps = dependencias()
     sin_texto = []
     partes = [
-        "NoOBS usa estas bibliotecas de terceros. Cada una conserva su licencia, que se reproduce\n"
+        "Streamingo usa estas bibliotecas de terceros. Cada una conserva su licencia, que se reproduce\n"
         f"a continuación ({len(deps)} paquetes).\n",
     ]
     for p in deps:

@@ -304,8 +304,9 @@ unsafe impl Send for Compositor {}
 fn compile(src: &str, entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {
     let mut code = None;
     let mut errors = None;
-    let res =
-        unsafe { D3DCompile(src.as_ptr() as *const _, src.len(), s!("noobs.hlsl"), None, None, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &mut code, Some(&mut errors)) };
+    let res = unsafe {
+        D3DCompile(src.as_ptr() as *const _, src.len(), s!("streamingo.hlsl"), None, None, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &mut code, Some(&mut errors))
+    };
     if let Err(e) = res {
         let msg =
             errors.map(|b| unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize())).into_owned() }).unwrap_or_default();

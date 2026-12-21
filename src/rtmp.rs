@@ -397,7 +397,7 @@ impl RtmpClient {
     fn start_publish(&mut self, url: &RtmpUrl, key: &str, video_fourcc: Option<[u8; 4]>) -> Result<()> {
         self.send_raw(CSID_PROTOCOL, MSG_SET_CHUNK_SIZE, 0, 0, &(OUT_CHUNK_SIZE as u32).to_be_bytes())?;
         let mut fields =
-            vec![("app", Amf::str(&url.app)), ("type", Amf::str("nonprivate")), ("flashVer", Amf::str("FMLE/3.0 (compatible; NoOBS)")), ("tcUrl", Amf::str(&url.tc_url))];
+            vec![("app", Amf::str(&url.app)), ("type", Amf::str("nonprivate")), ("flashVer", Amf::str("FMLE/3.0 (compatible; Streamingo)")), ("tcUrl", Amf::str(&url.tc_url))];
         if let Some(f) = video_fourcc {
             fields.push(("fourCcList", Amf::StrictArray(vec![Amf::str(&String::from_utf8_lossy(&f))])));
         }

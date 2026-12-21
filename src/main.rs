@@ -1,4 +1,4 @@
-//! NoOBS: app de directo nativa para Windows. Ver docs/ARQUITECTURA.md.
+//! Streamingo: app de directo nativa para Windows. Ver docs/ARQUITECTURA.md.
 
 // En release es una app de ventana (sin consola); los subcomandos se enganchan a la
 // consola desde la que se lanzan.
@@ -31,6 +31,7 @@ mod hotkeys;
 mod legal;
 mod logging;
 mod lut;
+mod migrar;
 mod obs_import;
 mod obsws;
 mod output;
@@ -58,13 +59,13 @@ mod wizard;
 mod ws;
 
 const HELP: &str = "Uso:
-  noobs                         abre la aplicación
-  noobs run [--config archivo] [--secs N] [--snapshot lienzo.png] [--record] [--rtmp url] [--ws] [--switch escena]
-  noobs selftest --secs 10 --flv prueba.flv [--mic] [--desktop] [--app programa.exe] [--rtmp url]
-  noobs sink --port 1935 --dir carpeta        receptor RTMP local para pruebas
-  noobs devices                               cámaras y monitores
-  noobs import-obs [--coleccion X] [--perfil Y] [--salida archivo] [--claves]
-  noobs update [--check]                      trae la última versión publicada y recompila";
+  streamingo                         abre la aplicación
+  streamingo run [--config archivo] [--secs N] [--snapshot lienzo.png] [--record] [--rtmp url] [--ws] [--switch escena]
+  streamingo selftest --secs 10 --flv prueba.flv [--mic] [--desktop] [--app programa.exe] [--rtmp url]
+  streamingo sink --port 1935 --dir carpeta        receptor RTMP local para pruebas
+  streamingo devices                               cámaras y monitores
+  streamingo import-obs [--coleccion X] [--perfil Y] [--salida archivo] [--claves]
+  streamingo update [--check]                      trae la última versión publicada y recompila";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -73,7 +74,11 @@ fn main() {
             let _ = windows::Win32::System::Console::AttachConsole(windows::Win32::System::Console::ATTACH_PARENT_PROCESS);
         }
     }
+    let migrado = migrar::desde_noobs();
     logging::init();
+    for m in migrado {
+        log::info!("de NoOBS a Streamingo: {m}");
+    }
     update::wait_for_previous();
     update::cleanup_old();
     let result = match args.first().map(String::as_str) {
@@ -84,7 +89,7 @@ fn main() {
         Some("run") => headless::run(&args[1..]),
         Some("update") => update::cli(&args[1..]),
         Some("import-obs") => obs_import::run(&args[1..]),
-        // noobs chat twitch:canal kick:canal — muestra el chat en la consola (pruebas)
+        // streamingo chat twitch:canal kick:canal — muestra el chat en la consola (pruebas)
         Some("chat") => {
             let mut cfg = config::ChatSettings::default();
             for a in &args[1..] {
@@ -98,7 +103,7 @@ fn main() {
                     cfg.kick_chatroom_id = c.parse().ok()
                 }
             }
-            let secs: u64 = std::env::var("NOOBS_CHAT_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(30);
+            let secs: u64 = std::env::var("STREAMINGO_CHAT_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(30);
             match chat::start(&cfg) {
                 Some(c) => {
                     let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
@@ -131,7 +136,7 @@ fn main() {
             Ok(())
         }
         _ => {
-            println!("NoOBS {}\n\n{HELP}", env!("CARGO_PKG_VERSION"));
+            println!("Streamingo {}\n\n{HELP}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
     };
@@ -142,7 +147,7 @@ fn main() {
                 windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
                     None,
                     &windows::core::HSTRING::from(format!("{e:#}")),
-                    windows::core::w!("NoOBS"),
+                    windows::core::w!("Streamingo"),
                     windows::Win32::UI::WindowsAndMessaging::MB_OK | windows::Win32::UI::WindowsAndMessaging::MB_ICONERROR,
                 );
             }

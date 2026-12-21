@@ -1,4 +1,4 @@
-//! `noobs probe archivo.mp4`: abre un vídeo con Media Foundation, lo descodifica entero y
+//! `streamingo probe archivo.mp4`: abre un vídeo con Media Foundation, lo descodifica entero y
 //! dice qué códec, tamaño y cuántos frames tiene. Para comprobar que lo grabado se reproduce
 //! (con los descodificadores de Windows, los mismos que usa su reproductor).
 
@@ -14,7 +14,7 @@ fn fourcc(g: &GUID) -> String {
 }
 
 pub fn run(args: &[String]) -> Result<()> {
-    let Some(path) = args.first() else { bail!("uso: noobs probe archivo.mp4") };
+    let Some(path) = args.first() else { bail!("uso: streamingo probe archivo.mp4") };
     crate::encoder::startup()?;
     let full = std::fs::canonicalize(path).with_context(|| format!("no existe {path}"))?;
     let url = full.display().to_string().trim_start_matches(r"\\?\").to_owned();

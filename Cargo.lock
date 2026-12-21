@@ -233,30 +233,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "noobs"
-version = "1.6.1"
-dependencies = [
- "anyhow",
- "base64",
- "bytes",
- "crossbeam-channel",
- "getrandom 0.3.4",
- "log",
- "nnnoiseless",
- "parking_lot 0.13.0",
- "rustls",
- "serde",
- "serde_json",
- "sha1",
- "sha2",
- "webpki-roots",
- "webview2-com",
- "windows 0.101.0",
- "windows 0.62.2",
- "windows-core 0.101.0",
-]
-
-[[package]]
 name = "num-complex"
 version = "0.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -539,6 +515,30 @@ name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
+
+[[package]]
+name = "streamingo"
+version = "1.6.1"
+dependencies = [
+ "anyhow",
+ "base64",
+ "bytes",
+ "crossbeam-channel",
+ "getrandom 0.3.4",
+ "log",
+ "nnnoiseless",
+ "parking_lot 0.13.0",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "webpki-roots",
+ "webview2-com",
+ "windows 0.101.0",
+ "windows 0.62.2",
+ "windows-core 0.101.0",
+]
 
 [[package]]
 name = "strength_reduce"

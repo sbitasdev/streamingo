@@ -1,4 +1,4 @@
-//! Ventana «Primeros pasos»: sale la primera vez que se abre NoOBS, antes de arrancar el
+//! Ventana «Primeros pasos»: sale la primera vez que se abre Streamingo, antes de arrancar el
 //! motor, para que el lienzo nazca ya con la resolución elegida (sin reiniciar). La lógica
 //! de lo elegido está en `crate::wizard`.
 
@@ -63,8 +63,8 @@ pub(super) fn run(scale: f32, obs: Option<&str>) -> Outcome {
         let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
         let Ok(dlg) = CreateWindowExW(
             WS_EX_DLGMODALFRAME | WS_EX_APPWINDOW,
-            w!("NoOBSWizard"),
-            w!("Primeros pasos · NoOBS"),
+            w!("StreamingoWizard"),
+            w!("Primeros pasos · Streamingo"),
             style | WS_VISIBLE,
             ((sw - ow) / 2).max(0),
             ((sh - oh) / 2).max(0),
@@ -107,7 +107,7 @@ pub(super) fn run(scale: f32, obs: Option<&str>) -> Outcome {
             child(
                 dlg,
                 w!("STATIC"),
-                "Bienvenido a NoOBS. Elige dónde emites y qué se ve y se oye; con eso ya puedes salir en directo. Todo se puede cambiar después.",
+                "Bienvenido a Streamingo. Elige dónde emites y qué se ve y se oye; con eso ya puedes salir en directo. Todo se puede cambiar después.",
                 WINDOW_STYLE(0),
                 0,
             ),
@@ -182,7 +182,7 @@ pub(super) fn run(scale: f32, obs: Option<&str>) -> Outcome {
             child(
                 dlg,
                 w!("STATIC"),
-                "¿No sabes tu subida? Haz un test de velocidad y elige una calidad que pida menos de lo que te sale. Si un día la conexión no da abasto, NoOBS baja el bitrate solo mientras haga falta.",
+                "¿No sabes tu subida? Haz un test de velocidad y elige una calidad que pida menos de lo que te sale. Si un día la conexión no da abasto, Streamingo baja el bitrate solo mientras haga falta.",
                 WINDOW_STYLE(0),
                 0,
             ),

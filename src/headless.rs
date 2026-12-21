@@ -1,10 +1,10 @@
-//! `noobs run`: el motor sin interfaz, para pruebas y para automatizar.
+//! `streamingo run`: el motor sin interfaz, para pruebas y para automatizar.
 //!
-//!   noobs run --config escena.json --secs 10 --snapshot lienzo.png --record
-//!   noobs run --secs 30 --rtmp rtmp://127.0.0.1:1935/app        (clave en NOOBS_STREAM_KEY)
-//!   noobs run --chat-demo           (chat en pantalla con mensajes de ejemplo, para ver el estilo)
-//!   noobs run --record-cycles 5 --record-dir carpeta   (graba, pausa, reanuda y para N veces, midiendo)
-//!   noobs run --config prueba.json --secs 600 --destino Twitch --bandwidthtest
+//!   streamingo run --config escena.json --secs 10 --snapshot lienzo.png --record
+//!   streamingo run --secs 30 --rtmp rtmp://127.0.0.1:1935/app        (clave en STREAMINGO_STREAM_KEY)
+//!   streamingo run --chat-demo           (chat en pantalla con mensajes de ejemplo, para ver el estilo)
+//!   streamingo run --record-cycles 5 --record-dir carpeta   (graba, pausa, reanuda y para N veces, midiendo)
+//!   streamingo run --config prueba.json --secs 600 --destino Twitch --bandwidthtest
 //!       (emite a un destino guardado con su clave cifrada; en Twitch, sin salir en directo)
 
 use crate::config::Config;
@@ -88,7 +88,7 @@ pub fn run(args: &[String]) -> Result<()> {
         cfg.recording.folder = d;
     }
     // En pruebas no se toca la configuración guardada del usuario.
-    unsafe { std::env::set_var("NOOBS_NO_SAVE", "1") };
+    unsafe { std::env::set_var("STREAMINGO_NO_SAVE", "1") };
     // El chat en pantalla tiene que estar escuchando antes de que las fuentes web lo abran.
     let demo = if chat_demo { Some(crate::overlay::Overlay::start(cfg.chat.overlay_port)?) } else { None };
     if let Some(o) = &demo {
@@ -118,7 +118,7 @@ pub fn run(args: &[String]) -> Result<()> {
         crate::obsws::start(engine.clone(), crate::obsws::obs_config())?;
     }
     if !rtmp.is_empty() || !rtmp_vertical.is_empty() {
-        let key = std::env::var("NOOBS_STREAM_KEY").unwrap_or_else(|_| "prueba".into());
+        let key = std::env::var("STREAMINGO_STREAM_KEY").unwrap_or_else(|_| "prueba".into());
         let mk = |v: &Vec<String>| v.iter().map(|u| Destination { name: u.clone(), url: u.clone(), key: key.clone(), video_fourcc: None }).collect::<Vec<_>>();
         engine.start_with_destinations(mk(&rtmp))?;
         if !rtmp_vertical.is_empty() {

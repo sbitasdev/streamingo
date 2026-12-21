@@ -85,7 +85,7 @@ impl ConnTest {
         let suggested = (base.min(t * 9 / 10) / 500 * 500).max(1000);
         let mut what = Vec::new();
         if self.min_kbps < t {
-            what.push(format!("NoOBS tuvo que bajar el vídeo hasta {} kbps", self.min_kbps));
+            what.push(format!("Streamingo tuvo que bajar el vídeo hasta {} kbps", self.min_kbps));
         }
         if dropped > 0 {
             what.push(format!("se perdieron {dropped} {}", if dropped == 1 { "frame" } else { "frames" }));

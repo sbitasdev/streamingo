@@ -1,8 +1,8 @@
 //! Prueba de punta a punta sin interfaz: captura el monitor principal y el audio
 //! elegido, codifica en la GPU y lo escribe a un .flv y/o lo emite por RTMP.
 //!
-//!   noobs selftest --secs 10 --flv prueba.flv --mic --app Spotify.exe
-//!   noobs selftest --secs 30 --rtmp rtmp://live.twitch.tv/app --desktop   (clave en NOOBS_STREAM_KEY)
+//!   streamingo selftest --secs 10 --flv prueba.flv --mic --app Spotify.exe
+//!   streamingo selftest --secs 30 --rtmp rtmp://live.twitch.tv/app --desktop   (clave en STREAMINGO_STREAM_KEY)
 
 use crate::aac::{self, AacEncoder};
 use crate::audio::{self, AudioSource, CHANNELS, SAMPLE_RATE};
@@ -156,9 +156,9 @@ pub fn run(o: Options) -> Result<()> {
         .iter()
         .enumerate()
         .map(|(i, url)| -> Result<Destination> {
-            let var = format!("NOOBS_STREAM_KEY_{}", i + 1);
+            let var = format!("STREAMINGO_STREAM_KEY_{}", i + 1);
             let key = std::env::var(&var)
-                .or_else(|_| if i == 0 { std::env::var("NOOBS_STREAM_KEY") } else { Err(std::env::VarError::NotPresent) })
+                .or_else(|_| if i == 0 { std::env::var("STREAMINGO_STREAM_KEY") } else { Err(std::env::VarError::NotPresent) })
                 .with_context(|| format!("falta la clave de {url} en {var}"))?;
             let name = crate::rtmp::parse_url(url)?.host;
             Ok(Destination { name, url: url.clone(), key, video_fourcc: None })

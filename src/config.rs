@@ -1,4 +1,4 @@
-//! Configuración: escenas, fuentes, audio y destinos, en `%APPDATA%\NoOBS\config.json`.
+//! Configuración: escenas, fuentes, audio y destinos, en `%APPDATA%\Streamingo\config.json`.
 //! Las claves de emisión no van aquí: ver `secrets.rs`.
 
 use crate::compositor::{Crop, Filters, Rect};
@@ -544,11 +544,11 @@ impl Default for Config {
 }
 
 pub fn config_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("NOOBS_CONFIG_DIR") {
+    if let Some(d) = std::env::var_os("STREAMINGO_CONFIG_DIR") {
         return d.into();
     }
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| ".".into());
-    base.join("NoOBS")
+    base.join("Streamingo")
 }
 
 impl Config {
@@ -721,7 +721,7 @@ impl Config {
 mod tests {
     #[test]
     fn copias_y_recuperacion() {
-        let dir = std::env::temp_dir().join(format!("noobs-copias-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("streamingo-copias-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let good = serde_json::to_string(&Config::default()).unwrap();

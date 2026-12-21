@@ -1,8 +1,8 @@
 //! Fallos simulados, para probar la recuperación sin desenchufar nada de verdad.
 //!
-//! Se piden con la variable de entorno `NOOBS_SIMULAR_FALLOS`, separados por comas:
+//! Se piden con la variable de entorno `STREAMINGO_SIMULAR_FALLOS`, separados por comas:
 //!
-//!   NOOBS_SIMULAR_FALLOS="micro@10+2,salida@20,camara@30+3,gpu@40,destino@50,grabacion@60"
+//!   STREAMINGO_SIMULAR_FALLOS="micro@10+2,salida@20,camara@30+3,gpu@40,destino@50,grabacion@60"
 //!
 //! - `<entrada>@T+D`: la entrada de audio cuya etiqueta contiene `<entrada>` («micro»,
 //!   «escritorio», el nombre de un programa…) da AUDCLNT_E_DEVICE_INVALIDATED a los T s y su
@@ -92,16 +92,16 @@ static STATE: OnceLock<Option<State>> = OnceLock::new();
 /// Arranca el reloj de los fallos (al arrancar el motor). Avisa en el registro de lo que se simula.
 pub fn init() {
     STATE.get_or_init(|| {
-        let raw = std::env::var("NOOBS_SIMULAR_FALLOS").ok()?;
+        let raw = std::env::var("STREAMINGO_SIMULAR_FALLOS").ok()?;
         match parse(&raw) {
             Ok(faults) if !faults.is_empty() => {
-                log::warn!("FALLOS SIMULADOS (NOOBS_SIMULAR_FALLOS): {faults:?}");
+                log::warn!("FALLOS SIMULADOS (STREAMINGO_SIMULAR_FALLOS): {faults:?}");
                 let fired = faults.iter().map(|_| AtomicBool::new(false)).collect();
                 Some(State { start: Instant::now(), faults, fired })
             }
             Ok(_) => None,
             Err(e) => {
-                log::error!("NOOBS_SIMULAR_FALLOS no vale: {e}");
+                log::error!("STREAMINGO_SIMULAR_FALLOS no vale: {e}");
                 None
             }
         }

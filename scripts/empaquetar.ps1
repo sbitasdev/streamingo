@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
-  Empaqueta NoOBS para la beta: dist\NoOBS-X.Y.Z.zip con una carpeta NoOBS que lleva
-  noobs.exe, LEEME.txt y los textos legales (licencia, términos, privacidad y avisos de
+  Empaqueta Streamingo para la beta: dist\Streamingo-X.Y.Z.zip con una carpeta Streamingo que lleva
+  streamingo.exe, LEEME.txt y los textos legales (licencia, términos, privacidad y avisos de
   las bibliotecas, que genera scripts\avisos.py). Portable: se descomprime y se abre, sin instalar nada.
   Lo llama publicar.ps1; también se puede lanzar solo para probarlo.
 
@@ -14,17 +14,17 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
-if (-not $Exe) { $Exe = Join-Path $PWD 'target\release\noobs.exe' }
+if (-not $Exe) { $Exe = Join-Path $PWD 'target\release\streamingo.exe' }
 if (-not (Test-Path $Exe)) { throw "No está ${Exe}: compila antes (cargo build --release)." }
 
-# Sin NOOBS_UPDATE_URL al compilar, el NoOBS del zip no sabrá dónde buscar versiones nuevas.
-if (-not $env:NOOBS_UPDATE_URL) {
-  Write-Warning "NOOBS_UPDATE_URL no estaba puesto: este zip no se actualizará solo (habrá que mandar el nuevo a mano)."
+# Sin STREAMINGO_UPDATE_URL al compilar, el Streamingo del zip no sabrá dónde buscar versiones nuevas.
+if (-not $env:STREAMINGO_UPDATE_URL) {
+  Write-Warning "STREAMINGO_UPDATE_URL no estaba puesto: este zip no se actualizará solo (habrá que mandar el nuevo a mano)."
 }
 
 $dist = Join-Path $PWD 'dist'
 New-Item -ItemType Directory -Force $dist | Out-Null
-$zip = Join-Path $dist "NoOBS-$Version.zip"
+$zip = Join-Path $dist "Streamingo-$Version.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
 
 # Licencias de las bibliotecas que van dentro del exe (las MIT/Apache/BSD piden acompañarlo).
@@ -37,12 +37,12 @@ Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::Open($zip, 'Create')
 try {
   $level = [IO.Compression.CompressionLevel]::Optimal
-  [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $Exe, 'NoOBS/noobs.exe', $level)
-  [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $PWD 'res\beta\LEEME.txt'), 'NoOBS/LEEME.txt', $level)
+  [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $Exe, 'Streamingo/streamingo.exe', $level)
+  [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $PWD 'res\beta\LEEME.txt'), 'Streamingo/LEEME.txt', $level)
   foreach ($f in 'LICENSE', 'TERMINOS.md', 'PRIVACIDAD.md') {
-    [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $PWD $f), "NoOBS/$f", $level)
+    [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $PWD $f), "Streamingo/$f", $level)
   }
-  [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $avisos, 'NoOBS/AVISOS-TERCEROS.txt', $level)
+  [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $avisos, 'Streamingo/AVISOS-TERCEROS.txt', $level)
 } finally {
   $archive.Dispose()
 }

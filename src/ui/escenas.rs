@@ -269,7 +269,7 @@ impl App {
                 MENU_SCENE_DELETE => {
                     let name = target.clone().unwrap();
                     let q = wide(&format!("¿Borrar la escena «{name}»? Las fuentes que solo usa ella también se borran."));
-                    if unsafe { MessageBoxW(Some(self.hwnd), &q, w!("NoOBS"), MB_YESNO | MB_ICONQUESTION) } != IDYES {
+                    if unsafe { MessageBoxW(Some(self.hwnd), &q, w!("Streamingo"), MB_YESNO | MB_ICONQUESTION) } != IDYES {
                         return Ok(());
                     }
                     self.edit(|c| editor::delete_scene(c, &name))?;
@@ -293,13 +293,13 @@ impl App {
     }
 
     /// Trae el montaje de OBS (escenas, fuentes, audio, destinos y vídeo), preguntando antes.
-    /// `first_run`: es la primera vez que se abre NoOBS (aún no hay nada que perder).
+    /// `first_run`: es la primera vez que se abre Streamingo (aún no hay nada que perder).
     /// Elegir un programa para una escena automática: los que tienen ventana abierta, o
     /// escribir el nombre (el juego no tiene por qué estar abierto al configurarlo).
     fn pick_program(&mut self, at: (i32, i32)) -> Option<String> {
         let mut programs: Vec<(String, String)> = Vec::new();
         for (_, exe, title) in crate::capture::list_windows() {
-            if exe.is_empty() || exe.eq_ignore_ascii_case("noobs.exe") || programs.iter().any(|(e, _)| e.eq_ignore_ascii_case(&exe)) {
+            if exe.is_empty() || exe.eq_ignore_ascii_case("streamingo.exe") || programs.iter().any(|(e, _)| e.eq_ignore_ascii_case(&exe)) {
                 continue;
             }
             programs.push((exe, title));
@@ -349,7 +349,7 @@ impl App {
     pub(super) fn import_obs(&mut self, first_run: bool) {
         let Some((collection, profile)) = crate::obs_import::current() else { return };
         let owner = self.hwnd;
-        let ask = |text: &str| unsafe { MessageBoxW(Some(owner), &HSTRING::from(text), w!("NoOBS"), MB_YESNO | MB_ICONQUESTION) } == IDYES;
+        let ask = |text: &str| unsafe { MessageBoxW(Some(owner), &HSTRING::from(text), w!("Streamingo"), MB_YESNO | MB_ICONQUESTION) } == IDYES;
         if self.engine.is_streaming() || self.engine.is_recording() {
             return message_box(self.hwnd, "Termina antes la emisión y la grabación.");
         }
@@ -394,13 +394,13 @@ impl App {
         }
         message_box(self.hwnd, &done);
         if !imported.keys.is_empty()
-            && ask(&format!("OBS tiene {} clave(s) de emisión. ¿Copiarlas a NoOBS? Se guardan cifradas con tu usuario de Windows y nunca se muestran.", imported.keys.len()))
+            && ask(&format!("OBS tiene {} clave(s) de emisión. ¿Copiarlas a Streamingo? Se guardan cifradas con tu usuario de Windows y nunca se muestran.", imported.keys.len()))
             && let Err(e) = crate::obs_import::save_keys(&imported)
         {
             message_box(self.hwnd, &format!("No se pudieron guardar las claves: {e:#}"));
         }
         if (cfg.video.width, cfg.video.height) != (old.video.width, old.video.height)
-            && ask("El lienzo de OBS tiene otra resolución. ¿Reiniciar NoOBS para usarla?")
+            && ask("El lienzo de OBS tiene otra resolución. ¿Reiniciar Streamingo para usarla?")
             && let Ok(exe) = std::env::current_exe()
         {
             self.relaunch = Some(exe);

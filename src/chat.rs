@@ -376,7 +376,7 @@ pub fn parse_kick_alert(raw: &str) -> Option<ChatEvent> {
 /// GET por HTTPS que devuelve JSON (APIs públicas de Kick, 7TV y BTTV).
 pub(crate) fn https_get_json(host: &str, path: &str) -> Result<Value> {
     let mut s = tls_connect(host, 443)?;
-    write!(s, "GET {path} HTTP/1.1\r\nHost: {host}\r\nAccept: application/json\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) NoOBS\r\nConnection: close\r\n\r\n")?;
+    write!(s, "GET {path} HTTP/1.1\r\nHost: {host}\r\nAccept: application/json\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) Streamingo\r\nConnection: close\r\n\r\n")?;
     s.flush()?;
     let mut raw = Vec::new();
     let _ = s.read_to_end(&mut raw);

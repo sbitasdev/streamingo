@@ -1,4 +1,4 @@
-//! Chat en pantalla de NoOBS: una página local con el chat de Twitch y Kick juntos,
+//! Chat en pantalla de Streamingo: una página local con el chat de Twitch y Kick juntos,
 //! para ponerla como fuente web en vez de Social Stream Ninja.
 //!
 //!   http://127.0.0.1:4466/chat?max=12&fade=30&size=22[&nocolon]
@@ -227,7 +227,7 @@ fn stream_events(mut out: TcpStream, rx: Receiver<String>) -> Result<()> {
 }
 
 const PAGE: &str = r##"<!doctype html>
-<html lang="es"><head><meta charset="utf-8"><title>Chat NoOBS</title>
+<html lang="es"><head><meta charset="utf-8"><title>Chat Streamingo</title>
 <style>
   :root { --size: 22px; }
   html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }

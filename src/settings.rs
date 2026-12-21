@@ -66,7 +66,7 @@ impl Form {
         }
     }
 
-    /// Comprueba todo y lo pasa a `c`. Devuelve si hace falta reiniciar NoOBS (la
+    /// Comprueba todo y lo pasa a `c`. Devuelve si hace falta reiniciar Streamingo (la
     /// resolución del lienzo solo se puede cambiar al arrancar).
     pub fn apply(&self, c: &mut Config) -> Result<bool> {
         let (w, h) = parse_resolution(&self.resolution)?;

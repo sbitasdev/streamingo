@@ -6,7 +6,7 @@
 //!   `POST /helix/chat/messages` (permiso `user:write:chat`).
 //! - Kick: OAuth 2.1 con PKCE. Kick pide el «client id» y la clave secreta de una aplicación
 //!   registrada en kick.com/settings/developer, con la dirección de vuelta
-//!   `http://localhost:PUERTO/callback`; NoOBS atiende esa dirección un momento para
+//!   `http://localhost:PUERTO/callback`; Streamingo atiende esa dirección un momento para
 //!   recoger el código. Se envía con `POST api.kick.com/public/v1/chat` (`chat:write`).
 //!
 //! Los tokens de renovación y la clave secreta de Kick van cifrados en `secrets.bin` (DPAPI);
@@ -93,7 +93,7 @@ fn request(method: &str, host: &str, path: &str, headers: &[(&str, &str)], form:
         _ => None,
     };
     let mut s = crate::chat::tls_connect(host, 443)?;
-    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nAccept: application/json\r\nUser-Agent: NoOBS\r\nConnection: close\r\n");
+    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nAccept: application/json\r\nUser-Agent: Streamingo\r\nConnection: close\r\n");
     for (k, v) in headers {
         head += &format!("{k}: {v}\r\n");
     }
@@ -326,8 +326,8 @@ fn wait_callback(port: u16, timeout: Duration) -> Result<(String, String)> {
             }
             let result = parse_callback(first);
             let page = match &result {
-                Ok(_) => "<h2>NoOBS: sesi&oacute;n de Kick iniciada.</h2><p>Ya puedes cerrar esta pesta&ntilde;a.</p>".to_owned(),
-                Err(e) => format!("<h2>NoOBS: no se pudo iniciar sesi&oacute;n en Kick.</h2><p>{}</p>", html_escape(&format!("{e:#}"))),
+                Ok(_) => "<h2>Streamingo: sesi&oacute;n de Kick iniciada.</h2><p>Ya puedes cerrar esta pesta&ntilde;a.</p>".to_owned(),
+                Err(e) => format!("<h2>Streamingo: no se pudo iniciar sesi&oacute;n en Kick.</h2><p>{}</p>", html_escape(&format!("{e:#}"))),
             };
             let html = format!("<!doctype html><meta charset=utf-8><body style=\"font-family:sans-serif;background:#16171d;color:#eee;padding:40px\">{page}</body>");
             let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}", html.len());
@@ -840,13 +840,13 @@ mod tests {
     #[test]
     #[ignore]
     fn red_twitch_y_kick_rechazan_credenciales_falsas() {
-        let e = twitch_device("noobsclientidinventado0000000").unwrap_err();
+        let e = twitch_device("streamingoclientidinventado0000000").unwrap_err();
         println!("Twitch: {e:#}");
         assert!(format!("{e:#}").contains("HTTP 4"), "{e:#}");
         let e = kick_token(&[("grant_type", "refresh_token"), ("refresh_token", "x"), ("client_id", "inventado"), ("client_secret", "inventada")]).unwrap_err();
         println!("Kick: {e:#}");
         assert!(format!("{e:#}").contains("HTTP 4"), "{e:#}");
-        let e = twitch_user("noobsclientidinventado0000000", "tokeninventado", None).unwrap_err();
+        let e = twitch_user("streamingoclientidinventado0000000", "tokeninventado", None).unwrap_err();
         println!("Twitch usuarios: {e:#}");
     }
 

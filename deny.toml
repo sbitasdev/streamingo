@@ -22,7 +22,7 @@ allow = [
 confidence-threshold = 0.9
 
 [licenses.private]
-# NoOBS mismo (GPL-3.0-or-later) no se publica en crates.io.
+# Streamingo mismo (GPL-3.0-or-later) no se publica en crates.io.
 ignore = true
 
 [bans]

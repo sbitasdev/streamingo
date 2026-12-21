@@ -148,7 +148,7 @@ pub fn client_handshake<S: Read + Write>(stream: &mut S, host: &str, path: &str)
     let _ = getrandom::fill(&mut key);
     let key = base64::engine::general_purpose::STANDARD.encode(key);
     let req = format!(
-        "GET {path} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nOrigin: https://{host}\r\nUser-Agent: NoOBS\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nOrigin: https://{host}\r\nUser-Agent: Streamingo\r\n\r\n"
     );
     stream.write_all(req.as_bytes())?;
     stream.flush()?;

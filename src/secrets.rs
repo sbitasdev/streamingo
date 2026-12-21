@@ -1,5 +1,5 @@
 //! Claves de emisión cifradas con DPAPI (solo tu usuario de Windows puede leerlas),
-//! en `%APPDATA%\NoOBS\secrets.bin`. Nunca se escriben en claro ni en el registro.
+//! en `%APPDATA%\Streamingo\secrets.bin`. Nunca se escriben en claro ni en el registro.
 
 use crate::config::config_dir;
 use anyhow::{Context, Result, bail};

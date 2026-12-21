@@ -1,4 +1,4 @@
-# NoOBS
+# Streamingo
 
 App de directo nativa para Windows, en Rust: captura, composición, codificación y multistream en la GPU, sin OBS.
 Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md).
@@ -14,7 +14,7 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
   actualiza solo cuando el archivo cambia: «ahora suena», contadores). Va en una caja fija: si crece no se estira.
 - **Escenas dentro de escenas** (Añadir → Escena): la «Cámara» con su marco se monta una vez y se pone en todas las
   escenas que quieras; al cambiarla, cambia en todas. Se puede mover, escalar, girar, voltear y hacer transparente
-  como cualquier fuente (el recorte y los filtros del elemento que pone la escena no se aplican). NoOBS no deja meter
+  como cualquier fuente (el recorte y los filtros del elemento que pone la escena no se aplican). Streamingo no deja meter
   una escena dentro de sí misma.
 - **Presentación de imágenes**: todas las de una carpeta, cada los segundos que quieras, en bucle o al azar, encajadas
   sin deformarse.
@@ -23,7 +23,7 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
   principio cada vez que aparece la escena; **Reiniciar** lo vuelve a lanzar (también desde obs-websocket).
 - **Interfaz oscura y ajustable**: tema oscuro con barra de título a juego, botones con iconos, medidores de
   audio por segmentos (verde, amarillo, rojo) y chat con el color de cada usuario. Los paneles se ajustan
-  arrastrando el hueco entre ellos, y el reparto se recuerda en `%APPDATA%\NoOBS\interfaz.json`, igual que la
+  arrastrando el hueco entre ellos, y el reparto se recuerda en `%APPDATA%\Streamingo\interfaz.json`, igual que la
   posición y el tamaño de la ventana.
 - **Paneles donde quieras**: arrastra el título de Escenas, Fuentes, Chat, Mezclador o Emisión y suéltalo sobre otro
   panel (antes o después de él), en el borde izquierdo o derecho de la vista previa (la columna pasa a ese lado) o
@@ -67,41 +67,41 @@ Inspirada en la idea de midulive (macOS), escrita de cero. Diseño en [docs/ARQU
   los picos no distorsionen.
 - **Se actualiza solo**: ver más abajo.
 - **A prueba de despistes**: abrirlo dos veces trae la ventana que ya estaba (nunca dos emisiones), copia diaria de la
-  configuración en `%APPDATA%\NoOBS\copias` (si `config.json` se estropea, se recupera solo) y los fallos inesperados
+  configuración en `%APPDATA%\Streamingo\copias` (si `config.json` se estropea, se recupera solo) y los fallos inesperados
   quedan en el registro con su traza.
 - **Compatible con obs-websocket v5**: el deck del móvil, `server.js` y `herramientas/obs.js` del kit funcionan sin cambios.
 - **Importa tu colección de OBS** con escenas, fuentes (también texto y multimedia), giros y volteos, filtros de audio y
   de vídeo (supresión de ruido, puerta, compresor, ganancia, croma, corrección de color, máscara, desplazamiento,
   nitidez y LUT), audio, supervisión de audio,
-  transición, destinos y atajos de teclado (escenas, silenciar, emitir, grabar y repetición). Lo que NoOBS no tiene
+  transición, destinos y atajos de teclado (escenas, silenciar, emitir, grabar y repetición). Lo que Streamingo no tiene
   sale en una lista de avisos al terminar. La primera vez que
-  se abre NoOBS lo ofrece, y después está en el menú de Escenas (**Importar de OBS…**).
+  se abre Streamingo lo ofrece, y después está en el menú de Escenas (**Importar de OBS…**).
 - **Chat de Twitch y Kick** en un panel. Clic derecho en el chat para poner tus canales; se lee sin cuentas.
 - **Escribir en el chat** desde la caja de debajo (Intro envía) a Twitch, a Kick o a los dos (**Escribir en**).
-  Se inicia sesión con tu cuenta una vez (clic derecho → **Iniciar sesión en Twitch / Kick**) y NoOBS la recuerda,
+  Se inicia sesión con tu cuenta una vez (clic derecho → **Iniciar sesión en Twitch / Kick**) y Streamingo la recuerda,
   cifrada con tu usuario de Windows. Hace falta una aplicación tuya en cada sitio (se registra una vez, gratis):
   - Twitch: dev.twitch.tv/console → Registrar tu aplicación, con URL de redirección `http://localhost`, categoría
-    Chat Bot y tipo de cliente **Público**. NoOBS pide su «ID de cliente», abre `twitch.tv/activate` y tú pones el
+    Chat Bot y tipo de cliente **Público**. Streamingo pide su «ID de cliente», abre `twitch.tv/activate` y tú pones el
     código que sale en el chat.
   - Kick: kick.com/settings/developer (pide 2FA), con la dirección de vuelta `http://localhost:4467/callback` y
-    permisos de leer usuario, leer canal y escribir en el chat. NoOBS pide su «Client ID» y su «Client Secret» y abre
+    permisos de leer usuario, leer canal y escribir en el chat. Streamingo pide su «Client ID» y su «Client Secret» y abre
     el navegador para que aceptes.
 - **Modo estudio** (menú de escenas o clic derecho en la vista previa): lo que editas sale a la izquierda y no se ve
   en el directo, que está a la derecha con un marco rojo, hasta que lo pasas con **Pasar a directo** (con la
   transición; también con un atajo o desde obs-websocket). Al quitarlo, se queda en directo lo que estaba.
 - **Proyector**: clic derecho en la vista previa para ver el directo a pantalla completa en otro monitor o en una
   ventana aparte (Esc lo cierra).
-- **Barra de estado** con fps, CPU de NoOBS y, en directo, el estado de cada destino y el bitrate.
+- **Barra de estado** con fps, CPU de Streamingo y, en directo, el estado de cada destino y el bitrate.
 - **Chat en pantalla propio** (Añadir → Chat en pantalla): los dos chats juntos en una fuente transparente, sin Social
   Stream Ninja, con los **emotes como imagen**: los de Twitch, los de Kick y los de 7TV y BetterTTV (globales y
   los de tu canal, que se descargan al conectar). Es una página local, `http://127.0.0.1:4466/chat?max=12&fade=60&size=22` (`fade` en segundos, 0 = no
   desaparecen; `nocolon` quita los dos puntos tras el nombre), así que se le puede cambiar el estilo con **CSS
-  personalizado…**. `noobs run --chat-demo` la enseña con mensajes de ejemplo.
+  personalizado…**. `streamingo run --chat-demo` la enseña con mensajes de ejemplo.
 - **Emisión vertical 9:16** (TikTok, Shorts): clic derecho en Escenas → **Nueva escena vertical**, que ya trae
   tu escena horizontal dentro sobre un fondo; se edita como las demás, en un lienzo vertical. En **Claves y
   destinos** se añaden destinos y se marca «9:16» en los que deben recibirla. «Iniciar emisión» manda las dos a
   la vez, con el mismo audio; resolución y bitrate verticales en **Ajustes**.
-- **Alertas sin Social Stream Ninja**: NoOBS lee seguidores, suscripciones, resubs, subs regaladas, bits, raids y
+- **Alertas sin Social Stream Ninja**: Streamingo lee seguidores, suscripciones, resubs, subs regaladas, bits, raids y
   Kicks de Twitch y de Kick, los enseña en el panel de chat y los reparte, junto con el chat, en
   `ws://127.0.0.1:4466/api` con los mismos campos que la API de SSN (`type`, `chatname`, `chatmessage`, `event`,
   `meta`…). Basta cambiar la dirección del WebSocket en alertas, metas o bots de comandos hechos para SSN. Los
@@ -115,30 +115,30 @@ Escena «Inicio» importada (fondo, 4 overlays web y chat de SSN), emitiendo a 1
 
 | | CPU (un núcleo) | Memoria privada | Hilos |
 |---|---|---|---|
-| NoOBS | **3,1 %** | 225 MB | 91 |
+| Streamingo | **3,1 %** | 225 MB | 91 |
 | Sus overlays web (WebView2) | 13,3 % | 487 MB | 339 |
 
 60 fps estables, 0 frames descartados, ejecutable de 3 MB. Con el servidor de overlays apagado la escena estaba casi
 quieta; con overlays animados el compositor redibuja más, aunque cada dibujo cuesta centésimas de milisegundo.
 
-## Pasar de OBS a NoOBS
+## Pasar de OBS a Streamingo
 
-1. Compila: `cargo build --release` (el ejecutable queda en `target\release\noobs.exe`).
-2. **Cierra OBS** (comparten el puerto de obs-websocket) y abre `noobs.exe`.
+1. Compila: `cargo build --release` (el ejecutable queda en `target\release\streamingo.exe`).
+2. **Cierra OBS** (comparten el puerto de obs-websocket) y abre `streamingo.exe`.
 3. La primera vez pregunta si traer tu montaje de OBS y, aparte, si copiar las claves de emisión (cifradas con tu
-   usuario de Windows, nunca se muestran). También desde la consola: `noobs import-obs [--claves]`.
+   usuario de Windows, nunca se muestran). También desde la consola: `streamingo import-obs [--claves]`.
 4. Revisa las escenas en la vista previa. El importador trae el mismo micro que usaba OBS.
 5. Prueba en Twitch sin publicar: en **Claves y destinos** añade `?bandwidthtest=true` al final de la clave de Twitch,
    desactiva Kick y emite un minuto. Míralo en Twitch Inspector y quita el `?bandwidthtest=true` después.
 
-La configuración queda en `%APPDATA%\NoOBS\config.json` (**Ajustes → Abrir config.json**) y el registro en
-`%LOCALAPPDATA%\NoOBS\logs\noobs.log`.
+La configuración queda en `%APPDATA%\Streamingo\config.json` (**Ajustes → Abrir config.json**) y el registro en
+`%LOCALAPPDATA%\Streamingo\logs\streamingo.log`.
 
 ## Actualizaciones
 
-NoOBS se ejecuta desde este repositorio y se actualiza con git. Al abrirse (y cada 6 horas) mira si en el remoto hay
+Streamingo se ejecuta desde este repositorio y se actualiza con git. Al abrirse (y cada 6 horas) mira si en el remoto hay
 una etiqueta `vX.Y.Z` más nueva. Si la hay, aparece el botón **Actualizar a vX.Y.Z** al lado de la barra de estado. La
-actualización trae el código (`merge --ff-only`), recompila en segundo plano y reinicia NoOBS. Nunca lo hace en
+actualización trae el código (`merge --ff-only`), recompila en segundo plano y reinicia Streamingo. Nunca lo hace en
 directo ni grabando. Si hay cambios locales sin guardar, o la rama se ha separado, no toca nada y lo dice.
 
 Para publicar una versión, con el árbol limpio:
@@ -148,19 +148,19 @@ Para publicar una versión, con el árbol limpio:
 ```
 
 El script sube el número en `Cargo.toml`, pasa los tests, compila, hace commit, etiqueta `v1.0.1` y lo sube. También
-se puede actualizar a mano con `noobs update` (o comprobar con `noobs update --check`).
+se puede actualizar a mano con `streamingo update` (o comprobar con `streamingo update --check`).
 
 ## Comandos
 
 ```powershell
-noobs                                         # la aplicación
-noobs import-obs [--coleccion X] [--perfil Y] [--salida archivo] [--claves]
-noobs run --config escena.json --secs 10 --snapshot lienzo.png --record [--rtmp url] [--ws] [--switch escena] [--replay] [--chat-demo]
-noobs selftest --secs 10 --flv prueba.flv --mic --app Discord.exe
-noobs sink --port 1935 --dir carpeta [--kbps 3000]   # receptor RTMP local (con subida lenta simulada)
-noobs devices                                 # cámaras, monitores y micros
-noobs update [--check]                        # trae la última versión publicada y recompila
-noobs chat twitch:canal kick:canal            # muestra el chat en la consola
+streamingo                                         # la aplicación
+streamingo import-obs [--coleccion X] [--perfil Y] [--salida archivo] [--claves]
+streamingo run --config escena.json --secs 10 --snapshot lienzo.png --record [--rtmp url] [--ws] [--switch escena] [--replay] [--chat-demo]
+streamingo selftest --secs 10 --flv prueba.flv --mic --app Discord.exe
+streamingo sink --port 1935 --dir carpeta [--kbps 3000]   # receptor RTMP local (con subida lenta simulada)
+streamingo devices                                 # cámaras, monitores y micros
+streamingo update [--check]                        # trae la última versión publicada y recompila
+streamingo chat twitch:canal kick:canal            # muestra el chat en la consola
 cargo test                                    # 70 tests (RTMP, FLV, MP4, compositor en GPU, mezclador, config…)
 ```
 
@@ -171,11 +171,11 @@ cargo test                                    # 70 tests (RTMP, FLV, MP4, compos
 
 ## Licencia
 
-NoOBS es software libre con licencia [GNU GPL v3 o posterior](LICENSE): úsalo gratis, cópialo y modifícalo,
-pero si repartes tu versión tiene que decir que viene de NoOBS, marcar lo cambiado y publicarse con la misma
+Streamingo es software libre con licencia [GNU GPL v3 o posterior](LICENSE): úsalo gratis, cópialo y modifícalo,
+pero si repartes tu versión tiene que decir que viene de Streamingo, marcar lo cambiado y publicarse con la misma
 licencia y su código. Sin garantía. Ver también los [términos de uso](TERMINOS.md) y la
-[política de privacidad](PRIVACIDAD.md) (NoOBS no recoge datos). Las bibliotecas que usa conservan sus
+[política de privacidad](PRIVACIDAD.md) (Streamingo no recoge datos). Las bibliotecas que usa conservan sus
 licencias: `python scripts/avisos.py` genera `AVISOS-TERCEROS.txt`, que va en el zip, y `cargo deny check`
 (también en la CI) comprueba que todas sean compatibles.
 
-NoOBS no está afiliado al OBS Project, Twitch, Kick ni YouTube.
+Streamingo no está afiliado al OBS Project, Twitch, Kick ni YouTube.

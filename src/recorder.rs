@@ -110,7 +110,7 @@ impl Recorder {
                         log::info!("tiempos: primer frame en el MP4 a {} ms de pulsar Grabar", pressed.elapsed().as_millis());
                     }
                     if crate::fault::fire_once(&crate::fault::Target::Recording) {
-                        panic!("fallo simulado de la grabación (NOOBS_SIMULAR_FALLOS)");
+                        panic!("fallo simulado de la grabación (STREAMINGO_SIMULAR_FALLOS)");
                     }
                 }
                 m.finish()?;
@@ -415,13 +415,15 @@ impl<W: Write + Seek> Muxer<W> {
         avc1.extend_from_slice(&u32s(&[0x0048_0000, 0x0048_0000, 0]));
         avc1.extend_from_slice(&[0, 1]);
         let mut name = [0u8; 32];
-        name[0] = 5;
-        name[1..6].copy_from_slice(b"NoOBS");
+        // Nombre del compresor: un byte con la longitud y el texto (31 como mucho).
+        let compressor = b"Streamingo";
+        name[0] = compressor.len() as u8;
+        name[1..=compressor.len()].copy_from_slice(compressor);
         avc1.extend_from_slice(&name);
         avc1.extend_from_slice(&[0x00, 0x18, 0xFF, 0xFF]);
         avc1.extend_from_slice(&avcc);
         let vmhd = full(b"vmhd", 0, 1, &[0; 8]);
-        let mdia = Self::mdia(VIDEO_TIMESCALE, b"vide", "NoOBS video", vmhd, bx(&self.fourcc, &avc1));
+        let mdia = Self::mdia(VIDEO_TIMESCALE, b"vide", "Streamingo video", vmhd, bx(&self.fourcc, &avc1));
         bx(b"trak", &cat(&[Self::tkhd(VIDEO_TRACK, 0, self.width, self.height, 0), mdia]))
     }
 
@@ -441,7 +443,7 @@ impl<W: Write + Seek> Muxer<W> {
         mp4a.extend_from_slice(&esds);
         let smhd = full(b"smhd", 0, 0, &[0; 4]);
         // El nombre de la pista (la mezcla o la entrada) es el que enseñan los editores de vídeo.
-        let name = if index == 0 { "NoOBS audio".to_owned() } else { format!("NoOBS {}", self.audio[index as usize].name) };
+        let name = if index == 0 { "Streamingo audio".to_owned() } else { format!("Streamingo {}", self.audio[index as usize].name) };
         let mdia = Self::mdia(self.sample_rate, b"soun", &name, smhd, bx(b"mp4a", &mp4a));
         // Las pistas aparte, en el mismo grupo que la mezcla y desactivadas: un reproductor
         // normal suena solo la mezcla; el editor las ve todas.
@@ -576,7 +578,7 @@ mod tests {
         let first = r.packets.front().unwrap();
         assert!(first.kind == PacketKind::Video && first.keyframe);
         assert!((5000..=7100).contains(&r.span_ms()), "{}", r.span_ms());
-        let dir = std::env::temp_dir().join(format!("noobs-replay-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("streamingo-replay-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("clip.mp4");
         let headers = [
@@ -619,7 +621,7 @@ mod tests {
         assert_eq!(find(&buf, b"trak").len(), 4, "vídeo + mezcla + 2 pistas");
         assert_eq!(find(&buf, b"trex").len(), 4);
         let has = |t: &[u8]| buf.windows(t.len()).any(|w| w == t);
-        assert!(has(b"NoOBS Micro") && has(b"NoOBS Juego"));
+        assert!(has(b"Streamingo Micro") && has(b"Streamingo Juego"));
         // Cada fragmento lleva un traf por pista con datos: 2 fragmentos x (vídeo + 3 audio).
         assert_eq!(find(&buf, b"traf").len(), 8);
         // Y el mdat lleva las muestras de todas (1 + 2 + 3 bytes por bloque de audio).

@@ -43,7 +43,7 @@ pub(super) fn alert_parts(gpu_lost: Option<&str>, dests_down: &[(String, String)
     let mut out = Vec::new();
     if let Some(why) = gpu_lost {
         out.push(format!("{}IMAGEN CONGELADA: recuperando la gráfica", theme::ALERT));
-        out.push(format!("se perdió la gráfica ({why}); el audio y la emisión siguen. Si no vuelve en unos segundos, reinicia NoOBS"));
+        out.push(format!("se perdió la gráfica ({why}); el audio y la emisión siguen. Si no vuelve en unos segundos, reinicia Streamingo"));
     }
     for (name, why) in dests_down {
         out.push(format!("{}{name} CAÍDO", theme::ALERT));
@@ -238,7 +238,7 @@ impl App {
         unsafe {
             let hwnd = CreateWindowExW(
                 WS_EX_DLGMODALFRAME,
-                w!("NoOBSKeys"),
+                w!("StreamingoKeys"),
                 w!("Claves y destinos"),
                 style | WS_VISIBLE,
                 CW_USEDEFAULT,
@@ -366,7 +366,7 @@ impl App {
             let _ = AdjustWindowRectEx(&mut outer, style, false, WS_EX_DLGMODALFRAME);
             let hwnd = CreateWindowExW(
                 WS_EX_DLGMODALFRAME,
-                w!("NoOBSSettings"),
+                w!("StreamingoSettings"),
                 w!("Ajustes"),
                 style | WS_VISIBLE,
                 CW_USEDEFAULT,
@@ -420,7 +420,13 @@ impl App {
                 y += row_h(row);
             }
             place(
-                child(hwnd, w!("STATIC"), "Los cambios de vídeo y audio cuentan desde la próxima emisión o grabación. La resolución necesita reiniciar NoOBS.", WINDOW_STYLE(0), 0),
+                child(
+                    hwnd,
+                    w!("STATIC"),
+                    "Los cambios de vídeo y audio cuentan desde la próxima emisión o grabación. La resolución necesita reiniciar Streamingo.",
+                    WINDOW_STYLE(0),
+                    0,
+                ),
                 pad,
                 y,
                 cw - 2 * pad,
@@ -510,9 +516,10 @@ impl App {
         }
         if restart {
             if self.engine.is_streaming() || self.engine.is_recording() {
-                message_box(self.hwnd, "La resolución nueva se aplicará la próxima vez que abras NoOBS.");
-            } else if unsafe { MessageBoxW(Some(self.hwnd), w!("La resolución nueva necesita reiniciar NoOBS. ¿Reiniciar ahora?"), w!("NoOBS"), MB_YESNO | MB_ICONQUESTION) }
-                == IDYES
+                message_box(self.hwnd, "La resolución nueva se aplicará la próxima vez que abras Streamingo.");
+            } else if unsafe {
+                MessageBoxW(Some(self.hwnd), w!("La resolución nueva necesita reiniciar Streamingo. ¿Reiniciar ahora?"), w!("Streamingo"), MB_YESNO | MB_ICONQUESTION)
+            } == IDYES
                 && let Ok(exe) = std::env::current_exe()
             {
                 self.relaunch = Some(exe);
@@ -613,7 +620,7 @@ impl App {
                 Some(i) => {
                     let Some(name) = self.engine.config().destinations.get(i).map(|d| d.name.clone()) else { return Ok(false) };
                     let q = format!("¿Quitar el destino «{name}» y su clave guardada?");
-                    if unsafe { MessageBoxW(Some(dlg), &HSTRING::from(q), w!("NoOBS"), MB_YESNO | MB_ICONQUESTION) } != IDYES {
+                    if unsafe { MessageBoxW(Some(dlg), &HSTRING::from(q), w!("Streamingo"), MB_YESNO | MB_ICONQUESTION) } != IDYES {
                         return Ok(false);
                     }
                     self.engine.update_config(|c| {

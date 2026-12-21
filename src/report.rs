@@ -1,12 +1,12 @@
 //! Informe de sesión: mientras se emite se toma una muestra por segundo (fps, tiempo de
 //! dibujo, procesador, memoria, bitrate) y al parar se escribe un resumen en
-//! %LOCALAPPDATA%\NoOBS\informes y en el registro. Es lo que el usuario pasa después de un directo.
+//! %LOCALAPPDATA%\Streamingo\informes y en el registro. Es lo que el usuario pasa después de un directo.
 
 use crate::engine::Stats;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::FILETIME;
 
-/// Uso de procesador de NoOBS (en % del equipo entero, como el Administrador de tareas),
+/// Uso de procesador de Streamingo (en % del equipo entero, como el Administrador de tareas),
 /// medido como mucho una vez por segundo para que el número no baile.
 #[derive(Default)]
 pub struct CpuMeter {
@@ -35,7 +35,7 @@ impl CpuMeter {
     }
 }
 
-/// Uso de la gráfica por NoOBS (motor 3D y codificador de vídeo, en %), con los contadores
+/// Uso de la gráfica por Streamingo (motor 3D y codificador de vídeo, en %), con los contadores
 /// «GPU Engine» de Windows, los mismos del Administrador de tareas.
 pub struct GpuMeter {
     query: windows::Win32::System::Performance::PDH_HQUERY,
@@ -107,7 +107,7 @@ impl Drop for GpuMeter {
     }
 }
 
-/// Memoria privada de NoOBS en MB (la que de verdad es suya; la que crece si hay una fuga).
+/// Memoria privada de Streamingo en MB (la que de verdad es suya; la que crece si hay una fuga).
 pub fn private_mb() -> Option<f64> {
     use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
     use windows::Win32::System::Threading::GetCurrentProcess;
@@ -153,7 +153,7 @@ pub struct Totals {
     pub av_max: Option<i64>,
     /// Entradas de audio que se reabrieron solas durante la sesión (nombre, veces).
     pub audio_reopens: Vec<(String, u32)>,
-    /// Uso de la gráfica por NoOBS: sumas para la media, picos y número de muestras.
+    /// Uso de la gráfica por Streamingo: sumas para la media, picos y número de muestras.
     pub gpu_3d_sum: f64,
     pub gpu_3d_max: f64,
     pub gpu_enc_sum: f64,
@@ -271,7 +271,7 @@ fn duration_text(d: Duration) -> String {
 /// El texto del informe. Aparte para poder probarlo sin GPU ni red.
 pub fn render(started: &str, elapsed: Duration, target_fps: u32, t: &Totals, dests: &[DestSummary]) -> String {
     let secs = elapsed.as_secs_f64().max(1.0);
-    let mut out = format!("Informe de sesión de NoOBS {}\nInicio: {started}\nDuración: {}\n\n", env!("CARGO_PKG_VERSION"), duration_text(elapsed));
+    let mut out = format!("Informe de sesión de Streamingo {}\nInicio: {started}\nDuración: {}\n\n", env!("CARGO_PKG_VERSION"), duration_text(elapsed));
     let mut problems = Vec::new();
 
     out.push_str("Destinos\n");
@@ -343,12 +343,12 @@ pub fn render(started: &str, elapsed: Duration, target_fps: u32, t: &Totals, des
 
     out.push_str("\nEquipo\n");
     if t.cpu_samples > 0 {
-        out.push_str(&format!("  Procesador (NoOBS): {:.1} % de media, {:.1} % de pico\n", t.cpu_sum / t.cpu_samples as f64, t.cpu_max));
+        out.push_str(&format!("  Procesador (Streamingo): {:.1} % de media, {:.1} % de pico\n", t.cpu_sum / t.cpu_samples as f64, t.cpu_max));
     }
     if t.gpu_samples > 0 {
         let n = t.gpu_samples as f64;
         out.push_str(&format!(
-            "  Gráfica (NoOBS): 3D {:.1} % de media, {:.1} % de pico; codificador de vídeo {:.1} % de media, {:.1} % de pico\n",
+            "  Gráfica (Streamingo): 3D {:.1} % de media, {:.1} % de pico; codificador de vídeo {:.1} % de media, {:.1} % de pico\n",
             t.gpu_3d_sum / n,
             t.gpu_3d_max,
             t.gpu_enc_sum / n,
@@ -380,10 +380,10 @@ pub fn problem_count(text: &str) -> usize {
     text.lines().filter(|l| l.starts_with("  - ")).count()
 }
 
-/// Guarda el informe en %LOCALAPPDATA%\NoOBS\informes y devuelve la ruta.
+/// Guarda el informe en %LOCALAPPDATA%\Streamingo\informes y devuelve la ruta.
 pub fn save(label: &str, text: &str) -> Option<String> {
     let base = std::env::var_os("LOCALAPPDATA")?;
-    let dir = std::path::Path::new(&base).join("NoOBS").join("informes");
+    let dir = std::path::Path::new(&base).join("Streamingo").join("informes");
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join(format!("sesión {label}.txt"));
     std::fs::write(&path, text).ok()?;
@@ -432,8 +432,8 @@ pub fn stats_text(v: &StatsView) -> String {
     }
     line(String::new());
     line("EQUIPO".into());
-    line(format!("  Procesador (NoOBS): {}", v.cpu.map_or("—".into(), |c| format!("{c:.1} %"))));
-    line(format!("  Gráfica (NoOBS): {}", v.gpu.map_or("—".into(), |(d3, enc)| format!("3D {d3:.1} %, codificador {enc:.1} %"))));
+    line(format!("  Procesador (Streamingo): {}", v.cpu.map_or("—".into(), |c| format!("{c:.1} %"))));
+    line(format!("  Gráfica (Streamingo): {}", v.gpu.map_or("—".into(), |(d3, enc)| format!("3D {d3:.1} %, codificador {enc:.1} %"))));
     line(format!("  Memoria: {}", v.memory_mb.map_or("—".into(), |m| format!("{m:.0} MB"))));
     line(format!("  Libre en el disco de las grabaciones: {}", v.disk_free_gb.map_or("—".into(), |g| format!("{g:.1} GB"))));
     line(String::new());
@@ -523,7 +523,7 @@ mod tests {
     fn gpu_line_only_when_measured() {
         let mut t = Totals { gpu_samples: 2, gpu_3d_sum: 10.0, gpu_3d_max: 7.0, gpu_enc_sum: 30.0, gpu_enc_max: 20.0, ..Default::default() };
         let r = render("x", Duration::from_secs(60), 60, &t, &[]);
-        assert!(r.contains("Gráfica (NoOBS): 3D 5.0 % de media, 7.0 % de pico; codificador de vídeo 15.0 % de media, 20.0 % de pico"), "{r}");
+        assert!(r.contains("Gráfica (Streamingo): 3D 5.0 % de media, 7.0 % de pico; codificador de vídeo 15.0 % de media, 20.0 % de pico"), "{r}");
         t.gpu_samples = 0;
         assert!(!render("x", Duration::from_secs(60), 60, &t, &[]).contains("Gráfica"));
     }
@@ -551,6 +551,6 @@ mod tests {
         assert!(t.contains("Emisión: 01:02:05"));
         assert!(t.contains("Grabación: parada"));
         assert!(t.contains("Twitch: en directo, 6120 kbps, 0 descartados, 1 reconexiones, 12.5 MB"));
-        assert!(t.contains("Gráfica (NoOBS): —"));
+        assert!(t.contains("Gráfica (Streamingo): —"));
     }
 }

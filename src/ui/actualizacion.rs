@@ -66,10 +66,10 @@ impl App {
             return;
         }
         let q = wide(&format!(
-            "¿Actualizar NoOBS de {} a {tag}?\n\nSe descarga y se compila en segundo plano (unos minutos); mientras tanto puedes seguir usándolo. Al terminar, NoOBS se reinicia solo.",
+            "¿Actualizar Streamingo de {} a {tag}?\n\nSe descarga y se compila en segundo plano (unos minutos); mientras tanto puedes seguir usándolo. Al terminar, Streamingo se reinicia solo.",
             crate::update::CURRENT
         ));
-        if unsafe { MessageBoxW(Some(self.hwnd), &q, w!("NoOBS"), MB_YESNO | MB_ICONQUESTION) } != IDYES {
+        if unsafe { MessageBoxW(Some(self.hwnd), &q, w!("Streamingo"), MB_YESNO | MB_ICONQUESTION) } != IDYES {
             return;
         }
         *self.update.lock() = UpdateState::Working("empezando…".into());

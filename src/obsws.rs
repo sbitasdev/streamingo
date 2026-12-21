@@ -1,5 +1,5 @@
 //! Servidor compatible con obs-websocket v5: así el deck del móvil, `server.js` y
-//! `herramientas/obs.js` del kit controlan NoOBS sin cambiar una línea.
+//! `herramientas/obs.js` del kit controlan Streamingo sin cambiar una línea.
 //!
 //! Puerto y contraseña salen del mismo archivo que usa OBS
 //! (`%APPDATA%\obs-studio\plugin_config\obs-websocket\config.json`), que es de donde
@@ -107,7 +107,7 @@ fn serve(mut stream: TcpStream, engine: Engine, cfg: WsConfig) -> Result<()> {
     ws::handshake(&mut stream)?;
     let client = Arc::new(Client { out: Mutex::new(stream.try_clone()?), identified: AtomicBool::new(false), subs: AtomicU32::new(SUB_ALL) });
     let (salt, challenge) = (random_b64(), random_b64());
-    let mut hello = json!({ "obsWebSocketVersion": "5.5.0", "rpcVersion": 1, "obsStudioVersion": concat!("NoOBS ", env!("CARGO_PKG_VERSION")) });
+    let mut hello = json!({ "obsWebSocketVersion": "5.5.0", "rpcVersion": 1, "obsStudioVersion": concat!("Streamingo ", env!("CARGO_PKG_VERSION")) });
     if cfg.password.is_some() {
         hello["authentication"] = json!({ "challenge": challenge, "salt": salt });
     }
@@ -250,7 +250,7 @@ fn apply_input_settings(kind: &SourceKind, st: &Value) -> anyhow::Result<Changed
             let path = s("local_file").or_else(|| s("input")).map(|f| f.replace('/', "\\")).unwrap_or(path);
             (SourceKind::Media { path, looping: st["looping"].as_bool().unwrap_or(looping) }, (1, 1), (1, 1))
         }
-        other => anyhow::bail!("NoOBS no cambia ajustes de {} desde obs-websocket", input_kind(&other)),
+        other => anyhow::bail!("Streamingo no cambia ajustes de {} desde obs-websocket", input_kind(&other)),
     })
 }
 
@@ -293,7 +293,7 @@ fn request(engine: &Engine, kind: &str, data: &Value) -> ReqResult {
     match kind {
         "GetVersion" => Ok(json!({
             "obsVersion": "30.0.0", "obsWebSocketVersion": "5.5.0", "rpcVersion": 1,
-            "platform": "windows", "platformDescription": concat!("NoOBS ", env!("CARGO_PKG_VERSION")),
+            "platform": "windows", "platformDescription": concat!("Streamingo ", env!("CARGO_PKG_VERSION")),
             "availableRequests": [], "supportedImageFormats": ["png"]
         })),
         "GetStats" => {
@@ -375,7 +375,7 @@ fn request(engine: &Engine, kind: &str, data: &Value) -> ReqResult {
             Ok(Value::Null)
         }
         "GetGroupList" => Ok(json!({ "groups": [] })),
-        "GetGroupSceneItemList" => Err((NOT_FOUND, "NoOBS no usa grupos".into())),
+        "GetGroupSceneItemList" => Err((NOT_FOUND, "Streamingo no usa grupos".into())),
         "GetSceneItemList" => {
             let name = str_field(data, "sceneName").or_else(|_| str_field(data, "sceneUuid"))?;
             let scene = cfg.scene(name).ok_or((NOT_FOUND, format!("no existe la escena «{name}»")))?;
@@ -464,7 +464,7 @@ fn request(engine: &Engine, kind: &str, data: &Value) -> ReqResult {
             }
             match str_field(data, "mediaAction")? {
                 "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_RESTART" | "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PLAY" => engine.restart_source(name),
-                other => return Err((INVALID_FIELD, format!("NoOBS solo sabe reiniciar las fuentes multimedia, no {other}"))),
+                other => return Err((INVALID_FIELD, format!("Streamingo solo sabe reiniciar las fuentes multimedia, no {other}"))),
             }
             Ok(Value::Null)
         }
@@ -589,14 +589,14 @@ fn request(engine: &Engine, kind: &str, data: &Value) -> ReqResult {
         "GetSourceScreenshot" | "SaveSourceScreenshot" => {
             let name = str_field(data, "sourceName").or_else(|_| str_field(data, "sourceUuid"))?;
             if name != engine.program_scene() {
-                return Err((FAILED, "NoOBS solo captura la escena que está en programa".into()));
+                return Err((FAILED, "Streamingo solo captura la escena que está en programa".into()));
             }
             if kind == "SaveSourceScreenshot" {
                 let path = str_field(data, "imageFilePath")?;
                 engine.snapshot(path).map_err(fail)?;
                 return Ok(Value::Null);
             }
-            let tmp = std::env::temp_dir().join(format!("noobs-captura-{}.png", std::process::id()));
+            let tmp = std::env::temp_dir().join(format!("streamingo-captura-{}.png", std::process::id()));
             let tmp_s = tmp.display().to_string();
             engine.snapshot(&tmp_s).map_err(fail)?;
             let bytes = std::fs::read(&tmp).map_err(|e| (FAILED, e.to_string()))?;
@@ -604,13 +604,13 @@ fn request(engine: &Engine, kind: &str, data: &Value) -> ReqResult {
             Ok(json!({ "imageData": format!("data:image/png;base64,{}", b64(&bytes)) }))
         }
         "CallVendorRequest" => {
-            // Aitum Multistream ya no hace falta: NoOBS emite a todos los destinos él mismo.
+            // Aitum Multistream ya no hace falta: Streamingo emite a todos los destinos él mismo.
             if data["vendorName"] == "aitum-multistream" {
                 return Ok(json!({ "vendorName": "aitum-multistream", "requestType": data["requestType"], "responseData": { "outputs": [], "success": true } }));
             }
             Err((NOT_FOUND, "no hay ese vendor".into()))
         }
-        _ => Err((UNKNOWN_REQUEST, format!("NoOBS no implementa {kind}"))),
+        _ => Err((UNKNOWN_REQUEST, format!("Streamingo no implementa {kind}"))),
     }
 }
 

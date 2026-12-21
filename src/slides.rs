@@ -97,7 +97,7 @@ mod tests {
 
     #[test]
     fn carpetas_y_orden() {
-        let dir = std::env::temp_dir().join(format!("noobs-slides-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("streamingo-slides-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for f in ["b.PNG", "a.jpg", "notas.txt", "c.webp"] {
             std::fs::write(dir.join(f), b"x").unwrap();

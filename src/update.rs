@@ -1,17 +1,17 @@
-//! Autoactualización con git: NoOBS se ejecuta desde su propio repositorio
-//! (`target\release\noobs.exe`), así que actualizarse es traer la etiqueta de versión
+//! Autoactualización con git: Streamingo se ejecuta desde su propio repositorio
+//! (`target\release\streamingo.exe`), así que actualizarse es traer la etiqueta de versión
 //! más nueva del remoto, recompilar y reiniciar.
 //!
 //! - Las versiones son etiquetas `vX.Y.Z` (ver `scripts\publicar.ps1`).
 //! - Solo avanza en línea recta (`merge --ff-only`): si hay cambios locales sin guardar
 //!   o la rama se separó, no toca nada y lo dice.
 //! - Windows no deja sobrescribir un .exe en marcha, pero sí renombrarlo: el actual pasa a
-//!   `noobs.old.exe` mientras se compila el nuevo (y se borra en el siguiente arranque).
+//!   `streamingo.old.exe` mientras se compila el nuevo (y se borra en el siguiente arranque).
 //!   Si la compilación falla, se devuelve a su sitio.
 //!
-//! Canal de binarios (para quien no tiene git ni cargo): si NoOBS no está en su repositorio y
-//! se compiló con `NOOBS_UPDATE_URL` (o la variable existe al ejecutarlo), esa dirección es un
-//! `latest.json` como `{"version":"1.7.0","url":"https://…/noobs-1.7.0.exe","sha256":"…"}`
+//! Canal de binarios (para quien no tiene git ni cargo): si Streamingo no está en su repositorio y
+//! se compiló con `STREAMINGO_UPDATE_URL` (o la variable existe al ejecutarlo), esa dirección es un
+//! `latest.json` como `{"version":"1.7.0","url":"https://…/streamingo-1.7.0.exe","sha256":"…"}`
 //! (lo deja `scripts\publicar.ps1` en `dist\`). Se descarga el .exe, se comprueba su SHA-256 y
 //! se cambia por el actual con el mismo truco del renombrado.
 
@@ -38,7 +38,7 @@ pub fn newest_after<'a>(tags: impl Iterator<Item = &'a str>, current: &str) -> O
     tags.filter_map(|t| parse_version(t).map(|v| (v, t))).filter(|(v, _)| *v > cur).max_by_key(|(v, _)| *v).map(|(_, t)| t.trim().to_owned())
 }
 
-/// Carpeta del repositorio desde la que se ejecuta este NoOBS (None si no es un clon).
+/// Carpeta del repositorio desde la que se ejecuta este Streamingo (None si no es un clon).
 pub fn repo_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     exe.ancestors().skip(1).find(|d| d.join(".git").exists() && d.join("Cargo.toml").exists()).map(Path::to_path_buf)
@@ -75,10 +75,10 @@ pub enum Channel {
 
 /// La dirección del `latest.json`: la variable de entorno manda sobre la de compilación.
 fn manifest_url() -> Option<String> {
-    std::env::var("NOOBS_UPDATE_URL").ok().or_else(|| option_env!("NOOBS_UPDATE_URL").map(str::to_owned)).filter(|u| !u.trim().is_empty())
+    std::env::var("STREAMINGO_UPDATE_URL").ok().or_else(|| option_env!("STREAMINGO_UPDATE_URL").map(str::to_owned)).filter(|u| !u.trim().is_empty())
 }
 
-/// None = este NoOBS no sabe actualizarse (ni repositorio ni dirección de binarios).
+/// None = este Streamingo no sabe actualizarse (ni repositorio ni dirección de binarios).
 pub fn channel() -> Option<Channel> {
     repo_dir().map(Channel::Git).or_else(|| manifest_url().map(Channel::Binary))
 }
@@ -107,7 +107,7 @@ fn fetch_manifest(url: &str) -> Result<Manifest> {
 
 /// Pregunta si hay versión nueva. Ok(None) = al día.
 pub fn check() -> Result<Option<String>> {
-    match channel().ok_or_else(|| anyhow!("este NoOBS no sabe de dónde actualizarse (ni repositorio git ni NOOBS_UPDATE_URL)"))? {
+    match channel().ok_or_else(|| anyhow!("este Streamingo no sabe de dónde actualizarse (ni repositorio git ni STREAMINGO_UPDATE_URL)"))? {
         Channel::Git(repo) => check_in(&repo, CURRENT),
         Channel::Binary(url) => {
             let m = fetch_manifest(&url)?;
@@ -128,7 +128,7 @@ pub fn check_in(repo: &Path, current: &str) -> Result<Option<String>> {
 /// Trae `tag`, recompila y devuelve la ruta del ejecutable nuevo. `progress` recibe
 /// mensajes cortos para la barra de estado.
 pub fn apply(tag: &str, progress: &dyn Fn(&str)) -> Result<PathBuf> {
-    match channel().ok_or_else(|| anyhow!("este NoOBS no sabe de dónde actualizarse"))? {
+    match channel().ok_or_else(|| anyhow!("este Streamingo no sabe de dónde actualizarse"))? {
         Channel::Git(repo) => apply_in(&repo, tag, progress),
         Channel::Binary(url) => {
             let exe = std::env::current_exe()?;
@@ -138,7 +138,7 @@ pub fn apply(tag: &str, progress: &dyn Fn(&str)) -> Result<PathBuf> {
 }
 
 /// Descarga el binario del `latest.json`, comprueba su SHA-256 y lo pone en lugar de `exe`
-/// (el actual pasa a `noobs.old.exe`). Si algo falla, `exe` queda como estaba.
+/// (el actual pasa a `streamingo.old.exe`). Si algo falla, `exe` queda como estaba.
 pub fn apply_binary(manifest_url: &str, tag: &str, exe: &Path, progress: &dyn Fn(&str)) -> Result<PathBuf> {
     let m = fetch_manifest(manifest_url)?;
     if parse_version(&m.version) != parse_version(tag) {
@@ -150,8 +150,8 @@ pub fn apply_binary(manifest_url: &str, tag: &str, exe: &Path, progress: &dyn Fn
     if !got.eq_ignore_ascii_case(&m.sha256) {
         bail!("el archivo descargado no coincide con su SHA-256 (esperado {}, llegó {got}): no se instala", m.sha256);
     }
-    let new = exe.with_file_name("noobs.new.exe");
-    let old = exe.with_file_name("noobs.old.exe");
+    let new = exe.with_file_name("streamingo.new.exe");
+    let old = exe.with_file_name("streamingo.old.exe");
     std::fs::write(&new, &bytes).with_context(|| format!("no se pudo escribir {}", new.display()))?;
     let _ = std::fs::remove_file(&old);
     std::fs::rename(exe, &old).with_context(|| format!("no se pudo apartar {}", exe.display()))?;
@@ -174,7 +174,7 @@ pub fn http_get(url: &str) -> Result<Vec<u8>> {
     let mut url = url.to_owned();
     for _ in 0..6 {
         let (tls, host, port, path) = split_url(&url)?;
-        let req = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: NoOBS/{CURRENT}\r\nAccept: */*\r\nConnection: close\r\n\r\n");
+        let req = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Streamingo/{CURRENT}\r\nAccept: */*\r\nConnection: close\r\n\r\n");
         let mut raw = Vec::new();
         if tls {
             let mut s = crate::chat::tls_connect(&host, port)?;
@@ -239,8 +239,8 @@ pub fn apply_in(repo: &Path, tag: &str, progress: &dyn Fn(&str)) -> Result<PathB
     progress(&format!("descargando {tag}…"));
     git(repo, &["merge", "--ff-only", "--quiet", tag]).context("la rama local se separó de la publicada: actualiza a mano")?;
 
-    let exe = repo.join("target").join("release").join("noobs.exe");
-    let old = exe.with_file_name("noobs.old.exe");
+    let exe = repo.join("target").join("release").join("streamingo.exe");
+    let old = exe.with_file_name("streamingo.old.exe");
     let _ = std::fs::remove_file(&old);
     let moved = exe.exists() && std::fs::rename(&exe, &old).is_ok();
     progress(&format!("compilando {tag} (unos minutos)…"));
@@ -258,7 +258,7 @@ pub fn apply_in(repo: &Path, tag: &str, progress: &dyn Fn(&str)) -> Result<PathB
 /// Al arrancar: borra el ejecutable que quedó de la actualización anterior.
 pub fn cleanup_old() {
     let current = std::env::current_exe().ok();
-    let candidates = [repo_dir().map(|r| r.join("target").join("release").join("noobs.old.exe")), current.as_ref().map(|e| e.with_file_name("noobs.old.exe"))];
+    let candidates = [repo_dir().map(|r| r.join("target").join("release").join("streamingo.old.exe")), current.as_ref().map(|e| e.with_file_name("streamingo.old.exe"))];
     for old in candidates.into_iter().flatten() {
         if old.exists() && current.as_deref() != Some(old.as_path()) {
             let _ = std::fs::remove_file(old);
@@ -269,17 +269,17 @@ pub fn cleanup_old() {
 /// Arranca el ejecutable nuevo, que espera a que este termine antes de abrir puertos
 /// (obs-websocket, chat en pantalla). Quien llama debe salir justo después.
 pub fn relaunch(exe: &Path) -> Result<()> {
-    Command::new(exe).env("NOOBS_WAIT_PID", std::process::id().to_string()).spawn().with_context(|| format!("no se pudo abrir {}", exe.display()))?;
+    Command::new(exe).env("STREAMINGO_WAIT_PID", std::process::id().to_string()).spawn().with_context(|| format!("no se pudo abrir {}", exe.display()))?;
     Ok(())
 }
 
-/// Si venimos de una actualización, espera (máximo 15 s) a que se cierre el NoOBS anterior.
+/// Si venimos de una actualización, espera (máximo 15 s) a que se cierre el Streamingo anterior.
 pub fn wait_for_previous() {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
-    let Some(pid) = std::env::var("NOOBS_WAIT_PID").ok().and_then(|p| p.parse::<u32>().ok()) else { return };
+    let Some(pid) = std::env::var("STREAMINGO_WAIT_PID").ok().and_then(|p| p.parse::<u32>().ok()) else { return };
     unsafe {
-        std::env::remove_var("NOOBS_WAIT_PID");
+        std::env::remove_var("STREAMINGO_WAIT_PID");
         if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
             let _ = WaitForSingleObject(h, 15_000);
             let _ = CloseHandle(h);
@@ -287,9 +287,9 @@ pub fn wait_for_previous() {
     }
 }
 
-/// `noobs update [--check]`
+/// `streamingo update [--check]`
 pub fn cli(args: &[String]) -> Result<()> {
-    println!("NoOBS {CURRENT}");
+    println!("Streamingo {CURRENT}");
     match check()? {
         None => println!("Estás en la última versión."),
         Some(tag) => {
@@ -322,7 +322,7 @@ mod tests {
     #[test]
     fn manifiesto() {
         let sha = "a".repeat(64);
-        let ok = format!(r#"{{"version":"1.7.0","url":"https://x/noobs.exe","sha256":"{sha}"}}"#);
+        let ok = format!(r#"{{"version":"1.7.0","url":"https://x/streamingo.exe","sha256":"{sha}"}}"#);
         assert_eq!(parse_manifest(ok.as_bytes()).unwrap().version, "1.7.0");
         assert!(parse_manifest(br#"{"version":"1.7","url":"u","sha256":"x"}"#).is_err());
         let corto = r#"{"version":"1.7.0","url":"u","sha256":"abc"}"#;

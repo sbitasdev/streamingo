@@ -10,17 +10,17 @@ fn main() {
     icon();
 }
 
-/// Incrusta res/noobs.ico en el ejecutable con rc.exe del SDK de Windows. Si no está, se
+/// Incrusta res/streamingo.ico en el ejecutable con rc.exe del SDK de Windows. Si no está, se
 /// compila igual (sin icono): la autoactualización no debe romperse por esto.
 fn icon() {
-    println!("cargo:rerun-if-changed=res/noobs.rc");
-    println!("cargo:rerun-if-changed=res/noobs.ico");
+    println!("cargo:rerun-if-changed=res/streamingo.rc");
+    println!("cargo:rerun-if-changed=res/streamingo.ico");
     let Some(rc) = find_rc() else {
         println!("cargo:warning=no se encontró rc.exe (SDK de Windows): el ejecutable sale sin icono");
         return;
     };
-    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("noobs.res");
-    let status = Command::new(&rc).args(["/nologo", "/fo"]).arg(&out).arg("res/noobs.rc").status();
+    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("streamingo.res");
+    let status = Command::new(&rc).args(["/nologo", "/fo"]).arg(&out).arg("res/streamingo.rc").status();
     match status {
         Ok(s) if s.success() => println!("cargo:rustc-link-arg-bins={}", out.display()),
         _ => println!("cargo:warning=rc.exe falló: el ejecutable sale sin icono"),

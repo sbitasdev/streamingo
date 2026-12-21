@@ -42,7 +42,7 @@ pub enum Input {
     Mic(Option<String>),
     Desktop,
     App(String),
-    /// Un proceso concreto y sus hijos (las fuentes web cuelgan del propio NoOBS).
+    /// Un proceso concreto y sus hijos (las fuentes web cuelgan del propio Streamingo).
     Process(u32),
 }
 
@@ -275,7 +275,7 @@ impl IMMNotificationClient_Impl for DeviceWatcher_Impl {
         Ok(())
     }
     fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, _id: &windows::core::PCWSTR) -> windows::core::Result<()> {
-        // NoOBS abre siempre el de la función «consola» (el que se elige en Configuración).
+        // Streamingo abre siempre el de la función «consola» (el que se elige en Configuración).
         if role == eConsole {
             if flow == eRender {
                 RENDER_DEFAULT_GEN.fetch_add(1, Ordering::Relaxed);

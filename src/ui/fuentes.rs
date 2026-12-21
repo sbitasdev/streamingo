@@ -853,7 +853,7 @@ impl App {
     fn edit_css(&mut self, name: &str) -> Result<()> {
         let cfg = self.engine.config();
         let Some(SourceKind::Web { css, .. }) = cfg.sources.iter().find(|s| s.name == name).map(|s| &s.kind) else { return Ok(()) };
-        let dir = std::env::temp_dir().join("NoOBS");
+        let dir = std::env::temp_dir().join("Streamingo");
         std::fs::create_dir_all(&dir)?;
         let safe: String = name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
         let path = dir.join(format!("{safe}.css"));
@@ -886,7 +886,7 @@ impl App {
 }
 
 fn css_header(name: &str) -> String {
-    format!("/* CSS de «{name}» en NoOBS. Guarda (Ctrl+S) para aplicarlo. */\r\n")
+    format!("/* CSS de «{name}» en Streamingo. Guarda (Ctrl+S) para aplicarlo. */\r\n")
 }
 
 /// Quita la línea de aviso (y la marca BOM que pueda poner el editor).

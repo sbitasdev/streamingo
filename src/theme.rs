@@ -318,10 +318,10 @@ impl Style {
     }
 }
 
-const P_STYLE: PCWSTR = w!("noobs.style");
-const P_ICON: PCWSTR = w!("noobs.icon");
-const P_ON: PCWSTR = w!("noobs.on");
-const P_HOT: PCWSTR = w!("noobs.hot");
+const P_STYLE: PCWSTR = w!("streamingo.style");
+const P_ICON: PCWSTR = w!("streamingo.icon");
+const P_ON: PCWSTR = w!("streamingo.on");
+const P_HOT: PCWSTR = w!("streamingo.hot");
 
 fn prop(h: HWND, name: PCWSTR) -> isize {
     unsafe { GetPropW(h, name).0 as isize }
@@ -487,7 +487,7 @@ pub fn draw_button(dis: &DRAWITEMSTRUCT, bg: COLORREF) {
 
 // ------------------------------------------------------------------ medidor de audio
 
-pub const METER_CLASS: PCWSTR = w!("NoOBSMeter");
+pub const METER_CLASS: PCWSTR = w!("StreamingoMeter");
 
 pub fn register_meter() {
     unsafe {
@@ -561,7 +561,7 @@ unsafe extern "system" fn meter_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 
 // ------------------------------------------------------------------ deslizador de volumen
 
-pub const FADER_CLASS: PCWSTR = w!("NoOBSFader");
+pub const FADER_CLASS: PCWSTR = w!("StreamingoFader");
 
 /// Avisos al padre (WM_HSCROLL con lParam = el deslizador): moviéndose y al soltar.
 pub const FADER_TRACK: usize = 5;

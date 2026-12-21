@@ -58,7 +58,7 @@ impl AutoSwitcher {
         }
         match now {
             Some((_, scene)) => Some(scene),
-            // Al arrancar NoOBS sin ningún programa abierto no se toca la escena.
+            // Al arrancar Streamingo sin ningún programa abierto no se toca la escena.
             None if first => None,
             None => cfg.fallback.clone(),
         }
@@ -87,7 +87,7 @@ mod tests {
     fn sigue_al_juego_y_respeta_los_cambios_a_mano() {
         let c = cfg();
         let mut s = AutoSwitcher::default();
-        // Al abrir NoOBS sin nada: no toca la escena.
+        // Al abrir Streamingo sin nada: no toca la escena.
         assert_eq!(s.tick(&c, &run(&["explorer.exe"])), None);
         // Se abre el cliente.
         assert_eq!(s.tick(&c, &run(&["explorer.exe", "LeagueClientUx.exe"])).as_deref(), Some("Cliente"));

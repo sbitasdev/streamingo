@@ -1,4 +1,4 @@
-# NoOBS — Arquitectura
+# Streamingo — Arquitectura
 
 App de directo nativa para Windows, en Rust, que sustituye a OBS + Aitum Multistream + Social Stream Ninja
 en el montaje de `D:\Stream`. Inspirada en la idea de midulive (macOS), pero **escrita de cero**: no se copia
@@ -10,7 +10,7 @@ código de midulive.
 2. **Codificar una vez, enviar a todos.** Un codificador por lienzo; cada destino RTMP tiene su hilo y su cola.
    Un destino lento o caído descarta lo suyo y se reconecta solo.
 3. **Sin redibujar lo que no cambia.** El compositor solo vuelve a dibujar un lienzo si una fuente trajo frame nuevo.
-4. **Compatible con lo que ya tienes.** Los overlays HTML de `rank-overlay` funcionan como fuentes web, y NoOBS habla un
+4. **Compatible con lo que ya tienes.** Los overlays HTML de `rank-overlay` funcionan como fuentes web, y Streamingo habla un
    subconjunto de **obs-websocket v5**, así que `server.js`, `deck.js` y `herramientas/obs.js` siguen funcionando.
 5. **Pocas dependencias.** Sin ffmpeg, sin CEF, sin Electron. Todo con APIs de Windows a través del crate `windows`.
 
@@ -46,8 +46,8 @@ audio (WASAPI, por entrada) ─> mezclador (10 ms) ─> AAC ──────�
 
 ## Configuración
 
-`%APPDATA%\NoOBS\config.json`: escenas, fuentes, destinos y ajustes. Las **claves de transmisión** van aparte, cifradas con
-DPAPI (`CryptProtectData`) en `%APPDATA%\NoOBS\secrets.bin`. Nunca se escriben en claro ni en el registro.
+`%APPDATA%\Streamingo\config.json`: escenas, fuentes, destinos y ajustes. Las **claves de transmisión** van aparte, cifradas con
+DPAPI (`CryptProtectData`) en `%APPDATA%\Streamingo\secrets.bin`. Nunca se escriben en claro ni en el registro.
 
 ## Hitos
 
@@ -58,7 +58,7 @@ shader, chat en pantalla propio (`overlay.rs`, `emotes.rs`), atajos globales (`h
 fundido entre escenas, limitador y autoactualización con git (`update.rs`, `scripts/publicar.ps1`). Las fuentes web se resolvieron como estaba previsto (Visual de composición + WGC).
 Desviaciones: la interfaz es Win32 nativa en vez de paneles WebView2, por ligereza; el importador de OBS se adelantó.
 
-- **H0. Base:** workspace Cargo, registro en `%LOCALAPPDATA%\NoOBS\logs`, configuración, CLI `--selftest`.
+- **H0. Base:** workspace Cargo, registro en `%LOCALAPPDATA%\Streamingo\logs`, configuración, CLI `--selftest`.
 - **H1. Emite algo:** capturar el monitor → H.264 por hardware → RTMP a Twitch en modo prueba (`?bandwidthtest=true`). Sin interfaz.
 - **H2. Audio:** micro + loopback por proceso, mezclador, AAC y sincronía A/V.
 - **H3. Escenas:** compositor con varias fuentes, cámara, imágenes y **spike de fuentes web** con tus overlays de `:8787`.
@@ -67,7 +67,7 @@ Desviaciones: la interfaz es Win32 nativa en vez de paneles WebView2, por ligere
 - **H6. Integraciones:** obs-websocket v5 (para tu `server.js` y el deck del móvil), chat de Twitch y Kick, fuente de chat.
 - **H7. Extras:** lienzo vertical 9:16, bitrate adaptativo, recuperación automática de dispositivos, importar escenas de OBS.
 
-Hasta H5, OBS se sigue usando para los directos; NoOBS se prueba en paralelo con `bandwidthtest`.
+Hasta H5, OBS se sigue usando para los directos; Streamingo se prueba en paralelo con `bandwidthtest`.
 
 ## Riesgos
 

@@ -384,7 +384,7 @@ impl WorkerCtx {
                 return Ok(());
             }
             if crate::fault::fire_once(&crate::fault::Target::Destination) {
-                panic!("fallo simulado del destino (NOOBS_SIMULAR_FALLOS)");
+                panic!("fallo simulado del destino (STREAMINGO_SIMULAR_FALLOS)");
             }
             if self.congested.swap(false, Ordering::Relaxed) {
                 let mut dropped = 0;
