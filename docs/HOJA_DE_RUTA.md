@@ -304,6 +304,11 @@ los testers de la beta.
   35/38/41) y en India (Streamingo Solutions, clases 9/35/38/42). Antes de registrarla o de promocionarla fuerte en
   Alemania, que lo mire un abogado de marcas.
 
+- ✅ **Instalador (2026-12-21):** `installer\streamingo.iss` + `scripts\instalador.ps1`, que `publicar.ps1` sube a la
+  release junto al zip. *Probado:* instalación silenciosa en una carpeta de pruebas y en la de por defecto
+  (`%LOCALAPPDATA%\Programs\Streamingo`), el exe instalado arranca y el desinstalador lo borra todo. Inno Setup es
+  gratis para uso no comercial: si Streamingo pasara a venderse, habría que comprar su licencia.
+
 **Queda (cada uno, una sesión propia):**
 - **Cámara virtual:** Windows 11 tiene `MFCreateVirtualCamera`, pero pide una DLL COM (un `IMFMediaSource`) registrada
   en el sistema, que carga el servicio Frame Server en otro proceso; los frames le llegarían por memoria compartida.

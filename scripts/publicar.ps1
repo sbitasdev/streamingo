@@ -40,8 +40,9 @@ $sha = (Get-FileHash $bin -Algorithm SHA256).Hash.ToLower()
 $base = if ($env:STREAMINGO_DIST_BASE) { $env:STREAMINGO_DIST_BASE.TrimEnd('/') } else { 'RELLENAR' }
 $manifest = [ordered]@{ version = $Version; url = "$base/streamingo-$Version.exe"; sha256 = $sha } | ConvertTo-Json
 [IO.File]::WriteAllText((Join-Path $dist 'latest.json'), $manifest, $utf8)
-# Y el zip portable para los testers (streamingo.exe + LEEME.txt).
+# Y el zip portable (streamingo.exe + LEEME.txt + textos legales) y el instalador.
 & (Join-Path $PSScriptRoot 'empaquetar.ps1') $Version
+& (Join-Path $PSScriptRoot 'instalador.ps1') $Version
 
 git add Cargo.toml Cargo.lock
 git commit -q -m "versión $Version"
@@ -53,9 +54,10 @@ git push -q origin HEAD --follow-tags
 $gh = Join-Path $env:ProgramFiles 'GitHub CLI\gh.exe'
 if (-not (Test-Path $gh)) { $gh = (Get-Command gh -ErrorAction SilentlyContinue).Source }
 $zip = Join-Path $dist "Streamingo-$Version.zip"
+$setup = Join-Path $dist "Streamingo-$Version-instalador.exe"
 if ($gh) {
-  $notes = "Zip portable para la beta: descomprímelo y abre streamingo.exe (ver LEEME.txt). Para actualizar, sustituye streamingo.exe por el de este zip: la configuración se conserva."
-  & $gh release create "v$Version" $zip $bin (Join-Path $dist 'latest.json') --title "Streamingo $Version" --notes $notes
+  $notes = "Instalador (Streamingo-$Version-instalador.exe): se instala para tu usuario, sin pedir administrador. Zip portable: descomprímelo y abre streamingo.exe (ver LEEME.txt); para actualizar, sustituye streamingo.exe. La configuración se conserva en los dos casos."
+  & $gh release create "v$Version" $setup $zip $bin (Join-Path $dist 'latest.json') --title "Streamingo $Version" --notes $notes
   if ($LASTEXITCODE -ne 0) { Write-Warning "No se pudo crear la release en GitHub; sube $zip a mano." }
 } else {
   Write-Warning "No está gh (GitHub CLI): sube $zip a una release de GitHub a mano."
