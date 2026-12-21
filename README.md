@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  Gratis de verdad · Sin anuncios · Sin cuentas · Sin telemetría · Software libre
+  Gratis de verdad · Sin anuncios · Sin cuentas · Sin telemetría · Software libre · En español e inglés
 </p>
 
 <p align="center">

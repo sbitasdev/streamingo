@@ -21,6 +21,7 @@ const ID_SET_TRACKS: i32 = 1123;
 const ID_SET_CODEC: i32 = 1124;
 const ID_SET_REC_CODEC: i32 = 1125;
 const ID_SET_REC_KBPS: i32 = 1126;
+const ID_SET_LANG: i32 = 1127;
 const ID_SET_FPS: i32 = 1101;
 const ID_SET_VKBPS: i32 = 1102;
 const ID_SET_ADAPTIVE: i32 = 1103;
@@ -239,7 +240,7 @@ impl App {
             let hwnd = CreateWindowExW(
                 WS_EX_DLGMODALFRAME,
                 w!("StreamingoKeys"),
-                w!("Claves y destinos"),
+                &tw("Claves y destinos"),
                 style | WS_VISIBLE,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
@@ -289,7 +290,8 @@ impl App {
                 mk(w!("STATIC"), hint, WINDOW_STYLE(0x200) /* SS_CENTERIMAGE */, 0, pad + self.px(46), ky, label_w - self.px(46), field);
                 let key = mk(w!("EDIT"), "", WS_BORDER | WINDOW_STYLE((ES_PASSWORD | ES_AUTOHSCROLL) as u32), ID_KEY_EDIT + i, fx, ky, fw - side - gap, field);
                 theme::dark_edit(key);
-                let cue: Vec<u16> = if secrets.has(&d.name) { "escribe otra clave para cambiarla" } else { "pega aquí la clave de emisión" }.encode_utf16().chain([0]).collect();
+                let cue: Vec<u16> =
+                    crate::i18n::t(if secrets.has(&d.name) { "escribe otra clave para cambiarla" } else { "pega aquí la clave de emisión" }).encode_utf16().chain([0]).collect();
                 SendMessageW(key, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
             }
             let by = ch - pad - self.px(32);
@@ -328,7 +330,10 @@ impl App {
             /// Un botón que abre un menú de opciones (los códecs).
             Choice(&'a str, i32, String),
         }
+        let language = crate::i18n::CHOICES.iter().find(|(code, _)| code.map(str::to_owned) == self.engine.config().language).map_or(crate::i18n::CHOICES[0].1, |c| c.1);
         let rows = [
+            Row::Section("GENERAL"),
+            Row::Choice("Idioma", ID_SET_LANG, language.to_owned()),
             Row::Section("VÍDEO"),
             Row::Field("Resolución del lienzo", ID_SET_RES, &form.resolution, "1920x1080, 1280x720…"),
             Row::Field("Fotogramas por segundo", ID_SET_FPS, &form.fps, "30 o 60"),
@@ -387,7 +392,7 @@ impl App {
             let edit = |id: i32, text: &str, cue: &str, x: i32, y: i32, w: i32| {
                 let e = place(child(hwnd, w!("EDIT"), text, WS_BORDER | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32), id), x, y, w, field);
                 theme::dark_edit(e);
-                let cue: Vec<u16> = cue.encode_utf16().chain([0]).collect();
+                let cue: Vec<u16> = crate::i18n::t(cue).encode_utf16().chain([0]).collect();
                 SendMessageW(e, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
             };
             // SS_CENTERIMAGE: texto centrado en vertical con el campo de al lado.
@@ -439,6 +444,29 @@ impl App {
             theme::dark_window(hwnd);
             let _ = EnumChildWindows(Some(hwnd), Some(set_font_proc), LPARAM(self.font.0 as isize));
             self.settings_hwnd = Some(hwnd);
+        }
+    }
+
+    /// Menú de idiomas bajo su botón de Ajustes.
+    fn pick_language(&self, dlg: HWND) {
+        let button = item(dlg, ID_SET_LANG);
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(button, &mut r);
+        }
+        let current = get_text(button);
+        let menu = unsafe { CreatePopupMenu() }.unwrap_or_default();
+        for (i, (_, label)) in crate::i18n::CHOICES.iter().enumerate() {
+            menu_add(menu, 1 + i as u32, label, true);
+            if *label == current {
+                unsafe {
+                    let _ = CheckMenuItem(menu, 1 + i as u32, MF_CHECKED.0);
+                }
+            }
+        }
+        let cmd = popup(dlg, menu, (r.left, r.bottom));
+        if let Some((_, label)) = crate::i18n::CHOICES.get((cmd as usize).wrapping_sub(1)) {
+            set_text(button, label);
         }
     }
 
@@ -504,10 +532,16 @@ impl App {
             record_kbps: text(ID_SET_REC_KBPS),
         };
         let mut cfg = self.engine.config().clone();
-        let restart = match form.apply(&mut cfg) {
+        let mut restart = match form.apply(&mut cfg) {
             Ok(r) => r,
             Err(e) => return message_box(dlg, &format!("{e:#}")),
         };
+        let language = text(ID_SET_LANG);
+        let language = crate::i18n::CHOICES.iter().find(|(_, label)| *label == language).and_then(|(code, _)| code.map(str::to_owned));
+        if language != cfg.language {
+            cfg.language = language;
+            restart = true;
+        }
         if let Err(e) = self.engine.update_config(|c| *c = cfg) {
             return message_box(dlg, &format!("{e:#}"));
         }
@@ -516,10 +550,9 @@ impl App {
         }
         if restart {
             if self.engine.is_streaming() || self.engine.is_recording() {
-                message_box(self.hwnd, "La resolución nueva se aplicará la próxima vez que abras Streamingo.");
-            } else if unsafe {
-                MessageBoxW(Some(self.hwnd), w!("La resolución nueva necesita reiniciar Streamingo. ¿Reiniciar ahora?"), w!("Streamingo"), MB_YESNO | MB_ICONQUESTION)
-            } == IDYES
+                message_box(self.hwnd, "Los cambios se aplicarán la próxima vez que abras Streamingo.");
+            } else if unsafe { MessageBoxW(Some(self.hwnd), &tw("Los cambios necesitan reiniciar Streamingo. ¿Reiniciar ahora?"), w!("Streamingo"), MB_YESNO | MB_ICONQUESTION) }
+                == IDYES
                 && let Ok(exe) = std::env::current_exe()
             {
                 self.relaunch = Some(exe);
@@ -590,7 +623,7 @@ impl App {
         match suggested {
             Some(k) => {
                 let q = format!("{text}\n\n¿Poner el bitrate de vídeo a {k} kbps? (Se cambia en Ajustes cuando quieras.)");
-                if unsafe { MessageBoxW(Some(self.hwnd), &HSTRING::from(q), w!("Prueba de conexión"), MB_YESNO | MB_ICONQUESTION) } == IDYES
+                if unsafe { MessageBoxW(Some(self.hwnd), &tw(&q), &tw("Prueba de conexión"), MB_YESNO | MB_ICONQUESTION) } == IDYES
                     && let Err(e) = self.engine.update_config(|c| c.video.kbps = k)
                 {
                     message_box(self.hwnd, &format!("{e:#}"));
@@ -620,7 +653,7 @@ impl App {
                 Some(i) => {
                     let Some(name) = self.engine.config().destinations.get(i).map(|d| d.name.clone()) else { return Ok(false) };
                     let q = format!("¿Quitar el destino «{name}» y su clave guardada?");
-                    if unsafe { MessageBoxW(Some(dlg), &HSTRING::from(q), w!("Streamingo"), MB_YESNO | MB_ICONQUESTION) } != IDYES {
+                    if unsafe { MessageBoxW(Some(dlg), &tw(&q), w!("Streamingo"), MB_YESNO | MB_ICONQUESTION) } != IDYES {
                         return Ok(false);
                     }
                     self.engine.update_config(|c| {
@@ -719,6 +752,7 @@ pub(super) unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam:
                     ID_SET_CANCEL => {
                         let _ = DestroyWindow(hwnd);
                     }
+                    ID_SET_LANG => (*p).pick_language(hwnd),
                     ID_SET_CODEC | ID_SET_REC_CODEC => {
                         let id = (wparam.0 & 0xFFFF) as i32;
                         (*p).pick_codec(hwnd, id);

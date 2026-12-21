@@ -65,7 +65,7 @@ impl App {
             message_box(self.hwnd, "Termina la emisión y la grabación antes de actualizar.");
             return;
         }
-        let q = wide(&format!(
+        let q = tw(&format!(
             "¿Actualizar Streamingo de {} a {tag}?\n\nSe descarga y se compila en segundo plano (unos minutos); mientras tanto puedes seguir usándolo. Al terminar, Streamingo se reinicia solo.",
             crate::update::CURRENT
         ));

@@ -110,7 +110,7 @@ impl Choices {
 
         // Audio: el micro elegido y, si se quiere, el sonido del PC.
         let template = c.audio.inputs.first().cloned().unwrap_or(AudioInputConfig {
-            name: "Micro".into(),
+            name: crate::i18n::t("Micro").into_owned(),
             kind: AudioKind::Mic { device: None },
             gain_db: 0.0,
             muted: false,
@@ -124,16 +124,16 @@ impl Choices {
             c.audio.inputs.push(AudioInputConfig { kind: AudioKind::Mic { device: self.mic.clone() }, ..template.clone() });
         }
         if self.desktop_audio {
-            c.audio.inputs.push(AudioInputConfig { name: "Escritorio".into(), kind: AudioKind::Desktop, ..template });
+            c.audio.inputs.push(AudioInputConfig { name: crate::i18n::t("Escritorio").into_owned(), kind: AudioKind::Desktop, ..template });
         }
 
         // Imagen: la pantalla elegida, encajada en el lienzo sin deformarla.
         let (x, y, w, h) = fit(self.monitor_size, (preset.width, preset.height));
-        c.sources = vec![SourceConfig { name: "Pantalla".into(), kind: SourceKind::Monitor { index: self.monitor }, delay_ms: 0 }];
+        c.sources = vec![SourceConfig { name: crate::i18n::t("Pantalla").into_owned(), kind: SourceKind::Monitor { index: self.monitor }, delay_ms: 0 }];
         c.scenes = vec![Scene {
-            name: "Escena".into(),
+            name: crate::i18n::t("Escena").into_owned(),
             items: vec![SceneItem {
-                source: "Pantalla".into(),
+                source: crate::i18n::t("Pantalla").into_owned(),
                 x,
                 y,
                 w,
@@ -151,7 +151,7 @@ impl Choices {
             pair: None,
             group: false,
         }];
-        c.current_scene = "Escena".into();
+        c.current_scene = crate::i18n::t("Escena").into_owned();
         c.validate()?;
         Ok(c)
     }

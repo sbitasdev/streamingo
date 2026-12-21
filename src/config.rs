@@ -30,6 +30,9 @@ pub struct Config {
     /// La colección de escenas activa (ver `collections.rs`).
     #[serde(default = "default_collection")]
     pub collection: String,
+    /// Idioma de la interfaz: "es", "en" o ninguno (el de Windows). Cuenta al abrir Streamingo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 fn default_collection() -> String {
@@ -538,6 +541,7 @@ impl Default for Config {
             vertical: VerticalSettings::default(),
             auto_scenes: AutoScenes::default(),
             stream_delay_secs: 0,
+            language: None,
             collection: default_collection(),
         }
     }

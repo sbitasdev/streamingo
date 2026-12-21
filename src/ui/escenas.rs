@@ -268,7 +268,7 @@ impl App {
                 }
                 MENU_SCENE_DELETE => {
                     let name = target.clone().unwrap();
-                    let q = wide(&format!("¿Borrar la escena «{name}»? Las fuentes que solo usa ella también se borran."));
+                    let q = tw(&format!("¿Borrar la escena «{name}»? Las fuentes que solo usa ella también se borran."));
                     if unsafe { MessageBoxW(Some(self.hwnd), &q, w!("Streamingo"), MB_YESNO | MB_ICONQUESTION) } != IDYES {
                         return Ok(());
                     }
@@ -349,7 +349,7 @@ impl App {
     pub(super) fn import_obs(&mut self, first_run: bool) {
         let Some((collection, profile)) = crate::obs_import::current() else { return };
         let owner = self.hwnd;
-        let ask = |text: &str| unsafe { MessageBoxW(Some(owner), &HSTRING::from(text), w!("Streamingo"), MB_YESNO | MB_ICONQUESTION) } == IDYES;
+        let ask = |text: &str| unsafe { MessageBoxW(Some(owner), &tw(text), w!("Streamingo"), MB_YESNO | MB_ICONQUESTION) } == IDYES;
         if self.engine.is_streaming() || self.engine.is_recording() {
             return message_box(self.hwnd, "Termina antes la emisión y la grabación.");
         }

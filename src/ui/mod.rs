@@ -193,11 +193,14 @@ fn app<'a>(hwnd: HWND) -> Option<&'a mut App> {
 }
 
 fn child(parent: HWND, class: PCWSTR, text: &str, style: WINDOW_STYLE, id: i32) -> HWND {
+    // Los rótulos se traducen; lo que se escribe (EDIT, listas) es del usuario.
+    let label = unsafe { class.to_string() }.is_ok_and(|c| c.eq_ignore_ascii_case("STATIC") || c.eq_ignore_ascii_case("BUTTON"));
+    let text = if label { crate::i18n::t(text) } else { std::borrow::Cow::Borrowed(text) };
     unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             class,
-            &wide(text),
+            &wide(&text),
             // Sin WS_CLIPSIBLINGS, dos controles que se solapan un instante al recolocar los
             // paneles se pintan uno encima de otro.
             WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | style,
@@ -274,7 +277,7 @@ impl App {
         theme::dark_edit(input);
         unsafe {
             SendMessageW(input, EM_SETLIMITTEXT, Some(WPARAM(500)), None);
-            let cue: Vec<u16> = "Escribe en el chat y pulsa Intro…".encode_utf16().chain([0]).collect();
+            let cue: Vec<u16> = crate::i18n::t("Escribe en el chat y pulsa Intro…").encode_utf16().chain([0]).collect();
             SendMessageW(input, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
             let _ = windows::Win32::UI::Shell::SetWindowSubclass(input, Some(chat_input_proc), 1, 0);
         }
@@ -506,7 +509,7 @@ impl App {
                 ID_TRANS_KIND | ID_TRANS_TIME | ID_TRANS_STUDIO | ID_TRANS_GO => self.on_transition_button(id)?,
                 ID_STREAM => {
                     if engine.is_streaming() {
-                        let ok = unsafe { MessageBoxW(Some(self.hwnd), w!("¿Terminar la emisión en todos los destinos?"), w!("Streamingo"), MB_YESNO | MB_ICONQUESTION) };
+                        let ok = unsafe { MessageBoxW(Some(self.hwnd), &tw("¿Terminar la emisión en todos los destinos?"), w!("Streamingo"), MB_YESNO | MB_ICONQUESTION) };
                         if ok == IDYES {
                             engine.stop_stream();
                         }
@@ -883,9 +886,9 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                         let _ = job.thread.join();
                     }
                     let question = match (a.engine.is_streaming(), a.engine.is_recording()) {
-                        (true, true) => Some(w!("Estás en directo y grabando. ¿Cerrar Streamingo y terminar las dos?")),
-                        (true, false) => Some(w!("Estás en directo. ¿Cerrar Streamingo y terminar la emisión?")),
-                        (false, true) => Some(w!("Estás grabando. ¿Cerrar Streamingo y terminar la grabación?")),
+                        (true, true) => Some(&tw("Estás en directo y grabando. ¿Cerrar Streamingo y terminar las dos?")),
+                        (true, false) => Some(&tw("Estás en directo. ¿Cerrar Streamingo y terminar la emisión?")),
+                        (false, true) => Some(&tw("Estás grabando. ¿Cerrar Streamingo y terminar la grabación?")),
                         _ => None,
                     };
                     if let Some(q) = question
@@ -945,6 +948,8 @@ fn register(name: PCWSTR, proc_: WNDPROC, brush: HBRUSH) -> Result<()> {
 }
 
 pub fn run() -> Result<()> {
+    // El idioma, antes de enseñar nada (también el asistente del primer arranque).
+    crate::i18n::init(Config::load().ok().and_then(|c| c.language).as_deref());
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let icc = INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES };
@@ -979,6 +984,7 @@ pub fn run() -> Result<()> {
         wizard_done = outcome == asistente::Outcome::Done;
     }
     let (config, recovered) = Config::load_or_recover()?;
+    crate::i18n::init(config.language.as_deref());
     let engine = Engine::start(config)?;
     let ws_cfg = crate::obsws::obs_config();
     let ws_error = crate::obsws::start(engine.clone(), ws_cfg).err();
@@ -1106,10 +1112,10 @@ pub fn run() -> Result<()> {
         && unsafe {
             MessageBoxW(
                 Some(hwnd),
-                w!(
-                    "¿Probamos ahora tu conexión con Twitch? Son 15 segundos en modo prueba: no sales en directo ni lo ve nadie, y te dice si tu subida aguanta la calidad elegida."
+                &tw(
+                    "¿Probamos ahora tu conexión con Twitch? Son 15 segundos en modo prueba: no sales en directo ni lo ve nadie, y te dice si tu subida aguanta la calidad elegida.",
                 ),
-                w!("Prueba de conexión"),
+                &tw("Prueba de conexión"),
                 MB_YESNO | MB_ICONQUESTION,
             )
         } == IDYES

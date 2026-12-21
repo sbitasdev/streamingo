@@ -272,6 +272,7 @@ pub fn header_buttons(r: RECT, n: usize) -> Vec<RECT> {
 
 /// Un panel con su título, una pista en gris y sus botones (icono y si tiene el ratón encima).
 pub fn card(hdc: HDC, r: RECT, title: &str, hint: &str, buttons: &[(char, bool)]) {
+    let (title, hint) = (&*crate::i18n::t(title), &*crate::i18n::t(hint));
     round(hdc, r, px(8), PANEL, Some(BORDER));
     let f = fonts();
     let rects = header_buttons(r, buttons.len());
@@ -426,7 +427,9 @@ pub fn draw_button(dis: &DRAWITEMSTRUCT, bg: COLORREF) {
     let disabled = dis.itemState.0 & ODS_DISABLED.0 != 0;
     let on = is_on(h);
     let icon = char::from_u32(prop(h, P_ICON) as u32).filter(|c| *c != '\0');
-    let label = window_text(h);
+    // El texto del botón se guarda en español (hay quien lo lee para saber qué es) y se
+    // traduce al dibujarlo.
+    let label = crate::i18n::t(&window_text(h)).into_owned();
     let f = fonts();
     buffered(dis.hDC, dis.rcItem, |hdc, r| {
         fill(hdc, r, bg);
@@ -464,7 +467,7 @@ pub fn draw_button(dis: &DRAWITEMSTRUCT, bg: COLORREF) {
         }
         round(hdc, r, px(6), face, None);
         let (icon, label) = match style {
-            Style::Mute => (Some(if on { ICON_MUTED } else { ICON_VOLUME }), if on { "Silenciado" } else { "Sonando" }.to_owned()),
+            Style::Mute => (Some(if on { ICON_MUTED } else { ICON_VOLUME }), crate::i18n::t(if on { "Silenciado" } else { "Sonando" }).into_owned()),
             _ => (icon, label),
         };
         let gap = px(8);
@@ -709,8 +712,8 @@ unsafe extern "system" fn fader_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 pub fn draw_audio_label(dis: &DRAWITEMSTRUCT, monitor: bool, failing: bool, live_only: bool) {
     let name = window_text(dis.hwndItem);
     let name = match (failing, live_only) {
-        (true, _) => format!("{name} · sin señal"),
-        (false, true) => format!("{name} · solo directo"),
+        (true, _) => format!("{name} · {}", crate::i18n::t("sin señal")),
+        (false, true) => format!("{name} · {}", crate::i18n::t("solo directo")),
         _ => name,
     };
     let f = fonts();
@@ -761,6 +764,8 @@ pub fn draw_status(dis: &DRAWITEMSTRUCT) {
             } else {
                 None
             };
+            // Se decide el color con el texto en español y se dibuja traducido.
+            let part = &*crate::i18n::t(part);
             match pill {
                 Some(color) => {
                     let w = text_width(hdc, part, f.bold) + px(22);

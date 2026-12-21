@@ -36,6 +36,7 @@ try {
   $level = [IO.Compression.CompressionLevel]::Optimal
   [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $Exe, 'Streamingo/streamingo.exe', $level)
   [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $PWD 'res\portable\LEEME.txt'), 'Streamingo/LEEME.txt', $level)
+  [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $PWD 'res\portable\README.txt'), 'Streamingo/README.txt', $level)
   foreach ($f in 'LICENSE', 'TERMINOS.md', 'PRIVACIDAD.md') {
     [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $PWD $f), "Streamingo/$f", $level)
   }

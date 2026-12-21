@@ -422,7 +422,7 @@ impl App {
                     })?;
                 }
                 MENU_AUDIO_REMOVE => {
-                    let q = wide(&format!("¿Quitar la entrada de audio «{name}»?"));
+                    let q = tw(&format!("¿Quitar la entrada de audio «{name}»?"));
                     if unsafe { MessageBoxW(Some(self.hwnd), &q, w!("Streamingo"), MB_YESNO | MB_ICONQUESTION) } != IDYES {
                         return Ok(());
                     }

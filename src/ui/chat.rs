@@ -320,7 +320,7 @@ impl App {
 
     /// Cambiar el client id (y la clave de Kick) de las aplicaciones.
     fn chat_apps(&mut self) {
-        let choice = unsafe { MessageBoxW(Some(self.hwnd), w!("¿Cambiar la aplicación de Twitch? (No = la de Kick)"), w!("Streamingo"), MB_YESNOCANCEL | MB_ICONQUESTION) };
+        let choice = unsafe { MessageBoxW(Some(self.hwnd), &tw("¿Cambiar la aplicación de Twitch? (No = la de Kick)"), w!("Streamingo"), MB_YESNOCANCEL | MB_ICONQUESTION) };
         match choice {
             IDYES => self.login_chat(crate::chat::Platform::Twitch, true),
             IDNO => self.login_chat(crate::chat::Platform::Kick, true),

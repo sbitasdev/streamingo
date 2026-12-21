@@ -3,8 +3,13 @@
 
 use super::*;
 
+/// Texto ya traducido, para pasarlo a Windows.
+pub(super) fn tw(text: &str) -> HSTRING {
+    HSTRING::from(&*crate::i18n::t(text))
+}
+
 pub(super) fn message_box(parent: HWND, text: &str) {
-    unsafe { MessageBoxW(Some(parent), &wide(text), w!("Streamingo"), MB_OK | MB_ICONWARNING) };
+    unsafe { MessageBoxW(Some(parent), &wide(&crate::i18n::t(text)), w!("Streamingo"), MB_OK | MB_ICONWARNING) };
 }
 
 /// Texto de la fila `i` de un LISTBOX.
@@ -32,13 +37,13 @@ pub(super) fn short(s: &str, n: usize) -> String {
 pub(super) fn menu_add(menu: HMENU, id: u32, text: &str, enabled: bool) {
     let flags = if enabled { MF_STRING } else { MF_STRING | MF_GRAYED };
     unsafe {
-        let _ = AppendMenuW(menu, flags, id as usize, &wide(text));
+        let _ = AppendMenuW(menu, flags, id as usize, &wide(&crate::i18n::t(text)));
     }
 }
 
 pub(super) fn menu_sub(menu: HMENU, sub: HMENU, text: &str) {
     unsafe {
-        let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, &wide(text));
+        let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, &wide(&crate::i18n::t(text)));
     }
 }
 

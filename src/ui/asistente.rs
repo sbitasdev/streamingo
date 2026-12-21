@@ -64,7 +64,7 @@ pub(super) fn run(scale: f32, obs: Option<&str>) -> Outcome {
         let Ok(dlg) = CreateWindowExW(
             WS_EX_DLGMODALFRAME | WS_EX_APPWINDOW,
             w!("StreamingoWizard"),
-            w!("Primeros pasos · Streamingo"),
+            &tw("Primeros pasos · Streamingo"),
             style | WS_VISIBLE,
             ((sw - ow) / 2).max(0),
             ((sh - oh) / 2).max(0),
@@ -89,7 +89,7 @@ pub(super) fn run(scale: f32, obs: Option<&str>) -> Outcome {
             let c = place(child(dlg, w!("COMBOBOX"), "", WS_TABSTOP | WS_VSCROLL | WINDOW_STYLE(CBS_DROPDOWNLIST as u32), id), fx, y, fw, px(240));
             theme::dark_edit(c);
             for it in items {
-                SendMessageW(c, CB_ADDSTRING, None, Some(LPARAM(wide(it).as_ptr() as isize)));
+                SendMessageW(c, CB_ADDSTRING, None, Some(LPARAM(wide(&crate::i18n::t(it)).as_ptr() as isize)));
             }
             SendMessageW(c, CB_SETCURSEL, Some(WPARAM(sel)), None);
             c
@@ -97,7 +97,7 @@ pub(super) fn run(scale: f32, obs: Option<&str>) -> Outcome {
         let edit = |id: i32, text: &str, cue: &str, extra: u32, y: i32| {
             let e = place(child(dlg, w!("EDIT"), text, WS_BORDER | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32 | extra), id), fx, y, fw, field);
             theme::dark_edit(e);
-            let cue: Vec<u16> = cue.encode_utf16().chain([0]).collect();
+            let cue: Vec<u16> = crate::i18n::t(cue).encode_utf16().chain([0]).collect();
             SendMessageW(e, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
             e
         };

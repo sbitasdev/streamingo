@@ -377,7 +377,7 @@ impl App {
             MENU_SCREENSHOT => self.save_screenshot(),
             MENU_STATS => self.open_stats(),
             MENU_ABOUT => unsafe {
-                MessageBoxW(Some(self.hwnd), &wide(&crate::legal::about()), w!("Acerca de Streamingo"), MB_OK | MB_ICONINFORMATION);
+                MessageBoxW(Some(self.hwnd), &wide(&crate::legal::about()), &tw("Acerca de Streamingo"), MB_OK | MB_ICONINFORMATION);
             },
             MENU_SCREENSHOT_HOTKEY => {
                 if let Err(e) = self.ask_hotkey(crate::hotkeys::HotkeyAction::Screenshot) {
@@ -420,7 +420,7 @@ impl App {
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 w!("StreamingoProjector"),
-                w!("Streamingo · Proyector (Esc para cerrar)"),
+                &tw("Streamingo · Proyector (Esc para cerrar)"),
                 style,
                 x,
                 y,
@@ -437,7 +437,7 @@ impl App {
             p.projector = true;
             p.multiview = multiview;
             if multiview {
-                let _ = SetWindowTextW(hwnd, w!("Streamingo · Multiview (clic en una escena para ponerla; Esc para cerrar)"));
+                let _ = SetWindowTextW(hwnd, &tw("Streamingo · Multiview (clic en una escena para ponerla; Esc para cerrar)"));
                 self.engine.set_multiview(true);
             }
             // Para el clic del multiview, la ventana sabe a qué App pertenece.

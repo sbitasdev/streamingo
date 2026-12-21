@@ -26,7 +26,7 @@ impl App {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 w!("StreamingoStats"),
-                w!("Estadísticas"),
+                &tw("Estadísticas"),
                 WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
