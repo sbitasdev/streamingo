@@ -251,6 +251,9 @@ impl App {
             // Una lista de imágenes de 1 px de ancho solo para que las filas sean más altas.
             let il = ImageList_Create(1, self.px(30), ILC_COLOR32, 1, 0);
             SendMessageW(lv, LVM_SETIMAGELIST, Some(WPARAM(LVSIL_SMALL as usize)), Some(LPARAM(il.0 as isize)));
+            // Las casillas de visibilidad, con los colores de la app (las de Windows son azules).
+            let checks = theme::checkbox_images(self.px(16));
+            SendMessageW(lv, LVM_SETIMAGELIST, Some(WPARAM(LVSIL_STATE as usize)), Some(LPARAM(checks.0)));
         }
         theme::button(h, "Iniciar emisión", ID_STREAM, Style::Primary, Some(theme::ICON_STREAM));
         theme::button(h, "Grabar", ID_RECORD, Style::Record, Some(theme::ICON_RECORD));

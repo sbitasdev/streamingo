@@ -32,20 +32,22 @@ pub fn mix(a: COLORREF, b: COLORREF, t: f32) -> COLORREF {
     rgb(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
 }
 
-pub const BG: COLORREF = rgb(0x11, 0x12, 0x17);
-pub const STATUS_BG: COLORREF = rgb(0x0c, 0x0d, 0x11);
-pub const PANEL: COLORREF = rgb(0x1a, 0x1c, 0x23);
-pub const RAISED: COLORREF = rgb(0x26, 0x29, 0x33);
-pub const RAISED_HOT: COLORREF = rgb(0x31, 0x35, 0x41);
-pub const BORDER: COLORREF = rgb(0x2a, 0x2d, 0x38);
-pub const TEXT: COLORREF = rgb(0xe7, 0xe9, 0xef);
-pub const TITLE: COLORREF = rgb(0xb3, 0xb8, 0xc6);
-pub const MUTED: COLORREF = rgb(0x83, 0x89, 0x98);
-pub const ACCENT: COLORREF = rgb(0x7c, 0x5c, 0xff);
-pub const ACCENT_HOT: COLORREF = rgb(0x93, 0x79, 0xff);
-pub const ACCENT_DIM: COLORREF = rgb(0x2f, 0x29, 0x55);
-pub const LIVE: COLORREF = rgb(0xe5, 0x3e, 0x4f);
-pub const LIVE_HOT: COLORREF = rgb(0xf0, 0x5a, 0x69);
+// Colores del logo: azul marino (#131F38) de fondo y rosa flamenco (#F8387F) de acento.
+pub const BG: COLORREF = rgb(0x0d, 0x12, 0x20);
+pub const STATUS_BG: COLORREF = rgb(0x09, 0x0d, 0x18);
+pub const PANEL: COLORREF = rgb(0x14, 0x1b, 0x2d);
+pub const RAISED: COLORREF = rgb(0x1f, 0x28, 0x40);
+pub const RAISED_HOT: COLORREF = rgb(0x2a, 0x35, 0x52);
+pub const BORDER: COLORREF = rgb(0x26, 0x30, 0x4a);
+pub const TEXT: COLORREF = rgb(0xea, 0xed, 0xf5);
+pub const TITLE: COLORREF = rgb(0xb6, 0xbe, 0xd2);
+pub const MUTED: COLORREF = rgb(0x86, 0x90, 0xa8);
+pub const ACCENT: COLORREF = rgb(0xf8, 0x38, 0x7f);
+pub const ACCENT_HOT: COLORREF = rgb(0xff, 0x5c, 0x97);
+pub const ACCENT_DIM: COLORREF = rgb(0x47, 0x1d, 0x3d);
+// Rojo puro para el directo, que no se confunda con el rosa del acento.
+pub const LIVE: COLORREF = rgb(0xe2, 0x2b, 0x2b);
+pub const LIVE_HOT: COLORREF = rgb(0xf0, 0x48, 0x48);
 pub const REC: COLORREF = rgb(0xf0, 0x8c, 0x1f);
 pub const WARN: COLORREF = rgb(0xf5, 0xc5, 0x42);
 pub const OK: COLORREF = rgb(0x3d, 0xd6, 0x8c);
@@ -53,8 +55,8 @@ pub const TWITCH: COLORREF = rgb(0x91, 0x46, 0xff);
 pub const KICK: COLORREF = rgb(0x53, 0xfc, 0x18);
 pub const WHITE: COLORREF = rgb(0xff, 0xff, 0xff);
 /// Fondo de la vista previa alrededor del lienzo (RGBA lineal para el compositor).
-pub const PREVIEW_BG: COLORREF = rgb(0x0b, 0x0c, 0x10);
-pub const PREVIEW_CLEAR: [f32; 4] = [0x0b as f32 / 255.0, 0x0c as f32 / 255.0, 0x10 as f32 / 255.0, 1.0];
+pub const PREVIEW_BG: COLORREF = rgb(0x08, 0x0b, 0x14);
+pub const PREVIEW_CLEAR: [f32; 4] = [0x08 as f32 / 255.0, 0x0b as f32 / 255.0, 0x14 as f32 / 255.0, 1.0];
 
 /// Alto de la cabecera de cada tarjeta (px lógicos).
 pub const HEADER: i32 = 32;
@@ -953,6 +955,93 @@ pub fn draw_chat(dis: &DRAWITEMSTRUCT, entry: &str) {
             text(hdc, line, RECT { left: x, top: y, right: r.right, bottom: y + l.line_h }, font, if l.message { TEXT } else { MUTED }, DT_SINGLELINE | DT_LEFT | DT_TOP);
         }
     });
+}
+
+/// Píxeles BGRA premultiplicados de una casilla de `s`×`s`: borde gris si está vacía, rosa
+/// con ✓ blanca si está marcada. Con 4×4 muestras por píxel para que los bordes sean suaves.
+fn checkbox_pixels(s: usize, checked: bool) -> Vec<u8> {
+    let f = s as f32;
+    let (inset, radius, ring) = (f * 0.08, f * 0.24, (f * 0.1).max(1.2));
+    // Distancia con signo al cuadrado redondeado (negativa dentro).
+    let rounded = |x: f32, y: f32| {
+        let h = f / 2.0 - inset - radius;
+        let (qx, qy) = ((x - f / 2.0).abs() - h, (y - f / 2.0).abs() - h);
+        qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius
+    };
+    let segment = |x: f32, y: f32, (ax, ay): (f32, f32), (bx, by): (f32, f32)| {
+        let (dx, dy) = (bx - ax, by - ay);
+        let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+        (x - ax - t * dx).hypot(y - ay - t * dy)
+    };
+    let (a, b, c) = ((f * 0.27, f * 0.52), (f * 0.43, f * 0.68), (f * 0.74, f * 0.34));
+    let (on, off, white) = (channels(ACCENT), channels(MUTED), (255.0, 255.0, 255.0));
+    let mut out = vec![0u8; s * s * 4];
+    for py in 0..s {
+        for px_ in 0..s {
+            let (mut acc, mut alpha) = ([0.0f32; 3], 0.0f32);
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let (x, y) = (px_ as f32 + (sx as f32 + 0.5) / 4.0, py as f32 + (sy as f32 + 0.5) / 4.0);
+                    let d = rounded(x, y);
+                    let color = if checked {
+                        if d > 0.0 {
+                            continue;
+                        }
+                        let tick = segment(x, y, a, b).min(segment(x, y, b, c)) <= f * 0.075;
+                        if tick { white } else { on }
+                    } else if d <= 0.0 && d > -ring {
+                        off
+                    } else {
+                        continue;
+                    };
+                    acc[0] += color.0;
+                    acc[1] += color.1;
+                    acc[2] += color.2;
+                    alpha += 1.0;
+                }
+            }
+            let i = (py * s + px_) * 4;
+            // BGRA premultiplicado: el color medio por la cobertura.
+            let k = 1.0 / 16.0;
+            out[i] = (acc[2] * k).round() as u8;
+            out[i + 1] = (acc[1] * k).round() as u8;
+            out[i + 2] = (acc[0] * k).round() as u8;
+            out[i + 3] = (alpha * k * 255.0).round() as u8;
+        }
+    }
+    out
+}
+
+/// Lista de imágenes de estado para las casillas de un ListView (`LVSIL_STATE`): la 1 vacía
+/// y la 2 marcada, con los colores de la app en vez del azul de Windows.
+pub fn checkbox_images(size: i32) -> windows::Win32::UI::Controls::HIMAGELIST {
+    use windows::Win32::UI::Controls::{ILC_COLOR32, ImageList_Add, ImageList_Create};
+    let s = size.max(8) as usize;
+    unsafe {
+        let il = ImageList_Create(s as i32, s as i32, ILC_COLOR32, 2, 0);
+        for checked in [false, true] {
+            let pixels = checkbox_pixels(s, checked);
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: s as i32,
+                    biHeight: -(s as i32),
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits = std::ptr::null_mut();
+            if let Ok(bmp) = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) {
+                std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u8, pixels.len());
+                ImageList_Add(il, bmp, None);
+                let _ = DeleteObject(bmp.into());
+            }
+        }
+        il
+    }
 }
 
 #[cfg(test)]
