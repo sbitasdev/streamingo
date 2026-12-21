@@ -46,10 +46,6 @@ impl AlertKind {
         }
     }
 
-    pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|k| k.id() == id)
-    }
-
     /// Nombre en la interfaz (en español; se traduce al pintarlo).
     pub fn label(self) -> &'static str {
         match self {
@@ -246,8 +242,8 @@ impl AlertsConfig {
             message: data.message.clone(),
             duration: Duration::from_millis(st.duration_ms.clamp(MIN_DURATION_MS, MAX_DURATION_MS) as u64),
             volume: st.volume.min(100),
-            has_image: st.image.as_deref().is_some_and(|s| !s.trim().is_empty()),
-            has_sound: st.sound.as_deref().is_some_and(|s| !s.trim().is_empty()),
+            image: media_value(&st.image),
+            sound: media_value(&st.sound),
         })
     }
 }
@@ -343,14 +339,17 @@ pub struct AlertShow {
     pub message: String,
     pub duration: Duration,
     pub volume: u8,
-    pub has_image: bool,
-    pub has_sound: bool,
+    /// Imagen y sonido tal como estaban en la configuración al ponerla en cola (ruta,
+    /// ruta dentro de la carpeta de Streamingo o dirección).
+    pub image: Option<String>,
+    pub sound: Option<String>,
 }
 
 impl AlertShow {
-    /// Lo que recibe la página. `media` es lo que se añade a las direcciones de la imagen y
-    /// el sonido para que un cambio en la configuración no se quede en la caché.
-    pub fn to_json(&self, id: u64, media: &str) -> String {
+    /// Lo que recibe la página. La imagen y el sonido se piden por el número de la alerta: así
+    /// salen los de ese momento aunque luego cambie la configuración (o sea una prueba con
+    /// cambios sin guardar).
+    pub fn to_json(&self, id: u64) -> String {
         let k = self.kind.id();
         serde_json::json!({
             "id": id,
@@ -360,11 +359,63 @@ impl AlertShow {
             "message": self.message,
             "duration": self.duration.as_millis() as u64,
             "volume": self.volume,
-            "image": self.has_image.then(|| format!("/alertas/media/{k}/image?v={media}")),
-            "sound": self.has_sound.then(|| format!("/alertas/media/{k}/sound?v={media}")),
+            "image": self.image.as_ref().map(|_| format!("/alertas/media/{id}/image")),
+            "sound": self.sound.as_ref().map(|_| format!("/alertas/media/{id}/sound")),
         })
         .to_string()
     }
+}
+
+fn media_value(v: &Option<String>) -> Option<String> {
+    v.as_deref().map(|s| s.trim().trim_matches('"').to_owned()).filter(|s| !s.is_empty())
+}
+
+/// Tamaño máximo de una imagen o un sonido de alerta.
+pub const MEDIA_MAX: u64 = 64 * 1024 * 1024;
+/// Carpeta (dentro de la de la configuración) donde se copian las imágenes y los sonidos.
+pub const MEDIA_DIR: &str = "alertas";
+
+/// Copia una imagen o un sonido elegido por el usuario a `<dir>\alertas\`, para que la alerta
+/// siga funcionando aunque se borre o se mueva el original. Devuelve la ruta relativa que se
+/// guarda en la configuración (`alertas\bits-caja.mp3`). Si ya hay uno igual, se reutiliza.
+pub fn import_media(dir: &std::path::Path, kind: AlertKind, src: &std::path::Path) -> anyhow::Result<String> {
+    use anyhow::Context;
+    let meta = std::fs::metadata(src).with_context(|| format!("no se puede leer {}", src.display()))?;
+    anyhow::ensure!(meta.is_file(), "{} no es un archivo", src.display());
+    anyhow::ensure!(meta.len() <= MEDIA_MAX, "{} es demasiado grande (máximo {} MB)", src.display(), MEDIA_MAX / 1024 / 1024);
+    let folder = dir.join(MEDIA_DIR);
+    std::fs::create_dir_all(&folder).with_context(|| format!("no se pudo crear {}", folder.display()))?;
+    // Ya está dentro: no se copia otra vez.
+    if let (Ok(a), Ok(b)) = (src.canonicalize(), folder.canonicalize())
+        && a.starts_with(&b)
+        && let Some(name) = a.file_name()
+    {
+        return Ok(format!("{MEDIA_DIR}\\{}", name.to_string_lossy()));
+    }
+    let clean = |s: &str| s.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect::<String>();
+    let stem = clean(&src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+    let ext = clean(&src.extension().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default());
+    let data = std::fs::read(src).with_context(|| format!("no se puede leer {}", src.display()))?;
+    for n in 1.. {
+        let suffix = if n == 1 { String::new() } else { format!("-{n}") };
+        let name = format!("{}-{stem}{suffix}{}{ext}", kind.id(), if ext.is_empty() { "" } else { "." });
+        let dst = folder.join(&name);
+        match std::fs::read(&dst) {
+            Ok(existing) if existing == data => {}
+            Ok(_) => continue,
+            Err(_) => std::fs::write(&dst, &data).with_context(|| format!("no se pudo copiar a {}", dst.display()))?,
+        }
+        return Ok(format!("{MEDIA_DIR}\\{name}"));
+    }
+    unreachable!()
+}
+
+/// Dónde está de verdad una imagen o un sonido: las rutas relativas son de la carpeta de la
+/// configuración; `file:///` se pasa a ruta de Windows.
+pub fn media_path(dir: &std::path::Path, v: &str) -> std::path::PathBuf {
+    let v = v.strip_prefix("file:///").map(|p| p.replace('/', "\\")).unwrap_or_else(|| v.to_owned());
+    let p = std::path::PathBuf::from(&v);
+    if p.is_relative() { dir.join(p) } else { p }
 }
 
 /// Máximo de alertas esperando: con más (una lluvia de seguidores falsos), las nuevas se tiran.
@@ -448,7 +499,6 @@ mod tests {
             for en in [false, true] {
                 assert!(!text(&fill(k.default_text(en), &data(k))).contains('{'), "{k:?}");
             }
-            assert_eq!(AlertKind::from_id(k.id()), Some(k));
         }
     }
 
@@ -470,7 +520,7 @@ mod tests {
         cfg.follow.duration_ms = 100;
         cfg.follow.image = Some("C:\\gif.gif".into());
         let s = cfg.show(&data(AlertKind::Follow), false, false).unwrap();
-        assert_eq!((text(&s.parts).as_str(), s.duration, s.has_image, s.has_sound), ("Hola Ana", Duration::from_millis(MIN_DURATION_MS as u64), true, false));
+        assert_eq!((text(&s.parts).as_str(), s.duration, s.image.as_deref(), s.sound), ("Hola Ana", Duration::from_millis(MIN_DURATION_MS as u64), Some("C:\\gif.gif"), None));
         // Un texto vacío vuelve al de serie.
         cfg.follow.text = Some("  ".into());
         assert_eq!(text(&cfg.show(&data(AlertKind::Follow), false, false).unwrap().parts), "¡Ana te sigue!");
@@ -543,9 +593,34 @@ mod tests {
         let mut cfg = AlertsConfig::default();
         cfg.kicks.sound = Some("https://x/y.mp3".into());
         let s = cfg.show(&AlertKind::Kicks.sample(false), false, true).unwrap();
-        let v: Value = serde_json::from_str(&s.to_json(7, "3")).unwrap();
+        let v: Value = serde_json::from_str(&s.to_json(7)).unwrap();
         assert_eq!((v["id"].as_u64(), v["kind"].as_str(), v["platform"].as_str()), (Some(7), Some("kicks"), Some("kick")));
-        assert_eq!((v["image"].as_str(), v["sound"].as_str()), (None, Some("/alertas/media/kicks/sound?v=3")));
+        assert_eq!((v["image"].as_str(), v["sound"].as_str()), (None, Some("/alertas/media/7/sound")));
         assert_eq!(v["parts"][1], serde_json::json!(["Streamingo", true]));
+    }
+
+    #[test]
+    fn archivos_copiados_a_la_carpeta() {
+        let dir = std::env::temp_dir().join(format!("streamingo-alertas-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("mi baile!.GIF");
+        std::fs::write(&src, b"gif1").unwrap();
+        let rel = import_media(&dir, AlertKind::Bits, &src).unwrap();
+        assert_eq!(rel, "alertas\\bits-mi_baile_.gif");
+        assert_eq!(std::fs::read(media_path(&dir, &rel)).unwrap(), b"gif1");
+        // El mismo archivo otra vez: se reutiliza; otro con el mismo nombre: otra copia.
+        assert_eq!(import_media(&dir, AlertKind::Bits, &src).unwrap(), rel);
+        std::fs::write(&src, b"gif2").unwrap();
+        assert_eq!(import_media(&dir, AlertKind::Bits, &src).unwrap(), "alertas\\bits-mi_baile_-2.gif");
+        // Uno que ya está en la carpeta no se copia.
+        assert_eq!(import_media(&dir, AlertKind::Raid, &media_path(&dir, &rel)).unwrap(), rel);
+        // Borrar el original no rompe la alerta.
+        std::fs::remove_file(&src).unwrap();
+        assert!(media_path(&dir, &rel).is_file());
+        assert!(import_media(&dir, AlertKind::Bits, &src).is_err());
+        assert_eq!(media_path(&dir, "C:\\x.png"), std::path::PathBuf::from("C:\\x.png"));
+        assert_eq!(media_path(&dir, "file:///C:/a/b.png"), std::path::PathBuf::from("C:\\a\\b.png"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

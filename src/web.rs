@@ -22,7 +22,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use webview2_com::Microsoft::Web::WebView2::Win32 as wv;
 use webview2_com::{
-    CoreWebView2EnvironmentOptions, CreateCoreWebView2CompositionControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler,
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2CompositionControllerCompletedHandler, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler,
 };
 use windows::Foundation::Numerics::Vector2;
 use windows::Graphics::Capture::GraphicsCaptureItem;
@@ -302,6 +303,130 @@ fn host(gpu: &Gpu, url: &str, width: u32, height: u32, css: Option<&str>, captur
         let item = GraphicsCaptureItem::CreateFromVisual(&visual)?;
         *capture.lock() = Some(Capture::start(gpu, Target::Item(item))?);
         Ok(Hosted { controller, webview, url: url.to_owned(), failed, _composition: composition, _target: target, _queue: queue, hwnd })
+    }
+}
+
+/// Navegadores de WebView2 que no son de las fuentes (la vista previa de la ventana de
+/// Alertas): su sonido no va al directo, así que la captura de «Sonido web» no los coge.
+static PRIVATE_BROWSERS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+/// Si `pid` es el navegador de una vista previa (no de las fuentes).
+pub fn is_private_browser(pid: u32) -> bool {
+    PRIVATE_BROWSERS.lock().contains(&pid)
+}
+
+/// Una página web dentro de una ventana de la interfaz (la vista previa de las alertas), con
+/// su propio navegador (otra carpeta de datos): lo que suena en ella se oye en los altavoces
+/// pero no entra en la captura de las fuentes web. Vive en su hilo STA (el de la interfaz no
+/// lo es) con una ventana hija de la de la interfaz; abrirla no espera a que arranque.
+pub struct EmbeddedView {
+    thread_id: u32,
+}
+
+impl EmbeddedView {
+    /// `rect` en píxeles de `parent`; `zoom` encoge la página (1920 de ancho en una caja de
+    /// 576 → 0,3); `bg` es el color de debajo de la página transparente. Si no arranca, lo dice
+    /// en `status` (un texto de la ventana, debajo de donde iría la página).
+    pub fn open(parent: HWND, rect: (i32, i32, i32, i32), url: &str, zoom: f64, bg: [u8; 3], status: HWND) -> Result<Self> {
+        let (tx, rx) = mpsc::channel();
+        let (url, parent_raw, status_raw) = (url.to_owned(), parent.0 as isize, status.0 as isize);
+        std::thread::Builder::new().name("vista previa web".into()).spawn(move || {
+            let _ = tx.send(unsafe { GetCurrentThreadId() });
+            let (parent, status) = (HWND(parent_raw as *mut _), HWND(status_raw as *mut _));
+            match embedded(parent, rect, &url, zoom, bg) {
+                Ok((controller, child, pid)) => {
+                    let mut msg = MSG::default();
+                    unsafe {
+                        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                        let _ = controller.Close();
+                        let _ = DestroyWindow(child);
+                    }
+                    // El navegador tarda un poco en cerrarse: se sigue apartando un rato, por si
+                    // mientras tanto se abre la captura de «Sonido web».
+                    std::thread::sleep(Duration::from_secs(10));
+                    PRIVATE_BROWSERS.lock().retain(|p| *p != pid);
+                }
+                Err(e) => {
+                    log::warn!("vista previa web: {e:#}");
+                    let text = crate::i18n::t("Sin vista previa: WebView2 no arrancó (mira el registro)");
+                    unsafe {
+                        let _ = SetWindowTextW(status, &HSTRING::from(&*text));
+                    }
+                }
+            }
+        })?;
+        let thread_id = rx.recv_timeout(Duration::from_secs(5)).map_err(|_| anyhow!("la vista previa no arrancó"))?;
+        Ok(Self { thread_id })
+    }
+}
+
+impl Drop for EmbeddedView {
+    fn drop(&mut self) {
+        // Sin esperar: el hilo cierra su navegador por su cuenta.
+        unsafe {
+            let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Crea, en el hilo actual, la ventana hija y su WebView2. Devuelve el controlador, la ventana
+/// y el proceso del navegador.
+fn embedded(parent: HWND, rect: (i32, i32, i32, i32), url: &str, zoom: f64, bg: [u8; 3]) -> Result<(wv::ICoreWebView2Controller, HWND, u32)> {
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().context("COM STA")?;
+        let (x, y, w, h) = rect;
+        // Sin WM_PARENTNOTIFY: la ventana de la interfaz es de otro hilo.
+        let child = CreateWindowExW(WS_EX_NOPARENTNOTIFY, w!("STATIC"), w!(""), WS_CHILD | WS_VISIBLE, x, y, w, h, Some(parent), None, None, None)?;
+        let options = CoreWebView2EnvironmentOptions::default();
+        options.set_additional_browser_arguments(BROWSER_ARGS.to_owned());
+        let options: wv::ICoreWebView2EnvironmentOptions = options.into();
+        let folder = HSTRING::from(format!("{}-vista", user_data_folder()));
+        let folder62 = windows62::core::PCWSTR(folder.as_ptr());
+        let (tx, rx) = mpsc::channel();
+        CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
+            Box::new(move |handler| {
+                wv::CreateCoreWebView2EnvironmentWithOptions(windows62::core::PCWSTR::null(), folder62, &options, &handler).map_err(webview2_com::Error::WindowsError)
+            }),
+            Box::new(move |res, env| {
+                res?;
+                let _ = tx.send(env);
+                Ok(())
+            }),
+        )
+        .map_err(wv_err)?;
+        let env = rx.recv()?.ok_or_else(|| anyhow!("WebView2 no está instalado"))?;
+        let child62 = windows62::Win32::Foundation::HWND(child.0);
+        let (tx, rx) = mpsc::channel();
+        CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
+            Box::new(move |handler| env.CreateCoreWebView2Controller(child62, &handler).map_err(webview2_com::Error::WindowsError)),
+            Box::new(move |res, ctrl| {
+                res?;
+                let _ = tx.send(ctrl);
+                Ok(())
+            }),
+        )
+        .map_err(wv_err)?;
+        let controller = rx.recv()?.ok_or_else(|| anyhow!("sin controlador de WebView2"))?;
+        controller.SetBounds(windows62::Win32::Foundation::RECT { left: 0, top: 0, right: w, bottom: h })?;
+        controller.SetZoomFactor(zoom)?;
+        if let Ok(c2) = Interface62::cast::<wv::ICoreWebView2Controller2>(&controller) {
+            c2.SetDefaultBackgroundColor(wv::COREWEBVIEW2_COLOR { A: 255, R: bg[0], G: bg[1], B: bg[2] })?;
+        }
+        controller.SetIsVisible(true)?;
+        let webview = controller.CoreWebView2()?;
+        let settings = webview.Settings()?;
+        settings.SetIsBuiltInErrorPageEnabled(false)?;
+        settings.SetAreDefaultContextMenusEnabled(false)?;
+        settings.SetIsZoomControlEnabled(false)?;
+        let mut pid = 0u32;
+        webview.BrowserProcessId(&mut pid)?;
+        PRIVATE_BROWSERS.lock().push(pid);
+        webview.Navigate(&windows62::core::HSTRING::from(url))?;
+        log::info!("vista previa web {} (navegador {pid})", short(url));
+        Ok((controller, child, pid))
     }
 }
 

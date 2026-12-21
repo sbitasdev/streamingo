@@ -115,11 +115,17 @@ Diseño en [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md); lo hecho y lo que queda
   animación, se queda su duración y sale; las que llegan a la vez esperan en una **cola** (en `alerts.rs`, en el
   propio Streamingo) con una pausa entre una y otra, así nunca se pisan. De serie llevan un dibujo por tipo, una
   campanita hecha con WebAudio y los colores de la app (rosa `#F8387F` y azul marino `#131F38`), con el texto en el
-  idioma de la app. Se cambian sin tocar JSON desde el menú **Alertas en pantalla…** (clic derecho en el chat, o
-  **Alertas…** en la fuente): por tipo, activada o no, **Probar alerta**, texto con huecos (`{usuario}`, `{meses}`,
-  `{cantidad}`, `{espectadores}`, `{mensaje}`, `{plataforma}`; también en inglés: `{user}`, `{months}`…), imagen o
-  GIF (archivo o dirección), sonido, volumen, duración y mínimo de bits, Kicks, espectadores o subs regaladas. Se
-  guarda en `config.json`, en `"alerts"`:
+  idioma de la app. Se cambian sin tocar JSON en la ventana **Alertas en pantalla** (clic derecho en el chat, o
+  **Alertas…** en la fuente): a la izquierda el tipo y a la derecha sus ajustes (activada, texto con huecos
+  `{usuario}`, `{meses}`, `{cantidad}`, `{espectadores}`, `{mensaje}`, `{plataforma}`, también en inglés `{user}`,
+  `{months}`…; imagen o GIF; sonido; volumen; duración y mínimo de bits, Kicks, espectadores o subs regaladas).
+  Las imágenes y los sonidos que se eligen con **Elegir…** se copian a `%APPDATA%\Streamingo\alertas\` (se guarda
+  la ruta relativa), así la alerta sigue funcionando aunque se borre o se mueva el original; también vale pegar una
+  dirección `https://`. Debajo, una **vista previa** con el lienzo en pequeño enseña la alerta del tipo elegido con lo
+  que hay escrito, aún sin guardar, y suena por los altavoces (el interruptor **Sonido** la silencia). La vista previa
+  tiene su propio navegador WebView2, que la captura de «Sonido web» no coge: no sale en el lienzo ni en el directo
+  (aunque, como cualquier sonido de los altavoces, sí entra en «Sonido del escritorio» si lo capturas). **Probar en el
+  lienzo** sí la pone en la escena (y en el directo, si estás emitiendo). Se guarda en `config.json`, en `"alerts"`:
 
   ```json
   "alerts": { "bits": { "min_amount": 100, "text": "¡{usuario} suelta {cantidad} bits!", "image": "C:\\gifs\\bits.gif",
@@ -127,7 +133,8 @@ Diseño en [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md); lo hecho y lo que queda
               "follow": { "enabled": false }, "gap_ms": 800 }
   ```
 
-  La imagen y el sonido se sirven en `/alertas/media/<tipo>/<image|sound>` (solo los de la configuración).
+  La imagen y el sonido de cada alerta se sirven en `/alertas/media/<n>/<image|sound>` (`n` es el número de la alerta:
+  solo los archivos que llevaba, nunca una ruta de la dirección). La vista previa es `/alertas?preview=1`.
   `streamingo run --alertas-demo` lanza una alerta de prueba de cada tipo, seguidas, para verlas en el lienzo.
 - Solo vuelve a dibujar el lienzo cuando cambia algo.
 

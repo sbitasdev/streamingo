@@ -156,7 +156,7 @@ impl App {
             MENU_CHAT_LOGIN_TWITCH => return self.login_chat(crate::chat::Platform::Twitch, false),
             MENU_CHAT_LOGIN_KICK => return self.login_chat(crate::chat::Platform::Kick, false),
             MENU_CHAT_APPS => return self.chat_apps(),
-            MENU_CHAT_ALERTS => return self.alerts_menu(at),
+            MENU_CHAT_ALERTS => return self.open_alerts(),
             MENU_CHAT_LOGOUT_TWITCH => return self.chat_out.send(crate::chat_send::Command::Logout(crate::chat::Platform::Twitch)),
             MENU_CHAT_LOGOUT_KICK => return self.chat_out.send(crate::chat_send::Command::Logout(crate::chat::Platform::Kick)),
             MENU_CHAT_TO_BOTH | MENU_CHAT_TO_TWITCH | MENU_CHAT_TO_KICK => {

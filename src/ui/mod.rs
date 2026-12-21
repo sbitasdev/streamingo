@@ -110,6 +110,16 @@ struct App {
     last_status: Instant,
     keys_hwnd: Option<HWND>,
     settings_hwnd: Option<HWND>,
+    /// Ventana de las alertas, el borrador que se edita en ella y el tipo elegido.
+    alerts_hwnd: Option<HWND>,
+    alerts_draft: crate::alerts::AlertsConfig,
+    alerts_kind: usize,
+    /// Vista previa de la ventana de alertas: su página, dónde va, si está silenciada y cuándo
+    /// enseñar la primera alerta.
+    alerts_preview: Option<crate::web::EmbeddedView>,
+    alerts_preview_rect: (i32, i32, i32, i32),
+    alerts_preview_muted: bool,
+    alerts_preview_pending: Option<Instant>,
     chat: Option<crate::chat::Chat>,
     /// Tras recortar con Alt, soltar Alt no debe abrir el menú de la ventana.
     swallow_alt: bool,
@@ -508,6 +518,8 @@ impl App {
                     }
                 }
                 ID_TRANS_KIND | ID_TRANS_TIME | ID_TRANS_STUDIO | ID_TRANS_GO => self.on_transition_button(id)?,
+                // Sin botón propio (se abre desde el chat o la fuente); también para las pruebas.
+                alertas::ID_ALERTS_OPEN => self.open_alerts(),
                 ID_STREAM => {
                     if engine.is_streaming() {
                         let ok = unsafe { MessageBoxW(Some(self.hwnd), &tw("¿Terminar la emisión en todos los destinos?"), w!("Streamingo"), MB_YESNO | MB_ICONQUESTION) };
@@ -656,6 +668,7 @@ impl App {
             theme::set_meter(item(self.hwnd, ID_AUDIO_METER + i as i32), pos);
         }
         self.sync_alerts();
+        self.tick_alert_preview();
         self.pump_chat();
         while let Ok((name, css)) = self.css_done.1.try_recv() {
             let css = css.trim().to_owned();
@@ -996,6 +1009,7 @@ pub fn run() -> Result<()> {
     register(w!("StreamingoProjector"), Some(projector_proc), HBRUSH::default())?;
     register(w!("StreamingoKeys"), Some(keys_proc), theme::brush(theme::PANEL))?;
     register(w!("StreamingoSettings"), Some(settings_proc), theme::brush(theme::PANEL))?;
+    register(w!("StreamingoAlerts"), Some(alertas::alerts_proc), theme::brush(theme::PANEL))?;
     register(w!("StreamingoPrompt"), Some(prompt_proc), theme::brush(theme::PANEL))?;
     register(w!("StreamingoStats"), Some(estadisticas::stats_proc), theme::brush(theme::PANEL))?;
     theme::register_meter();
@@ -1037,6 +1051,13 @@ pub fn run() -> Result<()> {
         last_status: Instant::now(),
         keys_hwnd: None,
         settings_hwnd: None,
+        alerts_hwnd: None,
+        alerts_draft: crate::alerts::AlertsConfig::default(),
+        alerts_kind: 0,
+        alerts_preview: None,
+        alerts_preview_rect: (0, 0, 0, 0),
+        alerts_preview_muted: false,
+        alerts_preview_pending: None,
         chat: crate::chat::start(&engine.config().chat),
         update: Default::default(),
         // Primera comprobación a los pocos segundos de abrir.
@@ -1133,7 +1154,10 @@ pub fn run() -> Result<()> {
     let mut msg = MSG::default();
     unsafe {
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            if a.keys_hwnd.is_some_and(|k| IsDialogMessageW(k, &msg).as_bool()) || a.settings_hwnd.is_some_and(|k| IsDialogMessageW(k, &msg).as_bool()) {
+            if a.keys_hwnd.is_some_and(|k| IsDialogMessageW(k, &msg).as_bool())
+                || a.settings_hwnd.is_some_and(|k| IsDialogMessageW(k, &msg).as_bool())
+                || a.alerts_hwnd.is_some_and(|k| IsDialogMessageW(k, &msg).as_bool())
+            {
                 continue;
             }
             // Ctrl+Z deshace y Ctrl+Y (o Ctrl+Mayús+Z) rehace, en toda la ventana principal.

@@ -348,11 +348,7 @@ fn float_format() -> WAVEFORMATEX {
     }
 }
 
-/// Hijo directo de `parent` con ese ejecutable.
-fn child_process(parent: u32, exe: &str) -> Option<u32> {
-    snapshot().into_iter().find(|(_, p, n)| *p == parent && n.eq_ignore_ascii_case(exe)).map(|(pid, _, _)| pid)
-}
-
+/// Los procesos abiertos: (pid, padre, ejecutable).
 fn snapshot() -> Vec<(u32, u32, String)> {
     let mut procs = Vec::new();
     unsafe {
@@ -586,7 +582,12 @@ fn open(input: &Input) -> Result<(IAudioClient, bool)> {
             // Windows no deja capturar el árbol del propio proceso que captura: se apunta al
             // navegador de WebView2 que cuelga de él (su árbol incluye el proceso de audio).
             Input::Process(pid) => {
-                let child = child_process(*pid, "msedgewebview2.exe").ok_or_else(|| anyhow!("aún no hay fuentes web abiertas"))?;
+                // La vista previa de la ventana de Alertas tiene su propio navegador: ese no.
+                let child = snapshot()
+                    .into_iter()
+                    .find(|(c, p, n)| *p == *pid && n.eq_ignore_ascii_case("msedgewebview2.exe") && !crate::web::is_private_browser(*c))
+                    .map(|(c, _, _)| c)
+                    .ok_or_else(|| anyhow!("aún no hay fuentes web abiertas"))?;
                 Ok((process_loopback_client(child)?, true))
             }
             Input::Mic(Some(wanted)) => {

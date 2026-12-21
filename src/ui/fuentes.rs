@@ -482,7 +482,7 @@ impl App {
                     add_new(self, SourceConfig { name: web_name(&url), kind, delay_ms: 0 }, (0.0, 0.0, canvas.0 as f32, canvas.1 as f32))?;
                 }
                 MENU_ALERTS_OVERLAY => self.add_alerts_source()?,
-                MENU_ALERTS => self.alerts_menu(at),
+                MENU_ALERTS => self.open_alerts(),
                 MENU_CHAT_OVERLAY => {
                     let url = format!("{}?max=12&fade=60", self.overlay.as_ref().unwrap().url());
                     // Columna a la derecha, como suele ir el chat; mensajes de abajo arriba.

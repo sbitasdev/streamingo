@@ -32,6 +32,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const DEFAULT_PORT: u16 = 4466;
 const HISTORY: usize = 50;
 
+/// Número de una alerta, su imagen y su sonido.
+type RecentMedia = (u64, Option<String>, Option<String>);
+
 #[derive(Default)]
 struct Hub {
     clients: Mutex<Vec<Sender<String>>>,
@@ -40,9 +43,11 @@ struct Hub {
     api: Mutex<Vec<Sender<String>>>,
     /// Páginas de alertas abiertas (`/alertas/events`).
     alert_pages: Mutex<Vec<Sender<String>>>,
+    /// Vistas previas de la ventana de Alertas (`/alertas/preview-events`): sin cola ni lienzo.
+    preview_pages: Mutex<Vec<Sender<String>>>,
     alerts: Mutex<AlertsConfig>,
-    /// Sube cuando cambia la configuración: va en las direcciones de la imagen y el sonido.
-    media_version: AtomicU64,
+    /// Imagen y sonido de las últimas alertas, por su número (`/alertas/media/<n>/…`).
+    recent_media: Mutex<VecDeque<RecentMedia>>,
     next_alert_id: AtomicU64,
 }
 
@@ -97,16 +102,41 @@ impl Overlay {
         let mut cur = self.hub.alerts.lock();
         if *cur != *cfg {
             *cur = cfg.clone();
-            self.hub.media_version.fetch_add(1, Ordering::Relaxed);
         }
     }
 
     /// Lanza una alerta de ejemplo de ese tipo (sale aunque esté apagada).
     pub fn test_alert(&self, kind: AlertKind) {
+        let cfg = self.hub.alerts.lock().clone();
+        self.test_alert_with(&cfg, kind);
+    }
+
+    /// Como `test_alert`, con otra configuración (la de la ventana de Alertas, sin guardar).
+    pub fn test_alert_with(&self, cfg: &AlertsConfig, kind: AlertKind) {
         let english = crate::i18n::is_english();
-        if let Some(a) = self.hub.alerts.lock().show(&kind.sample(english), english, true) {
+        if let Some(a) = cfg.show(&kind.sample(english), english, true) {
             let _ = self.queue.send(QueueCmd::Push(a));
         }
+    }
+
+    pub fn preview_url(&self) -> String {
+        format!("http://127.0.0.1:{}/alertas?preview=1", self.port)
+    }
+
+    /// Enseña una alerta de ejemplo solo en las vistas previas (al momento, sin cola: no sale
+    /// en el lienzo ni en el directo).
+    pub fn preview_alert(&self, cfg: &AlertsConfig, kind: AlertKind) {
+        let english = crate::i18n::is_english();
+        if let Some(a) = cfg.show(&kind.sample(english), english, true) {
+            let json = register(&self.hub, &a);
+            self.hub.preview_pages.lock().retain(|c| c.send(json.clone()).is_ok());
+        }
+    }
+
+    /// Silencia (o no) las vistas previas, también lo que esté sonando.
+    pub fn preview_mute(&self, muted: bool) {
+        let json = serde_json::json!({ "mute": muted }).to_string();
+        self.hub.preview_pages.lock().retain(|c| c.send(json.clone()).is_ok());
     }
 
     /// Quita las alertas que esperan en la cola.
@@ -158,12 +188,24 @@ fn run_queue(hub: &Hub, rx: Receiver<QueueCmd>) {
         }
         let gap = Duration::from_millis(hub.alerts.lock().gap_ms.min(10_000) as u64);
         while let Some(a) = q.next_due(Instant::now(), gap) {
-            let id = hub.next_alert_id.fetch_add(1, Ordering::Relaxed) + 1;
-            let json = a.to_json(id, &hub.media_version.load(Ordering::Relaxed).to_string());
+            let json = register(hub, &a);
             log::info!("alerta {}: {}", a.kind.id(), a.parts.iter().map(|(t, _)| t.as_str()).collect::<String>());
             hub.alert_pages.lock().retain(|c| c.send(json.clone()).is_ok());
         }
     }
+}
+
+/// Le da número a una alerta, apunta su imagen y su sonido (para servirlos) y la pasa a JSON.
+fn register(hub: &Hub, a: &AlertShow) -> String {
+    let id = hub.next_alert_id.fetch_add(1, Ordering::Relaxed) + 1;
+    if a.image.is_some() || a.sound.is_some() {
+        let mut recent = hub.recent_media.lock();
+        recent.push_back((id, a.image.clone(), a.sound.clone()));
+        while recent.len() > RECENT_MEDIA {
+            recent.pop_front();
+        }
+    }
+    a.to_json(id)
 }
 
 /// Tipo de un archivo de imagen o sonido por su extensión.
@@ -188,20 +230,22 @@ fn media_type(path: &str) -> &'static str {
     }
 }
 
-/// Lo que dice la configuración para `/alertas/media/<tipo>/<image|sound>`: solo esos dos
-/// archivos por tipo, nunca una ruta que venga en la dirección.
-fn media_target(cfg: &AlertsConfig, rest: &str) -> Option<String> {
-    let (kind, what) = rest.split_once('/')?;
-    let st = cfg.style(AlertKind::from_id(kind)?);
-    let v = match what {
-        "image" => st.image.as_deref(),
-        "sound" => st.sound.as_deref(),
-        _ => None,
-    }?;
-    Some(v.trim().trim_matches('"').to_owned()).filter(|v| !v.is_empty())
-}
+/// Cuántas alertas recientes guardan su imagen y su sonido (las que la página puede pedir aún).
+const RECENT_MEDIA: usize = 32;
 
-const MEDIA_MAX: u64 = 64 * 1024 * 1024;
+/// Lo que se sirve en `/alertas/media/<n>/<image|sound>`: solo la imagen o el sonido que llevaba
+/// la alerta `n`, nunca una ruta que venga en la dirección.
+fn media_target(hub: &Hub, rest: &str) -> Option<String> {
+    let (id, what) = rest.split_once('/')?;
+    let id: u64 = id.parse().ok()?;
+    let recent = hub.recent_media.lock();
+    let (_, image, sound) = recent.iter().find(|(n, _, _)| *n == id)?;
+    match what {
+        "image" => image.clone(),
+        "sound" => sound.clone(),
+        _ => None,
+    }
+}
 
 fn serve_media(out: &mut TcpStream, target: Option<String>) -> Result<()> {
     let Some(t) = target else {
@@ -215,9 +259,9 @@ fn serve_media(out: &mut TcpStream, target: Option<String>) -> Result<()> {
         write!(out, "HTTP/1.1 302 Found\r\nLocation: {loc}\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")?;
         return Ok(());
     }
-    let path = t.strip_prefix("file:///").map(|p| p.replace('/', "\\")).unwrap_or(t);
+    let path = crate::alerts::media_path(&crate::config::config_dir(), &t).display().to_string();
     match std::fs::metadata(&path) {
-        Ok(m) if m.is_file() && m.len() <= MEDIA_MAX => {
+        Ok(m) if m.is_file() && m.len() <= crate::alerts::MEDIA_MAX => {
             let body = std::fs::read(&path)?;
             write!(out, "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: max-age=3600\r\nConnection: close\r\n\r\n", media_type(&path), body.len())?;
             out.write_all(&body)?;
@@ -304,17 +348,17 @@ fn serve(stream: TcpStream, hub: &Hub) -> Result<()> {
             write!(out, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", body.len())?;
             out.write_all(body)?;
         }
-        "/alertas/events" => {
+        "/alertas/events" | "/alertas/preview-events" => {
             // Sin historial: una alerta no debe salir dos veces al recargar la página.
             let (tx, rx) = unbounded();
-            hub.alert_pages.lock().push(tx);
+            if route == "/alertas/events" { &hub.alert_pages } else { &hub.preview_pages }.lock().push(tx);
             out.set_write_timeout(Some(Duration::from_secs(10)))?;
             write!(out, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\n: hola\n\n")?;
             out.flush()?;
             stream_events(out, rx)?;
         }
         r if r.starts_with("/alertas/media/") => {
-            let target = media_target(&hub.alerts.lock(), &r["/alertas/media/".len()..]);
+            let target = media_target(hub, &r["/alertas/media/".len()..]);
             serve_media(&mut out, target)?;
         }
         "/events" => {
@@ -474,6 +518,9 @@ const ALERTS_PAGE: &str = r##"<!doctype html>
 <script>
   const q = new URLSearchParams(location.search);
   if (q.get("pos")) document.body.className = q.get("pos");
+  // Vista previa (ventana de Alertas): sin cola, la nueva quita a la anterior, y se puede silenciar.
+  const preview = q.has("preview");
+  let muted = q.has("mute"), cur = null;
   if (q.get("size")) document.documentElement.style.setProperty("--size", q.get("size") + "px");
   // Dibujos de serie, uno por tipo (rosa con brillo blanco).
   const P = "#F8387F", W = "rgba(255,255,255,.85)";
@@ -489,8 +536,9 @@ const ALERTS_PAGE: &str = r##"<!doctype html>
   let ctx = null;
   // Campanita de serie (dos notas), con WebAudio: sin archivos.
   function chime(vol) {
-    if (vol <= 0) return;
+    if (vol <= 0 || muted) return;
     ctx = ctx || new AudioContext();
+    if (ctx.state === "suspended") ctx.resume();
     const t = ctx.currentTime;
     [[880, 0], [1318.5, .13], [1760, .26]].forEach(([f, d]) => {
       const o = ctx.createOscillator(), g = ctx.createGain();
@@ -535,13 +583,24 @@ const ALERTS_PAGE: &str = r##"<!doctype html>
     document.body.append(el);
     requestAnimationFrame(() => el.classList.add("in"));
     const vol = Math.max(0, Math.min(100, a.volume)) / 100;
-    if (a.sound) { const s = new Audio(a.sound); s.volume = vol; if (vol > 0) s.play().catch(() => {}); }
+    let audio = null;
+    if (a.sound) { audio = new Audio(a.sound); audio.volume = vol; if (vol > 0 && !muted) audio.play().catch(() => {}); }
     else chime(vol);
-    setTimeout(() => { el.classList.remove("in"); el.style.opacity = 1; el.style.transform = "none"; el.classList.add("out"); }, Math.max(1000, a.duration - 650));
-    setTimeout(() => { el.remove(); busy = false; next(); }, a.duration);
+    const t1 = setTimeout(() => { el.classList.remove("in"); el.style.opacity = 1; el.style.transform = "none"; el.classList.add("out"); }, Math.max(1000, a.duration - 650));
+    const t2 = setTimeout(() => { el.remove(); cur = null; busy = false; next(); }, a.duration);
+    cur = { el, audio, timers: [t1, t2] };
   }
-  const es = new EventSource("/alertas/events");
-  es.onmessage = e => { waiting.push(JSON.parse(e.data)); next(); };
+  function stopSound() {
+    if (cur && cur.audio) cur.audio.pause();
+    if (ctx) ctx.suspend();
+  }
+  const es = new EventSource(preview ? "/alertas/preview-events" : "/alertas/events");
+  es.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if ("mute" in m) { muted = m.mute; if (muted) stopSound(); return; }
+    if (preview && cur) { stopSound(); cur.timers.forEach(clearTimeout); cur.el.remove(); cur = null; busy = false; waiting.length = 0; }
+    waiting.push(m); next();
+  };
 </script>
 </body></html>
 "##;
@@ -645,22 +704,40 @@ mod tests {
         let second = read_until(&mut events, "Streamingo");
         assert!(t0.elapsed() >= Duration::from_millis(1900), "{:?}", t0.elapsed());
         assert!(second.contains(r#""kind":"kicks""#) && !second.contains("tacaño"), "{second}");
-        // La imagen configurada se sirve; lo que no está configurado, no.
-        let mut img = get(o.port, "/alertas/media/kicks/image?v=1");
+        // La imagen de esa alerta se sirve; lo que no llevaba imagen, no.
+        let id = |ev: &str| ev.rsplit(r#""id":"#).next().and_then(|r| r.split(',').next()).unwrap().to_owned();
+        let mut img = get(o.port, &format!("/alertas/media/{}/image", id(&second)));
         assert!(read_until(&mut img, "\r\n\r\n").starts_with("HTTP/1.1 200"));
-        let mut none = get(o.port, "/alertas/media/follow/image");
+        let mut none = get(o.port, &format!("/alertas/media/{}/image", id(&first)));
         assert!(read_until(&mut none, "\r\n").starts_with("HTTP/1.1 404"));
         let mut bad = get(o.port, "/alertas/media/kicks/..%2f..%2fwin.ini");
         assert!(read_until(&mut bad, "\r\n").starts_with("HTTP/1.1 404"));
     }
 
     #[test]
-    fn imagen_por_url_y_tipos() {
+    fn la_vista_previa_no_sale_en_el_lienzo() {
+        let o = Overlay::start(0).unwrap();
+        let mut live = get(o.port, "/alertas/events");
+        read_until(&mut live, ": hola");
+        let mut preview = get(o.port, "/alertas/preview-events");
+        read_until(&mut preview, ": hola");
         let mut cfg = AlertsConfig::default();
-        cfg.raid.sound = Some(" https://ejemplo.com/a.mp3 ".into());
-        assert_eq!(media_target(&cfg, "raid/sound").as_deref(), Some("https://ejemplo.com/a.mp3"));
-        assert_eq!(media_target(&cfg, "raid/image"), None);
-        assert_eq!(media_target(&cfg, "otro/sound"), None);
+        cfg.raid.text = Some("Vista {usuario}".into());
+        cfg.raid.enabled = false;
+        // Con cambios sin guardar y el tipo apagado: sale igual, solo en la vista previa.
+        o.preview_alert(&cfg, AlertKind::Raid);
+        assert!(read_until(&mut preview, "Vista").contains(r#""kind":"raid""#));
+        o.preview_mute(true);
+        assert!(read_until(&mut preview, "mute").contains(r#"{"mute":true}"#));
+        // Al lienzo solo llega lo que pasa por la cola.
+        o.test_alert(AlertKind::Sub);
+        let l = read_until(&mut live, "Streamingo");
+        assert!(l.contains(r#""kind":"sub""#) && !l.contains("Vista") && !l.contains("mute"), "{l}");
+        assert!(o.preview_url().ends_with("/alertas?preview=1"));
+    }
+
+    #[test]
+    fn tipos_de_archivo() {
         assert_eq!((media_type("a.GIF"), media_type("b.mp3"), media_type("c")), ("image/gif", "audio/mpeg", "application/octet-stream"));
     }
 }
