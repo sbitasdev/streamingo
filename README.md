@@ -152,8 +152,10 @@ se puede actualizar a mano con `streamingo update` (o comprobar con `streamingo 
 
 Cada versión sale de dos formas, en `dist\` y en la release de GitHub:
 - **Instalador** (`Streamingo-X.Y.Z-instalador.exe`, con [Inno Setup](https://jrsoftware.org/isinfo.php)): se instala
-  solo para el usuario, sin pedir administrador, en `%LOCALAPPDATA%\Programs\Streamingo`, con acceso en el menú Inicio
-  (y en el escritorio si se marca) y desinstalador. La configuración no se toca al desinstalar. Se hace con
+  solo para el usuario, sin pedir administrador, en `%LOCALAPPDATA%\Programs\Streamingo` (o la carpeta que elijas),
+  en español o inglés, con acceso en el menú Inicio y en el escritorio (casilla marcada por defecto) y desinstalador.
+  Al desinstalar pregunta si borrar también la configuración (por defecto no; sin ventanas, solo con
+  `/BORRARDATOS=si`). Se hace con
   `.\scripts\instalador.ps1 X.Y.Z` (necesita `winget install JRSoftware.InnoSetup`).
 - **Zip portable** (`Streamingo-X.Y.Z.zip`): se descomprime y se abre, sin instalar nada.
 

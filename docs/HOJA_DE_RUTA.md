@@ -306,7 +306,9 @@ los testers de la beta.
 
 - ✅ **Instalador (2026-12-21):** `installer\streamingo.iss` + `scripts\instalador.ps1`, que `publicar.ps1` sube a la
   release junto al zip. *Probado:* instalación silenciosa en una carpeta de pruebas y en la de por defecto
-  (`%LOCALAPPDATA%\Programs\Streamingo`), el exe instalado arranca y el desinstalador lo borra todo. Inno Setup es
+  (`%LOCALAPPDATA%\Programs\Streamingo`), el exe instalado arranca y el desinstalador lo borra todo; los datos se
+  quedan al desinstalar en silencio y se borran con `/BORRARDATOS=si` (probado con carpetas de prueba, compilando con
+  `/DPruebaDatos`). La pregunta con ventana no se ha visto en pantalla. Inno Setup es
   gratis para uso no comercial: si Streamingo pasara a venderse, habría que comprar su licencia.
 
 **Queda (cada uno, una sesión propia):**
