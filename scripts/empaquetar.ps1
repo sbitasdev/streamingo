@@ -17,10 +17,7 @@ Set-Location (Split-Path $PSScriptRoot -Parent)
 if (-not $Exe) { $Exe = Join-Path $PWD 'target\release\streamingo.exe' }
 if (-not (Test-Path $Exe)) { throw "No está ${Exe}: compila antes (cargo build --release)." }
 
-# Sin STREAMINGO_UPDATE_URL al compilar, el Streamingo del zip no sabrá dónde buscar versiones nuevas.
-if (-not $env:STREAMINGO_UPDATE_URL) {
-  Write-Warning "STREAMINGO_UPDATE_URL no estaba puesto: este zip no se actualizará solo (habrá que mandar el nuevo a mano)."
-}
+# Sin STREAMINGO_UPDATE_URL, el Streamingo del zip busca versiones nuevas en las releases de GitHub.
 
 $dist = Join-Path $PWD 'dist'
 New-Item -ItemType Directory -Force $dist | Out-Null
@@ -38,7 +35,7 @@ $archive = [IO.Compression.ZipFile]::Open($zip, 'Create')
 try {
   $level = [IO.Compression.CompressionLevel]::Optimal
   [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $Exe, 'Streamingo/streamingo.exe', $level)
-  [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $PWD 'res\beta\LEEME.txt'), 'Streamingo/LEEME.txt', $level)
+  [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $PWD 'res\portable\LEEME.txt'), 'Streamingo/LEEME.txt', $level)
   foreach ($f in 'LICENSE', 'TERMINOS.md', 'PRIVACIDAD.md') {
     [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $PWD $f), "Streamingo/$f", $level)
   }

@@ -9,10 +9,10 @@
 //!   `streamingo.old.exe` mientras se compila el nuevo (y se borra en el siguiente arranque).
 //!   Si la compilación falla, se devuelve a su sitio.
 //!
-//! Canal de binarios (para quien no tiene git ni cargo): si Streamingo no está en su repositorio y
-//! se compiló con `STREAMINGO_UPDATE_URL` (o la variable existe al ejecutarlo), esa dirección es un
-//! `latest.json` como `{"version":"1.7.0","url":"https://…/streamingo-1.7.0.exe","sha256":"…"}`
-//! (lo deja `scripts\publicar.ps1` en `dist\`). Se descarga el .exe, se comprueba su SHA-256 y
+//! Canal de binarios (el instalador y la portable): si Streamingo no está en su repositorio, mira
+//! el `latest.json` de la última release de GitHub (`DEFAULT_MANIFEST`, o `STREAMINGO_UPDATE_URL`
+//! al compilar o al ejecutar), un `latest.json` como `{"version":"1.7.0","url":"https://…/streamingo-1.7.0.exe","sha256":"…"}`
+//! (lo sube `scripts\publicar.ps1` a la release). Se descarga el .exe, se comprueba su SHA-256 y
 //! se cambia por el actual con el mismo truco del renombrado.
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -73,9 +73,15 @@ pub enum Channel {
     Binary(String),
 }
 
-/// La dirección del `latest.json`: la variable de entorno manda sobre la de compilación.
+/// Dónde están las versiones publicadas: el `latest.json` de la última release de GitHub
+/// (lo sube `scripts\publicar.ps1`; GitHub redirige `latest/download` a la más nueva).
+pub const DEFAULT_MANIFEST: &str = "https://github.com/sbitasdev/streamingo/releases/latest/download/latest.json";
+
+/// La dirección del `latest.json`: la variable de entorno manda sobre la de compilación, y
+/// sin ninguna, las releases de GitHub. `STREAMINGO_UPDATE_URL=no` lo apaga.
 fn manifest_url() -> Option<String> {
-    std::env::var("STREAMINGO_UPDATE_URL").ok().or_else(|| option_env!("STREAMINGO_UPDATE_URL").map(str::to_owned)).filter(|u| !u.trim().is_empty())
+    let url = std::env::var("STREAMINGO_UPDATE_URL").ok().or_else(|| option_env!("STREAMINGO_UPDATE_URL").map(str::to_owned)).unwrap_or_else(|| DEFAULT_MANIFEST.to_owned());
+    Some(url).filter(|u| !u.trim().is_empty() && u.trim() != "no")
 }
 
 /// None = este Streamingo no sabe actualizarse (ni repositorio ni dirección de binarios).

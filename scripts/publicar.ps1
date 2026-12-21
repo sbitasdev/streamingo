@@ -37,7 +37,9 @@ New-Item -ItemType Directory -Force $dist | Out-Null
 $bin = Join-Path $dist "streamingo-$Version.exe"
 Copy-Item "$PWD\target\release\streamingo.exe" $bin -Force
 $sha = (Get-FileHash $bin -Algorithm SHA256).Hash.ToLower()
-$base = if ($env:STREAMINGO_DIST_BASE) { $env:STREAMINGO_DIST_BASE.TrimEnd('/') } else { 'RELLENAR' }
+# Por defecto, la propia release de GitHub de esta versión (los Streamingo instalados miran
+# releases/latest/download/latest.json, ver update.rs).
+$base = if ($env:STREAMINGO_DIST_BASE) { $env:STREAMINGO_DIST_BASE.TrimEnd('/') } else { "https://github.com/sbitasdev/streamingo/releases/download/v$Version" }
 $manifest = [ordered]@{ version = $Version; url = "$base/streamingo-$Version.exe"; sha256 = $sha } | ConvertTo-Json
 [IO.File]::WriteAllText((Join-Path $dist 'latest.json'), $manifest, $utf8)
 # Y el zip portable (streamingo.exe + LEEME.txt + textos legales) y el instalador.
@@ -63,4 +65,4 @@ if ($gh) {
   Write-Warning "No está gh (GitHub CLI): sube $zip a una release de GitHub a mano."
 }
 Write-Host "Publicada v$Version. Los Streamingo instalados la verán en unos minutos (o con: streamingo update)."
-Write-Host "Binario en $bin (SHA-256 $sha), dist\latest.json y dist\Streamingo-$Version.zip: súbelos donde apunte STREAMINGO_UPDATE_URL."
+Write-Host "En la release v$Version: instalador, zip, $bin (SHA-256 $sha) y latest.json, que es lo que miran los Streamingo instalados."

@@ -1,23 +1,26 @@
-Streamingo (beta)
-============
+Streamingo
+==========
 
-Gracias por probar Streamingo. Es un programa para emitir en directo (Twitch, Kick, YouTube…)
-y grabar, pensado para gastar poco: no se instala nada.
+Gracias por elegir Streamingo, la app de directo gratuita para Windows: emite a Twitch,
+Kick, YouTube y más a la vez, graba, guarda tus mejores momentos y trae tu chat y tus
+alertas de serie. Esta es la versión portable: no se instala nada.
 
 EMPEZAR
 1. Descomprime el zip en una carpeta tuya (por ejemplo Documentos\Streamingo). No lo abras
    desde dentro del zip.
-2. Abre streamingo.exe. La primera vez Windows puede avisar de «editor desconocido»
-   (la beta aún no va firmada): pulsa «Más información» y luego «Ejecutar de todas formas».
+2. Abre streamingo.exe. Si Windows avisa de «editor desconocido», pulsa «Más información»
+   y luego «Ejecutar de todas formas».
 3. Sale la ventana «Primeros pasos»: elige dónde emites, pega tu clave de emisión,
-   el micro, la pantalla y la calidad. Si tienes OBS, puedes traer tus escenas tal cual.
+   el micro, la pantalla y la calidad. Si vienes de OBS, puedes traer tus escenas tal cual.
 4. Si emites en Twitch, acepta la «prueba de conexión»: son 15 segundos en modo prueba
    (no sales en directo) y te dice si tu subida aguanta la calidad elegida.
 
+¿Prefieres instalarlo? En la página de descargas también está el instalador, con acceso en
+el menú Inicio y desinstalador: https://github.com/sbitasdev/streamingo/releases/latest
+
 QUÉ HACE FALTA
 - Windows 10 u 11 de 64 bits (no las ediciones «N» sin el paquete multimedia).
-- Una gráfica con codificador de vídeo por hardware: NVIDIA, AMD o Intel de los
-  últimos 10 años. Si Streamingo dice que no encuentra codificador, cuéntanoslo.
+- Una gráfica con codificador de vídeo: NVIDIA, AMD o Intel de los últimos años.
 - Las fuentes web (alertas, chat en pantalla) usan WebView2, que ya viene con Windows 11
   y con Windows 10 actualizado.
 
@@ -27,19 +30,19 @@ TUS DATOS
   y nunca se muestran ni se envían a ningún sitio que no sea tu plataforma.
 - Nada se manda a nadie sin que tú lo hagas: no hay telemetría.
 
-SI ALGO VA MAL (lo que más nos ayuda)
-Al terminar cada emisión, Streamingo guarda un informe de la sesión (fps, cortes, frames
-perdidos, uso de la gráfica y la memoria). La barra de estado dice dónde, y están todos en:
-    %LOCALAPPDATA%\Streamingo\informes
-El registro detallado está en:
-    %LOCALAPPDATA%\Streamingo\logs\streamingo.log
-Mándanos el informe de la sesión que falló (y el registro, si puedes) y cuéntanos qué
-estabas haciendo. Pega esas rutas en la barra de direcciones del Explorador para abrirlas.
-
 ACTUALIZAR
-Te avisaremos cuando haya versión nueva. Descarga su zip de la página de Releases del
-repositorio de Streamingo en GitHub (con tu cuenta), cierra Streamingo y sustituye streamingo.exe por el
-nuevo. Tu configuración, escenas y claves se conservan: no están en esta carpeta.
+Streamingo mira solo si hay versión nueva y te ofrece actualizarse con un botón junto a la
+barra de estado (nunca mientras emites o grabas). Tu configuración, escenas y claves se
+conservan: no están en esta carpeta.
+
+SI ALGO VA MAL
+Al terminar cada emisión, Streamingo guarda un informe de la sesión (fps, cortes, frames
+perdidos, uso de la gráfica y la memoria) en:
+    %LOCALAPPDATA%\Streamingo\informes
+y el registro detallado en:
+    %LOCALAPPDATA%\Streamingo\logs\streamingo.log
+Pega esas rutas en la barra de direcciones del Explorador para abrirlas. Cuéntanos el
+problema, con el informe si puedes, en https://github.com/sbitasdev/streamingo/issues
 
 LICENCIA
 Streamingo es software libre y gratuito (GNU GPL v3 o posterior, en LICENSE): puedes usarlo,
