@@ -168,3 +168,14 @@ cargo test                                    # 70 tests (RTMP, FLV, MP4, compos
 
 - Juegos en pantalla completa exclusiva: la captura de Windows no los ve (OBS se inyecta en el juego para eso); LoL en
   «sin bordes» sí.
+
+## Licencia
+
+NoOBS es software libre con licencia [GNU GPL v3 o posterior](LICENSE): úsalo gratis, cópialo y modifícalo,
+pero si repartes tu versión tiene que decir que viene de NoOBS, marcar lo cambiado y publicarse con la misma
+licencia y su código. Sin garantía. Ver también los [términos de uso](TERMINOS.md) y la
+[política de privacidad](PRIVACIDAD.md) (NoOBS no recoge datos). Las bibliotecas que usa conservan sus
+licencias: `python scripts/avisos.py` genera `AVISOS-TERCEROS.txt`, que va en el zip, y `cargo deny check`
+(también en la CI) comprueba que todas sean compatibles.
+
+NoOBS no está afiliado al OBS Project, Twitch, Kick ni YouTube.

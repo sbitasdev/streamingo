@@ -28,6 +28,7 @@ mod flv;
 mod gpu;
 mod headless;
 mod hotkeys;
+mod legal;
 mod logging;
 mod lut;
 mod obs_import;

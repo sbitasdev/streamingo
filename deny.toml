@@ -1,0 +1,34 @@
+# cargo deny check: licencias compatibles con la GPLv3, avisos de seguridad de RustSec y
+# dependencias solo de crates.io. Lo pasa la CI en cada push.
+
+[graph]
+targets = ["x86_64-pc-windows-msvc"]
+
+[advisories]
+# Vulnerabilidades y crates sin mantener: fallan la comprobación.
+version = 2
+
+[licenses]
+version = 2
+# Permisivas y compatibles con la GPLv3. Si una dependencia nueva trae otra, hay que mirarla.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.9
+
+[licenses.private]
+# NoOBS mismo (GPL-3.0-or-later) no se publica en crates.io.
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

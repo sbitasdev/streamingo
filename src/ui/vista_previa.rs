@@ -322,6 +322,7 @@ const MENU_PROJECTOR_CLOSE: u32 = 4101;
 const MENU_SCREENSHOT: u32 = 4102;
 const MENU_SCREENSHOT_HOTKEY: u32 = 4103;
 const MENU_STATS: u32 = 4104;
+const MENU_ABOUT: u32 = 4106;
 const MENU_MULTIVIEW: u32 = 4105;
 
 impl App {
@@ -356,6 +357,8 @@ impl App {
             let sub = CreatePopupMenu().unwrap_or_default();
             self.add_panel_items(sub, None);
             menu_sub(menu, sub, "Paneles");
+            menu_sep(menu);
+            menu_add(menu, MENU_ABOUT, "Acerca de NoOBS…", true);
             popup(self.hwnd, menu, at)
         };
         if self.on_panel_cmd(cmd, None) {
@@ -373,6 +376,9 @@ impl App {
             MENU_MULTIVIEW => self.open_projector(None, true),
             MENU_SCREENSHOT => self.save_screenshot(),
             MENU_STATS => self.open_stats(),
+            MENU_ABOUT => unsafe {
+                MessageBoxW(Some(self.hwnd), &wide(&crate::legal::about()), w!("Acerca de NoOBS"), MB_OK | MB_ICONINFORMATION);
+            },
             MENU_SCREENSHOT_HOTKEY => {
                 if let Err(e) = self.ask_hotkey(crate::hotkeys::HotkeyAction::Screenshot) {
                     message_box(self.hwnd, &format!("{e:#}"));

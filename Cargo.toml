@@ -3,6 +3,8 @@ name = "noobs"
 version = "1.6.1"
 edition = "2024"
 description = "App de directo nativa para Windows: captura, composición y multistream en la GPU."
+license = "GPL-3.0-or-later"
+repository = "https://github.com/sbitasdev/noobs"
 publish = false
 
 [dependencies]

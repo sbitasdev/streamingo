@@ -40,3 +40,10 @@ ACTUALIZAR
 Te avisaremos cuando haya versión nueva. Descarga su zip de la página de Releases del
 repositorio de NoOBS en GitHub (con tu cuenta), cierra NoOBS y sustituye noobs.exe por el
 nuevo. Tu configuración, escenas y claves se conservan: no están en esta carpeta.
+
+LICENCIA
+NoOBS es software libre y gratuito (GNU GPL v3 o posterior, en LICENSE): puedes usarlo,
+copiarlo y modificarlo; si repartes tu versión, di que viene de NoOBS y publícala con la
+misma licencia. Va sin garantía. TERMINOS.md y PRIVACIDAD.md tienen los términos de uso y
+la privacidad; AVISOS-TERCEROS.txt, las licencias de las bibliotecas que usa. También en
+NoOBS: clic derecho en la vista previa → «Acerca de NoOBS…».
