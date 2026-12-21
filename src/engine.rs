@@ -429,6 +429,11 @@ impl Engine {
         self.inner.config.read().clone()
     }
 
+    /// Solo las alertas (la interfaz las mira en cada vuelta: no copia toda la configuración).
+    pub fn alerts_config(&self) -> crate::alerts::AlertsConfig {
+        self.inner.config.read().alerts.clone()
+    }
+
     pub fn canvas(&self) -> ID3D11Texture2D {
         self.inner.compositor.lock().canvas.clone()
     }

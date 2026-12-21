@@ -31,6 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, w};
 
 mod actualizacion;
+mod alertas;
 mod asistente;
 mod atajos;
 mod chat;
@@ -654,6 +655,7 @@ impl App {
             let pos = ((db + 60.0) / 60.0 * 1000.0).clamp(0.0, 1000.0) as usize;
             theme::set_meter(item(self.hwnd, ID_AUDIO_METER + i as i32), pos);
         }
+        self.sync_alerts();
         self.pump_chat();
         while let Ok((name, css)) = self.css_done.1.try_recv() {
             let css = css.trim().to_owned();

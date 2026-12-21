@@ -97,7 +97,9 @@ siguen funcionando: Streamingo habla obs-websocket.
 ### 💬 Tu comunidad, en el centro
 - **Chat de Twitch y Kick juntos** en un panel, y escribe en los dos a la vez.
 - **Chat en pantalla** propio con **emotes** de Twitch, Kick, 7TV y BetterTTV.
-- **Alertas** de seguidores, subs, bits, raids y Kicks, compatibles con las de Social Stream Ninja.
+- **Alertas propias en pantalla** de seguidores, subs, resubs, subs regaladas, bits, raids y Kicks: bonitas sin
+  configurar nada, con tu texto, tu GIF y tu sonido si quieres, y en cola para que no se pisen. Sin StreamElements,
+  Streamlabs ni Social Stream Ninja (y compatibles con las alertas hechas para SSN).
 
 </td>
 <td valign="top">

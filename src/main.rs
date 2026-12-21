@@ -6,6 +6,7 @@
 
 mod aac;
 mod abr;
+mod alerts;
 mod amf;
 mod audio;
 mod audio_fx;

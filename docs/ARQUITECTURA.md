@@ -53,7 +53,7 @@ DPAPI (`CryptProtectData`) en `%APPDATA%\Streamingo\secrets.bin`. Nunca se escri
 Estado a 2026-12-10: H0–H6 hechos. El chat se muestra en un panel de la interfaz (Twitch IRC y Kick por Pusher);
 el chat en pantalla sigue siendo el de SSN como fuente web. Añadidos fuera de plan: editor de escenas, fuentes y
 mezclador con clic derecho (`editor.rs`), bitrate adaptativo (`abr.rs`), micro concreto, filtros y croma en el
-shader, chat en pantalla propio (`overlay.rs`, `emotes.rs`), atajos globales (`hotkeys.rs`), repetición instantánea,
+shader, chat y alertas en pantalla propios (`overlay.rs`, `alerts.rs`, `emotes.rs`), atajos globales (`hotkeys.rs`), repetición instantánea,
 fundido entre escenas, limitador y autoactualización con git (`update.rs`, `scripts/publicar.ps1`). Las fuentes web se resolvieron como estaba previsto (Visual de composición + WGC).
 Desviaciones: la interfaz es Win32 nativa en vez de paneles WebView2, por ligereza; el importador de OBS se adelantó.
 

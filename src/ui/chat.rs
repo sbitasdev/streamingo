@@ -14,6 +14,7 @@ const MENU_CHAT_TO_BOTH: u32 = 3307;
 const MENU_CHAT_TO_TWITCH: u32 = 3308;
 const MENU_CHAT_TO_KICK: u32 = 3309;
 const MENU_CHAT_APPS: u32 = 3310;
+const MENU_CHAT_ALERTS: u32 = 3311;
 
 /// Nombre de canal a partir de lo que escribe el usuario: «sbitas», «@Sbitas» o la dirección
 /// entera (twitch.tv/sbitas, https://kick.com/sbitas). Vacío = quitar el canal.
@@ -146,6 +147,8 @@ impl App {
             menu_sub(menu, to, "Escribir en");
             menu_add(menu, MENU_CHAT_APPS, "Cambiar las aplicaciones de Twitch y Kick…", true);
             menu_sep(menu);
+            menu_add(menu, MENU_CHAT_ALERTS, "Alertas en pantalla…", true);
+            menu_sep(menu);
             menu_add(menu, MENU_CHAT_CLEAR, "Vaciar el chat", true);
             popup(self.hwnd, menu, at)
         };
@@ -153,6 +156,7 @@ impl App {
             MENU_CHAT_LOGIN_TWITCH => return self.login_chat(crate::chat::Platform::Twitch, false),
             MENU_CHAT_LOGIN_KICK => return self.login_chat(crate::chat::Platform::Kick, false),
             MENU_CHAT_APPS => return self.chat_apps(),
+            MENU_CHAT_ALERTS => return self.alerts_menu(at),
             MENU_CHAT_LOGOUT_TWITCH => return self.chat_out.send(crate::chat_send::Command::Logout(crate::chat::Platform::Twitch)),
             MENU_CHAT_LOGOUT_KICK => return self.chat_out.send(crate::chat_send::Command::Logout(crate::chat::Platform::Kick)),
             MENU_CHAT_TO_BOTH | MENU_CHAT_TO_TWITCH | MENU_CHAT_TO_KICK => {

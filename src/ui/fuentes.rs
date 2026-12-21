@@ -23,6 +23,8 @@ const MENU_CROP: u32 = 1509;
 const MENU_CSS: u32 = 1510;
 const MENU_SHUTDOWN: u32 = 1511;
 const MENU_CHAT_OVERLAY: u32 = 1303;
+const MENU_ALERTS_OVERLAY: u32 = 1307;
+const MENU_ALERTS: u32 = 1547;
 const MENU_TEXT: u32 = 1304;
 const MENU_MEDIA: u32 = 1305;
 const MENU_MEDIA_LOOP: u32 = 1540;
@@ -176,6 +178,7 @@ impl App {
             menu_sub(add, nest, "Escena");
             menu_add(add, MENU_WEB, "Página web (overlay)…", true);
             menu_add(add, MENU_CHAT_OVERLAY, "Chat en pantalla (Twitch + Kick)", self.overlay.is_some());
+            menu_add(add, MENU_ALERTS_OVERLAY, "Alertas en pantalla (Twitch + Kick)", self.overlay.is_some());
             if !existing.is_empty() {
                 menu_sep(add);
                 let ex = CreatePopupMenu().unwrap_or_default();
@@ -252,7 +255,10 @@ impl App {
                     menu_sub(menu, tm, "Texto");
                 }
                 menu_add(menu, MENU_RENAME, "Renombrar…", has);
-                if let Some(SourceKind::Web { shutdown, .. }) = &kind {
+                if let Some(SourceKind::Web { shutdown, url, .. }) = &kind {
+                    if url.contains("/alertas") && url.contains("127.0.0.1") {
+                        menu_add(menu, MENU_ALERTS, "Alertas…", true);
+                    }
                     menu_add(menu, MENU_CSS, "CSS personalizado…", true);
                     menu_add(menu, MENU_SHUTDOWN, "Apagar cuando no se ve (ahorra memoria)", true);
                     if *shutdown {
@@ -475,6 +481,8 @@ impl App {
                     let kind = SourceKind::Web { url: url.clone(), width: canvas.0, height: canvas.1, css: None, shutdown: false };
                     add_new(self, SourceConfig { name: web_name(&url), kind, delay_ms: 0 }, (0.0, 0.0, canvas.0 as f32, canvas.1 as f32))?;
                 }
+                MENU_ALERTS_OVERLAY => self.add_alerts_source()?,
+                MENU_ALERTS => self.alerts_menu(at),
                 MENU_CHAT_OVERLAY => {
                     let url = format!("{}?max=12&fade=60", self.overlay.as_ref().unwrap().url());
                     // Columna a la derecha, como suele ir el chat; mensajes de abajo arriba.

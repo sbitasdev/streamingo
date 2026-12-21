@@ -110,6 +110,25 @@ Diseño en [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md); lo hecho y lo que queda
   `ws://127.0.0.1:4466/api` con los mismos campos que la API de SSN (`type`, `chatname`, `chatmessage`, `event`,
   `meta`…). Basta cambiar la dirección del WebSocket en alertas, metas o bots de comandos hechos para SSN. Los
   seguidores de Twitch necesitan haber iniciado sesión de Twitch en el chat (permiso `moderator:read:followers`).
+- **Alertas propias en pantalla** (Fuentes → Añadir → **Alertas en pantalla**): una fuente web transparente del
+  tamaño del lienzo, `http://127.0.0.1:4466/alertas` (`?pos=top|center|bottom&size=46`). Cada alerta entra con una
+  animación, se queda su duración y sale; las que llegan a la vez esperan en una **cola** (en `alerts.rs`, en el
+  propio Streamingo) con una pausa entre una y otra, así nunca se pisan. De serie llevan un dibujo por tipo, una
+  campanita hecha con WebAudio y los colores de la app (rosa `#F8387F` y azul marino `#131F38`), con el texto en el
+  idioma de la app. Se cambian sin tocar JSON desde el menú **Alertas en pantalla…** (clic derecho en el chat, o
+  **Alertas…** en la fuente): por tipo, activada o no, **Probar alerta**, texto con huecos (`{usuario}`, `{meses}`,
+  `{cantidad}`, `{espectadores}`, `{mensaje}`, `{plataforma}`; también en inglés: `{user}`, `{months}`…), imagen o
+  GIF (archivo o dirección), sonido, volumen, duración y mínimo de bits, Kicks, espectadores o subs regaladas. Se
+  guarda en `config.json`, en `"alerts"`:
+
+  ```json
+  "alerts": { "bits": { "min_amount": 100, "text": "¡{usuario} suelta {cantidad} bits!", "image": "C:\\gifs\\bits.gif",
+                        "sound": "C:\\sonidos\\caja.mp3", "volume": 60, "duration_ms": 7000 },
+              "follow": { "enabled": false }, "gap_ms": 800 }
+  ```
+
+  La imagen y el sonido se sirven en `/alertas/media/<tipo>/<image|sound>` (solo los de la configuración).
+  `streamingo run --alertas-demo` lanza una alerta de prueba de cada tipo, seguidas, para verlas en el lienzo.
 - Solo vuelve a dibujar el lienzo cuando cambia algo.
 
 ## Consumo medido
@@ -169,7 +188,7 @@ Cada versión sale de dos formas, en `dist\` y en la release de GitHub:
 ```powershell
 streamingo                                         # la aplicación
 streamingo import-obs [--coleccion X] [--perfil Y] [--salida archivo] [--claves]
-streamingo run --config escena.json --secs 10 --snapshot lienzo.png --record [--rtmp url] [--ws] [--switch escena] [--replay] [--chat-demo]
+streamingo run --config escena.json --secs 10 --snapshot lienzo.png --record [--rtmp url] [--ws] [--switch escena] [--replay] [--chat-demo] [--alertas-demo]
 streamingo selftest --secs 10 --flv prueba.flv --mic --app Discord.exe
 streamingo sink --port 1935 --dir carpeta [--kbps 3000]   # receptor RTMP local (con subida lenta simulada)
 streamingo devices                                 # cámaras, monitores y micros

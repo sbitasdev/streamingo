@@ -11,8 +11,13 @@
 //!   `chatmessage`, `event`, `meta`…). Las alertas, metas y comandos del kit se conectan aquí
 //!   en vez de a SSN. No repite lo anterior al conectarse (una alerta no debe salir dos veces).
 //!
+//! - `/alertas`: las alertas propias en pantalla (ver `alerts.rs`), con `/alertas/events` (las
+//!   alertas en directo, de una en una y sin pisarse) y `/alertas/media/<tipo>/<image|sound>`
+//!   (la imagen y el sonido de cada tipo, tal como dice la configuración).
+//!
 //! Solo escucha en 127.0.0.1: no se ve desde fuera del PC.
 
+use crate::alerts::{AlertData, AlertKind, AlertQueue, AlertShow, AlertsConfig};
 use crate::chat::{ChatEvent, Platform};
 use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
@@ -21,7 +26,8 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_PORT: u16 = 4466;
 const HISTORY: usize = 50;
@@ -32,12 +38,25 @@ struct Hub {
     history: Mutex<VecDeque<String>>,
     /// Conexiones a `/api` (formato de SSN).
     api: Mutex<Vec<Sender<String>>>,
+    /// Páginas de alertas abiertas (`/alertas/events`).
+    alert_pages: Mutex<Vec<Sender<String>>>,
+    alerts: Mutex<AlertsConfig>,
+    /// Sube cuando cambia la configuración: va en las direcciones de la imagen y el sonido.
+    media_version: AtomicU64,
+    next_alert_id: AtomicU64,
 }
 
 #[derive(Clone)]
 pub struct Overlay {
     hub: Arc<Hub>,
     pub port: u16,
+    /// A la cola de alertas (la lleva su propio hilo).
+    queue: Sender<QueueCmd>,
+}
+
+enum QueueCmd {
+    Push(AlertShow),
+    Clear,
 }
 
 impl Overlay {
@@ -58,19 +77,54 @@ impl Overlay {
                 });
             }
         })?;
-        log::info!("chat en pantalla en http://127.0.0.1:{port}/chat");
-        Ok(Self { hub, port })
+        let (queue, rx) = unbounded();
+        let h = hub.clone();
+        std::thread::Builder::new().name("alertas".into()).spawn(move || run_queue(&h, rx))?;
+        log::info!("chat en pantalla en http://127.0.0.1:{port}/chat y alertas en /alertas");
+        Ok(Self { hub, port, queue })
     }
 
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}/chat", self.port)
     }
 
+    pub fn alerts_url(&self) -> String {
+        format!("http://127.0.0.1:{}/alertas", self.port)
+    }
+
+    /// La configuración de las alertas (al arrancar y cada vez que cambia).
+    pub fn set_alerts(&self, cfg: &AlertsConfig) {
+        let mut cur = self.hub.alerts.lock();
+        if *cur != *cfg {
+            *cur = cfg.clone();
+            self.hub.media_version.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Lanza una alerta de ejemplo de ese tipo (sale aunque esté apagada).
+    pub fn test_alert(&self, kind: AlertKind) {
+        let english = crate::i18n::is_english();
+        if let Some(a) = self.hub.alerts.lock().show(&kind.sample(english), english, true) {
+            let _ = self.queue.send(QueueCmd::Push(a));
+        }
+    }
+
+    /// Quita las alertas que esperan en la cola.
+    pub fn clear_alerts(&self) {
+        let _ = self.queue.send(QueueCmd::Clear);
+    }
+
     /// Reparte un mensaje a todas las páginas abiertas (los avisos de estado no se muestran)
-    /// y, con las alertas, a las conexiones de `/api`.
+    /// y, con las alertas, a las conexiones de `/api` y a la cola de las alertas propias.
     pub fn publish(&self, ev: &ChatEvent) {
         if let Some(json) = ssn_json(ev) {
             self.hub.api.lock().retain(|c| c.send(json.clone()).is_ok());
+        }
+        if let Some(d) = AlertData::from_event(ev) {
+            let english = crate::i18n::is_english();
+            if let Some(a) = self.hub.alerts.lock().show(&d, english, false) {
+                let _ = self.queue.send(QueueCmd::Push(a));
+            }
         }
         let ChatEvent::Message { platform, user, color, text, emotes } = ev else { return };
         let e: Vec<_> = emotes.iter().map(|e| serde_json::json!([e.start, e.end, e.url])).collect();
@@ -85,6 +139,95 @@ impl Overlay {
         }
         self.hub.clients.lock().retain(|c| c.send(json.clone()).is_ok());
     }
+}
+
+/// El hilo de la cola: saca cada alerta cuando le toca y la manda a las páginas abiertas.
+fn run_queue(hub: &Hub, rx: Receiver<QueueCmd>) {
+    let mut q = AlertQueue::default();
+    loop {
+        let wait = q.wait(Instant::now()).unwrap_or(Duration::from_secs(1));
+        match rx.recv_timeout(wait) {
+            Ok(QueueCmd::Push(a)) => {
+                if !q.push(a) {
+                    log::warn!("alertas: la cola está llena; se tira una");
+                }
+            }
+            Ok(QueueCmd::Clear) => q.clear(),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        let gap = Duration::from_millis(hub.alerts.lock().gap_ms.min(10_000) as u64);
+        while let Some(a) = q.next_due(Instant::now(), gap) {
+            let id = hub.next_alert_id.fetch_add(1, Ordering::Relaxed) + 1;
+            let json = a.to_json(id, &hub.media_version.load(Ordering::Relaxed).to_string());
+            log::info!("alerta {}: {}", a.kind.id(), a.parts.iter().map(|(t, _)| t.as_str()).collect::<String>());
+            hub.alert_pages.lock().retain(|c| c.send(json.clone()).is_ok());
+        }
+    }
+}
+
+/// Tipo de un archivo de imagen o sonido por su extensión.
+fn media_type(path: &str) -> &'static str {
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "gif" => "image/gif",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "apng" => "image/apng",
+        "webm" => "video/webm",
+        "mp4" => "video/mp4",
+        "mp3" => "audio/mpeg",
+        "ogg" | "oga" => "audio/ogg",
+        "wav" => "audio/wav",
+        "m4a" | "aac" => "audio/aac",
+        "flac" => "audio/flac",
+        "opus" => "audio/opus",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Lo que dice la configuración para `/alertas/media/<tipo>/<image|sound>`: solo esos dos
+/// archivos por tipo, nunca una ruta que venga en la dirección.
+fn media_target(cfg: &AlertsConfig, rest: &str) -> Option<String> {
+    let (kind, what) = rest.split_once('/')?;
+    let st = cfg.style(AlertKind::from_id(kind)?);
+    let v = match what {
+        "image" => st.image.as_deref(),
+        "sound" => st.sound.as_deref(),
+        _ => None,
+    }?;
+    Some(v.trim().trim_matches('"').to_owned()).filter(|v| !v.is_empty())
+}
+
+const MEDIA_MAX: u64 = 64 * 1024 * 1024;
+
+fn serve_media(out: &mut TcpStream, target: Option<String>) -> Result<()> {
+    let Some(t) = target else {
+        write!(out, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
+        return Ok(());
+    };
+    let lower = t.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        // Sin saltos de línea: no se puede colar otra cabecera.
+        let loc: String = t.chars().filter(|c| !c.is_control()).collect();
+        write!(out, "HTTP/1.1 302 Found\r\nLocation: {loc}\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")?;
+        return Ok(());
+    }
+    let path = t.strip_prefix("file:///").map(|p| p.replace('/', "\\")).unwrap_or(t);
+    match std::fs::metadata(&path) {
+        Ok(m) if m.is_file() && m.len() <= MEDIA_MAX => {
+            let body = std::fs::read(&path)?;
+            write!(out, "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: max-age=3600\r\nConnection: close\r\n\r\n", media_type(&path), body.len())?;
+            out.write_all(&body)?;
+        }
+        _ => {
+            log::warn!("alertas: no se puede leer «{path}»");
+            write!(out, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
+        }
+    }
+    Ok(())
 }
 
 fn platform_name(p: Platform) -> &'static str {
@@ -155,6 +298,24 @@ fn serve(stream: TcpStream, hub: &Hub) -> Result<()> {
             let body = PAGE.as_bytes();
             write!(out, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", body.len())?;
             out.write_all(body)?;
+        }
+        "/alertas" => {
+            let body = ALERTS_PAGE.as_bytes();
+            write!(out, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", body.len())?;
+            out.write_all(body)?;
+        }
+        "/alertas/events" => {
+            // Sin historial: una alerta no debe salir dos veces al recargar la página.
+            let (tx, rx) = unbounded();
+            hub.alert_pages.lock().push(tx);
+            out.set_write_timeout(Some(Duration::from_secs(10)))?;
+            write!(out, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\n: hola\n\n")?;
+            out.flush()?;
+            stream_events(out, rx)?;
+        }
+        r if r.starts_with("/alertas/media/") => {
+            let target = media_target(&hub.alerts.lock(), &r["/alertas/media/".len()..]);
+            serve_media(&mut out, target)?;
         }
         "/events" => {
             let (tx, rx) = unbounded();
@@ -275,6 +436,116 @@ const PAGE: &str = r##"<!doctype html>
 </body></html>
 "##;
 
+/// La página de las alertas: fondo transparente, una tarjeta azul marino y rosa (los colores de
+/// la app) que entra, se queda su duración y sale. `?pos=top|center|bottom&size=PX`.
+const ALERTS_PAGE: &str = r##"<!doctype html>
+<html><head><meta charset="utf-8"><title>Alertas Streamingo</title>
+<style>
+  :root { --pink: #F8387F; --navy: #131F38; --size: 46px; }
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  body { display: flex; justify-content: center; align-items: flex-start; padding-top: 6vh; box-sizing: border-box;
+         font: 800 var(--size)/1.15 "Segoe UI", system-ui, sans-serif; color: #fff; }
+  body.center { align-items: center; padding-top: 0; }
+  body.bottom { align-items: flex-end; padding: 0 0 6vh; }
+  .a { position: relative; display: flex; flex-direction: column; align-items: center; text-align: center; max-width: 80vw;
+       opacity: 0; transform: translateY(-40px) scale(.6); }
+  .a.in { animation: entra .75s cubic-bezier(.2, 1.4, .4, 1) forwards; }
+  .a.out { animation: sale .6s ease-in forwards; }
+  @keyframes entra { from { opacity: 0; transform: translateY(-40px) scale(.6); } to { opacity: 1; transform: none; } }
+  @keyframes sale { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(-30px) scale(.9); } }
+  .pic { max-width: 46vw; max-height: 42vh; margin-bottom: -.35em; position: relative; z-index: 1;
+         filter: drop-shadow(0 6px 18px rgba(0,0,0,.45)); }
+  .icon { width: 2.6em; height: 2.6em; margin-bottom: -.55em; position: relative; z-index: 1;
+          filter: drop-shadow(0 4px 14px rgba(248,56,127,.65)); animation: late 1.2s ease-in-out .7s infinite alternate; }
+  @keyframes late { to { transform: scale(1.08) rotate(-4deg); } }
+  .card { position: relative; overflow: hidden; background: linear-gradient(160deg, #1b2b4d, var(--navy) 65%); border-radius: .5em;
+          padding: .75em 1.1em .6em; border: .08em solid var(--pink);
+          box-shadow: 0 0 0 .08em rgba(248,56,127,.25), 0 .3em 1.2em rgba(248,56,127,.45), 0 .5em 1.5em rgba(0,0,0,.5); }
+  .card::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 35%, rgba(255,255,255,.22) 50%, transparent 65%);
+                 transform: translateX(-120%); animation: brillo 1.4s ease-out .5s 1 forwards; }
+  @keyframes brillo { to { transform: translateX(120%); } }
+  .t { text-shadow: 0 2px 6px rgba(0,0,0,.5); overflow-wrap: anywhere; }
+  .v { color: var(--pink); }
+  .m { margin-top: .35em; font-size: .5em; font-weight: 600; color: #dfe6f5; overflow-wrap: anywhere; }
+  .p { position: absolute; top: .45em; right: .55em; width: .28em; height: .28em; border-radius: 50%; }
+  .twitch .p { background: #9146ff; }
+  .kick .p { background: #53fc18; }
+</style></head><body>
+<script>
+  const q = new URLSearchParams(location.search);
+  if (q.get("pos")) document.body.className = q.get("pos");
+  if (q.get("size")) document.documentElement.style.setProperty("--size", q.get("size") + "px");
+  // Dibujos de serie, uno por tipo (rosa con brillo blanco).
+  const P = "#F8387F", W = "rgba(255,255,255,.85)";
+  const ICONS = {
+    follow: `<path fill="${P}" d="M12 21s-7.6-4.7-10-9.4C.3 8.3 2.3 4 6.4 4c2.4 0 4 1.4 5.6 3.4C13.6 5.4 15.2 4 17.6 4c4.1 0 6.1 4.3 4.4 7.6C19.6 16.3 12 21 12 21z"/><path fill="${W}" d="M6 7.2c-1.4.3-2.3 1.5-2.4 2.9.7-1 1.6-1.7 2.8-2z"/>`,
+    sub: `<path fill="${P}" d="M12 1.8l3.1 6.5 7.1.9-5.2 4.9 1.3 7.1L12 17.8l-6.3 3.4 1.3-7.1L1.8 9.2l7.1-.9z"/><path fill="${W}" d="M12 5.5l1.2 2.6-2.4.3z"/>`,
+    resub: `<path fill="${P}" d="M2.5 7.5l5 4.2L12 3.5l4.5 8.2 5-4.2-1.8 11.3H4.3z"/><rect fill="${P}" x="4.3" y="19.6" width="15.4" height="2.2" rx="1"/><circle fill="${W}" cx="12" cy="13.5" r="1.6"/>`,
+    gift_sub: `<rect fill="${P}" x="3" y="10.5" width="18" height="11" rx="1.5"/><rect fill="${P}" x="1.8" y="6.8" width="20.4" height="4" rx="1.2"/><rect fill="${W}" x="10.8" y="6.8" width="2.4" height="14.7"/><path fill="${P}" d="M12 6.8C9.5 2.5 5.5 3 6.2 5.4c.5 1.4 3.5 1.4 5.8 1.4zM12 6.8c2.5-4.3 6.5-3.8 5.8-1.4-.5 1.4-3.5 1.4-5.8 1.4z"/>`,
+    bits: `<path fill="${P}" d="M6.5 3h11l4.5 6.2L12 21.5 2 9.2z"/><path fill="${W}" d="M6.5 3h5.5L8.6 9.2H2z" opacity=".55"/>`,
+    raid: `<path fill="${P}" d="M13.5 1.5L4 13.8h6.5L9 22.5l10.5-13H12.8z"/><path fill="${W}" d="M12 4.6L7.4 11h2.2z"/>`,
+    kicks: `<circle fill="${P}" cx="12" cy="12" r="10.5"/><circle fill="none" stroke="${W}" stroke-width="1.2" cx="12" cy="12" r="8.2" opacity=".6"/><path fill="#fff" d="M8 6.5h3v4l3.2-4h3.6l-4.2 5.3 4.4 5.7h-3.7L11 13.4v4.1H8z"/>`,
+  };
+  let ctx = null;
+  // Campanita de serie (dos notas), con WebAudio: sin archivos.
+  function chime(vol) {
+    if (vol <= 0) return;
+    ctx = ctx || new AudioContext();
+    const t = ctx.currentTime;
+    [[880, 0], [1318.5, .13], [1760, .26]].forEach(([f, d]) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = "sine"; o.frequency.value = f;
+      g.gain.setValueAtTime(0, t + d);
+      g.gain.linearRampToValueAtTime(.35 * vol, t + d + .02);
+      g.gain.exponentialRampToValueAtTime(.0001, t + d + .9);
+      o.connect(g).connect(ctx.destination); o.start(t + d); o.stop(t + d + 1);
+    });
+  }
+  const waiting = []; let busy = false;
+  function next() {
+    if (busy || !waiting.length) return;
+    busy = true;
+    const a = waiting.shift();
+    const el = document.createElement("div");
+    el.className = "a " + a.platform + " " + a.kind;
+    if (a.image) {
+      const isVideo = /\.(webm|mp4)$/i.test(a.image.split("?")[0]) || /video/.test(a.image);
+      const img = document.createElement(isVideo ? "video" : "img");
+      img.className = "pic"; img.src = a.image;
+      if (isVideo) { img.autoplay = true; img.muted = true; img.loop = true; }
+      el.append(img);
+    } else {
+      const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg");
+      svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("class", "icon");
+      svg.innerHTML = ICONS[a.kind] || ICONS.sub;
+      el.append(svg);
+    }
+    const card = document.createElement("div"); card.className = "card";
+    const dot = document.createElement("span"); dot.className = "p";
+    const t = document.createElement("div"); t.className = "t";
+    for (const [text, value] of a.parts) {
+      const s = document.createElement("span"); if (value) s.className = "v";
+      s.textContent = text; t.append(s);
+    }
+    card.append(dot, t);
+    if (a.message && !a.parts.some(([x, v]) => v && x === a.message)) {
+      const m = document.createElement("div"); m.className = "m"; m.textContent = a.message; card.append(m);
+    }
+    el.append(card);
+    document.body.append(el);
+    requestAnimationFrame(() => el.classList.add("in"));
+    const vol = Math.max(0, Math.min(100, a.volume)) / 100;
+    if (a.sound) { const s = new Audio(a.sound); s.volume = vol; if (vol > 0) s.play().catch(() => {}); }
+    else chime(vol);
+    setTimeout(() => { el.classList.remove("in"); el.style.opacity = 1; el.style.transform = "none"; el.classList.add("out"); }, Math.max(1000, a.duration - 650));
+    setTimeout(() => { el.remove(); busy = false; next(); }, a.duration);
+  }
+  const es = new EventSource("/alertas/events");
+  es.onmessage = e => { waiting.push(JSON.parse(e.data)); next(); };
+</script>
+</body></html>
+"##;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,5 +617,50 @@ mod tests {
         assert_eq!((m["type"].as_str(), m["chatmessage"].as_str(), m.get("event")), (Some("twitch"), Some("!rango &lt;ya&gt;"), None));
         // Los avisos de estado no salen por la API.
         assert_eq!(ssn_json(&ChatEvent::Status { platform: Platform::Kick, text: "x".into() }), None);
+    }
+
+    #[test]
+    fn alertas_en_cola_por_la_pagina() {
+        let o = Overlay::start(0).unwrap();
+        let mut cfg = AlertsConfig::default();
+        cfg.follow.duration_ms = crate::alerts::MIN_DURATION_MS;
+        cfg.gap_ms = 0;
+        cfg.bits.min_amount = 100;
+        cfg.kicks.image = Some(std::env::current_exe().unwrap().display().to_string());
+        o.set_alerts(&cfg);
+        let mut page = get(o.port, "/alertas?pos=center");
+        assert!(read_until(&mut page, "</html>").contains("/alertas/events"));
+        let mut events = get(o.port, "/alertas/events");
+        read_until(&mut events, ": hola");
+        let alert =
+            |event: &str, user: &str, meta: serde_json::Value| ChatEvent::Alert { platform: Platform::Twitch, event: event.into(), user: user.into(), text: String::new(), meta };
+        let t0 = Instant::now();
+        o.publish(&alert("new_follower", "ana", serde_json::Value::Null));
+        // No llega al mínimo de bits: no sale.
+        o.publish(&alert("cheer", "tacaño", serde_json::json!({ "bits": 10 })));
+        o.test_alert(AlertKind::Kicks);
+        let first = read_until(&mut events, "ana");
+        assert!(first.contains(r#""kind":"follow""#) && !first.contains("kicks"), "{first}");
+        // La de prueba espera a que acabe la primera (2 s): no se pisan.
+        let second = read_until(&mut events, "Streamingo");
+        assert!(t0.elapsed() >= Duration::from_millis(1900), "{:?}", t0.elapsed());
+        assert!(second.contains(r#""kind":"kicks""#) && !second.contains("tacaño"), "{second}");
+        // La imagen configurada se sirve; lo que no está configurado, no.
+        let mut img = get(o.port, "/alertas/media/kicks/image?v=1");
+        assert!(read_until(&mut img, "\r\n\r\n").starts_with("HTTP/1.1 200"));
+        let mut none = get(o.port, "/alertas/media/follow/image");
+        assert!(read_until(&mut none, "\r\n").starts_with("HTTP/1.1 404"));
+        let mut bad = get(o.port, "/alertas/media/kicks/..%2f..%2fwin.ini");
+        assert!(read_until(&mut bad, "\r\n").starts_with("HTTP/1.1 404"));
+    }
+
+    #[test]
+    fn imagen_por_url_y_tipos() {
+        let mut cfg = AlertsConfig::default();
+        cfg.raid.sound = Some(" https://ejemplo.com/a.mp3 ".into());
+        assert_eq!(media_target(&cfg, "raid/sound").as_deref(), Some("https://ejemplo.com/a.mp3"));
+        assert_eq!(media_target(&cfg, "raid/image"), None);
+        assert_eq!(media_target(&cfg, "otro/sound"), None);
+        assert_eq!((media_type("a.GIF"), media_type("b.mp3"), media_type("c")), ("image/gif", "audio/mpeg", "application/octet-stream"));
     }
 }

@@ -33,6 +33,9 @@ pub struct Config {
     /// Idioma de la interfaz: "es", "en" o ninguno (el de Windows). Cuenta al abrir Streamingo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// Alertas en pantalla (seguidores, subs, bits, raids, Kicks…): ver `alerts.rs`.
+    #[serde(default, skip_serializing_if = "crate::alerts::AlertsConfig::is_default")]
+    pub alerts: crate::alerts::AlertsConfig,
 }
 
 fn default_collection() -> String {
@@ -543,6 +546,7 @@ impl Default for Config {
             stream_delay_secs: 0,
             language: None,
             collection: default_collection(),
+            alerts: crate::alerts::AlertsConfig::default(),
         }
     }
 }

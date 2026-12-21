@@ -3,6 +3,7 @@
 //!   streamingo run --config escena.json --secs 10 --snapshot lienzo.png --record
 //!   streamingo run --secs 30 --rtmp rtmp://127.0.0.1:1935/app        (clave en STREAMINGO_STREAM_KEY)
 //!   streamingo run --chat-demo           (chat en pantalla con mensajes de ejemplo, para ver el estilo)
+//!   streamingo run --alertas-demo --secs 40 --captura "5:a.png"   (una alerta de prueba de cada tipo, en cola)
 //!   streamingo run --record-cycles 5 --record-dir carpeta   (graba, pausa, reanuda y para N veces, midiendo)
 //!   streamingo run --config prueba.json --secs 600 --destino Twitch --bandwidthtest
 //!       (emite a un destino guardado con su clave cifrada; en Twitch, sin salir en directo)
@@ -28,6 +29,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut multiview_dir: Option<String> = None;
     let mut ws = false;
     let mut chat_demo = false;
+    let mut alerts_demo = false;
     let mut replay = false;
     let mut cycles = 0u32;
     let mut cycle_video = Vec::new();
@@ -64,6 +66,8 @@ pub fn run(args: &[String]) -> Result<()> {
             }
             "--ws" => ws = true,
             "--chat-demo" => chat_demo = true,
+            // Una alerta de prueba de cada tipo, seguidas (a los 3 s, cuando la página ya ha cargado).
+            "--alertas-demo" => alerts_demo = true,
             // Activa la repetición instantánea y la guarda al final.
             "--replay" => replay = true,
             // Mide cuánto tardan Grabar/Pausa/Reanudar/Parar (los tiempos van al registro).
@@ -90,8 +94,19 @@ pub fn run(args: &[String]) -> Result<()> {
     // En pruebas no se toca la configuración guardada del usuario.
     unsafe { std::env::set_var("STREAMINGO_NO_SAVE", "1") };
     // El chat en pantalla tiene que estar escuchando antes de que las fuentes web lo abran.
-    let demo = if chat_demo { Some(crate::overlay::Overlay::start(cfg.chat.overlay_port)?) } else { None };
-    if let Some(o) = &demo {
+    let demo = if chat_demo || alerts_demo { Some(crate::overlay::Overlay::start(cfg.chat.overlay_port)?) } else { None };
+    if let (Some(o), true) = (&demo, alerts_demo) {
+        o.set_alerts(&cfg.alerts);
+        println!("Alertas de ejemplo en {}", o.alerts_url());
+        let o = o.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            for k in crate::alerts::AlertKind::ALL {
+                o.test_alert(k);
+            }
+        });
+    }
+    if let (Some(o), true) = (&demo, chat_demo) {
         use crate::chat::{ChatEvent, Platform};
         let msgs = [
             (Platform::Twitch, "Yugueross__", Some("#1E90FF"), "buenas sbitas!! hoy toca subir a diamante"),
