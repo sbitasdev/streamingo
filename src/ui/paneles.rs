@@ -6,11 +6,11 @@ use super::*;
 /// Alto de la barra de estado (px lógicos).
 const STATUS_H: i32 = 30;
 /// Los botones del panel de emisión.
-const CONTROL_IDS: [i32; 5] = [ID_STREAM, ID_RECORD, ID_KEYS, ID_CONFIG, ID_RELOAD];
+const CONTROL_IDS: [i32; 4] = [ID_STREAM, ID_RECORD, ID_KEYS, ID_RELOAD];
 const TRANSITION_IDS: [i32; 4] = [ID_TRANS_KIND, ID_TRANS_TIME, ID_TRANS_STUDIO, ID_TRANS_GO];
 const MENU_PANEL_HIDE: u32 = 3500;
-const MENU_PANEL_SIDE: u32 = 3501;
-const MENU_PANEL_RESET: u32 = 3502;
+pub(super) const MENU_PANEL_SIDE: u32 = 3501;
+pub(super) const MENU_PANEL_RESET: u32 = 3502;
 const MENU_PANEL_SHOW: u32 = 3510; // 3510–3519: uno por panel oculto
 
 /// Qué panel va dónde y cuánto ocupa (el usuario lo cambia arrastrando títulos y huecos).
@@ -21,7 +21,7 @@ pub(super) struct UiLayout {
     /// Ancho de la columna y alto de la franja de abajo.
     side: i32,
     bottom: i32,
-    panels: Arrangement,
+    pub(super) panels: Arrangement,
     /// De antes de poder mover paneles (cortes de la columna derecha); solo se leen.
     #[serde(skip_serializing)]
     scenes: Option<f32>,
@@ -106,6 +106,7 @@ impl App {
     pub(super) fn geometry(&self) -> panels::Geo {
         let (w, h) = self.client();
         let m = panels::Metrics {
+            top: self.px(barra::BAR_H),
             gap: self.px(8),
             status_h: self.px(STATUS_H),
             side: self.px(self.ui.side),
@@ -353,8 +354,8 @@ impl App {
         mv(ID_STREAM, RECT { bottom: c.top + bh, ..c });
         mv(ID_RECORD, RECT { left: c.left, top: row2, right: c.left + cw / 2 - gap / 2, bottom: row2 + bh });
         mv(ID_KEYS, RECT { left: c.left + cw / 2 + gap / 2, top: row2, right: c.right, bottom: row2 + bh });
-        mv(ID_CONFIG, RECT { left: c.left, top: row3, right: c.left + cw * 3 / 5 - gap / 2, bottom: row3 + bh });
-        mv(ID_RELOAD, RECT { left: c.left + cw * 3 / 5 + gap / 2, top: row3, right: c.right, bottom: row3 + bh });
+        // «Ajustes» está en Herramientas, en la barra de menús.
+        mv(ID_RELOAD, RECT { left: c.left, top: row3, right: c.right, bottom: row3 + bh });
         // Transiciones: tipo y duración arriba; modo estudio y pasar a directo debajo.
         let t = inset(body(geo.rect(Panel::Transitions).unwrap_or_default()), self.px(4), 0, self.px(4), 0);
         let bh = ((t.bottom - t.top - gap) / 2).clamp(self.px(24), self.px(36));

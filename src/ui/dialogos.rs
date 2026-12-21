@@ -279,6 +279,34 @@ pub(super) fn pick_file(owner: HWND, filter: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&file[..n]))
 }
 
+/// Diálogo de guardar archivo, con `name` propuesto; pregunta antes de sobrescribir.
+pub(super) fn pick_save_file(owner: HWND, filter: &str, name: &str) -> Option<String> {
+    use windows::Win32::UI::Controls::Dialogs::*;
+    let mut file = vec![0u16; 1024];
+    // Sin caracteres que Windows no admite en un nombre de archivo.
+    let clean: String = name.chars().map(|c| if r#"\/:*?"<>|"#.contains(c) || c.is_control() { '_' } else { c }).collect();
+    for (d, s) in file.iter_mut().zip(clean.encode_utf16().take(1000)) {
+        *d = s;
+    }
+    let filter: Vec<u16> = filter.encode_utf16().collect();
+    let ext: Vec<u16> = "json\0".encode_utf16().collect();
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: owner,
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        lpstrFile: windows::core::PWSTR(file.as_mut_ptr()),
+        nMaxFile: file.len() as u32,
+        lpstrDefExt: PCWSTR(ext.as_ptr()),
+        Flags: OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+    if !unsafe { GetSaveFileNameW(&mut ofn) }.as_bool() {
+        return None;
+    }
+    let n = file.iter().position(|&c| c == 0).unwrap_or(0);
+    Some(String::from_utf16_lossy(&file[..n]))
+}
+
 pub(super) fn pick_color(owner: HWND, initial: [u8; 4]) -> Option<[u8; 4]> {
     use windows::Win32::UI::Controls::Dialogs::*;
     let mut custom = [COLORREF(0x00FF_FFFF); 16];

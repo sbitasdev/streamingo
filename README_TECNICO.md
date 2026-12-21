@@ -29,12 +29,26 @@ Diseño en [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md); lo hecho y lo que queda
   audio por segmentos (verde, amarillo, rojo) y chat con el color de cada usuario. Los paneles se ajustan
   arrastrando el hueco entre ellos, y el reparto se recuerda en `%APPDATA%\Streamingo\interfaz.json`, igual que la
   posición y el tamaño de la ventana.
+- **Barra de menús** arriba, como en cualquier programa de Windows: **Archivo** (perfiles, colecciones, importar
+  de OBS, carpetas de grabaciones y de informes, salir), **Edición** (deshacer, rehacer y lo de la fuente elegida),
+  **Ver** (paneles, modo estudio, multiview, proyectores, estadísticas y captura), **Herramientas** (Ajustes, Claves
+  y destinos, Alertas en pantalla, atajos, escenas automáticas e idioma) y **Ayuda** (Primeros pasos, buscar
+  actualizaciones, informar de un problema y Acerca de). Se dibuja con los colores de la app y abre los mismos menús
+  oscuros que los clics derechos, que siguen ahí; Alt o F10 la eligen con el teclado (flechas, Intro, Esc) y
+  Alt+letra abre su menú (en inglés, File/Edit/View/Tools/Help). Volver a abrir **Primeros pasos** no pisa nada:
+  lo elegido entra como un perfil y una colección nuevos, y antes se guardan los de ahora (más una copia de
+  `config.json` en `config.json.antes-de-primeros-pasos`). Está en `ui/barra.rs`.
+- **Perfiles de uso** (Archivo → Perfil), como en OBS: cada uno guarda vídeo, bitrate, destinos, grabación, chat,
+  atajos y alertas, y se combinan con cualquier colección de escenas. Viven en `%APPDATA%\Streamingo\perfiles` y se
+  pueden **exportar e importar** como un archivo `.json` que nunca lleva claves de emisión ni sesiones del chat (están
+  cifradas aparte, en `secrets.bin`); las direcciones de los destinos salen sin usuario ni contraseña. Al importar
+  uno, Streamingo avisa de qué destinos necesitan su clave. Lógica y tests en `profiles.rs`.
 - **Paneles donde quieras**: arrastra el título de Escenas, Fuentes, Chat, Mezclador o Emisión y suéltalo sobre otro
   panel (antes o después de él), en el borde izquierdo o derecho de la vista previa (la columna pasa a ese lado) o
   en su parte de abajo (a la franja inferior). Clic derecho en un título para ocultarlo, volver a mostrar los
-  ocultos, cambiar la columna de lado o **Restablecer paneles** (también en **Paneles** del menú de la vista
-  previa). En una columna estrecha el mezclador pone cada entrada en dos líneas.
-- **Ajustes sin JSON**: botón **Ajustes** para resolución, fps, bitrate de vídeo, audio y grabación, bitrate adaptativo,
+  ocultos, cambiar la columna de lado o **Restablecer paneles** (también en **Ver** de la barra de menús y en
+  **Paneles** del menú de la vista previa). En una columna estrecha el mezclador pone cada entrada en dos líneas.
+- **Ajustes sin JSON**: **Herramientas → Ajustes…** para resolución, fps, bitrate de vídeo, audio y grabación, bitrate adaptativo,
   duración de la transición, carpeta de grabaciones y repetición instantánea. Todo se comprueba antes de guardar.
 - **Editor en la interfaz**: clic derecho en Escenas o Fuentes para añadir (pantalla, ventana, cámara, imagen, color,
   web o una fuente de otra escena), ordenar, renombrar, ajustar al lienzo, recortar, cambiar propiedades y quitar. En las

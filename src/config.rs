@@ -30,6 +30,9 @@ pub struct Config {
     /// La colección de escenas activa (ver `collections.rs`).
     #[serde(default = "default_collection")]
     pub collection: String,
+    /// El perfil de uso activo (ver `profiles.rs`).
+    #[serde(default = "default_profile")]
+    pub profile: String,
     /// Idioma de la interfaz: "es", "en" o ninguno (el de Windows). Cuenta al abrir Streamingo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
@@ -40,6 +43,10 @@ pub struct Config {
 
 fn default_collection() -> String {
     crate::collections::DEFAULT.to_owned()
+}
+
+fn default_profile() -> String {
+    crate::profiles::DEFAULT.to_owned()
 }
 
 /// Escenas automáticas (ver `autoscene.rs`).
@@ -546,6 +553,7 @@ impl Default for Config {
             stream_delay_secs: 0,
             language: None,
             collection: default_collection(),
+            profile: default_profile(),
             alerts: crate::alerts::AlertsConfig::default(),
         }
     }

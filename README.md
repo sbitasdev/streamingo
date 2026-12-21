@@ -79,6 +79,8 @@ siguen funcionando: Streamingo habla obs-websocket.
 - **Transiciones** con fundido, deslizamiento, barrido o tu propio vídeo (*stinger*).
 - **Escenas automáticas**: cambia sola al abrir o cerrar el juego.
 - **Modo estudio**, **multiview**, grupos de fuentes y colecciones de escenas.
+- **Perfiles de uso** (como en OBS) que se exportan e importan sin llevar nunca tus claves.
+- **Barra de menús** de siempre (Archivo, Edición, Ver, Herramientas y Ayuda), también con Alt.
 
 </td>
 <td valign="top">

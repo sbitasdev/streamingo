@@ -9,27 +9,96 @@ const MENU_SCENE_UP: u32 = 2003;
 const MENU_SCENE_DOWN: u32 = 2004;
 const MENU_SCENE_DELETE: u32 = 2005;
 const MENU_SCENE_HOTKEY: u32 = 2006;
-const MENU_SCENE_IMPORT: u32 = 2008;
+pub(super) const MENU_SCENE_IMPORT: u32 = 2008;
 const MENU_SCENE_NEW_VERTICAL: u32 = 2009;
 const MENU_SCENE_VVERSION: u32 = 2010;
 const MENU_PAIR_NONE: u32 = 2500;
 const MENU_PAIR: u32 = 2501;
 // Colecciones de escenas.
-const MENU_COL_NEW: u32 = 2590;
-const MENU_COL_COPY: u32 = 2591;
-const MENU_COL_FOLDER: u32 = 2592;
-const MENU_COL_PICK: u32 = 2600; // 2600–2699
+pub(super) const MENU_COL_NEW: u32 = 2590;
+pub(super) const MENU_COL_COPY: u32 = 2591;
+pub(super) const MENU_COL_FOLDER: u32 = 2592;
+pub(super) const MENU_COL_PICK: u32 = 2600; // 2600–2699
 // Escenas automáticas.
-const MENU_AUTO_ON: u32 = 2300;
-const MENU_AUTO_ADD: u32 = 2301;
-const MENU_AUTO_FALLBACK: u32 = 2302;
-const MENU_AUTO_RULE: u32 = 2310;
+pub(super) const MENU_AUTO_ON: u32 = 2300;
+pub(super) const MENU_AUTO_ADD: u32 = 2301;
+pub(super) const MENU_AUTO_FALLBACK: u32 = 2302;
+pub(super) const MENU_AUTO_RULE: u32 = 2310;
 const MENU_AUTO_PICK: u32 = 2400;
 const MENU_AUTO_TYPE: u32 = 2399;
 
 impl App {
     /// Menú contextual de la lista de escenas. `add_only`: solo lo de crear (el botón «+»).
     pub(super) fn scene_menu(&mut self, at: (i32, i32), keyboard: bool, add_only: bool) {
+        self.scene_menu_ex(at, keyboard, add_only, None);
+    }
+
+    /// Una orden del menú de escenas sin enseñarlo (desde la barra de menús), sobre la escena
+    /// elegida en la lista.
+    pub(super) fn scene_command(&mut self, cmd: u32, at: (i32, i32)) {
+        self.scene_menu_ex(at, true, false, Some(cmd));
+    }
+
+    /// La escena elegida en la lista (la de la fila; la horizontal si es una pareja).
+    pub(super) fn selected_scene(&self) -> Option<String> {
+        let r = unsafe { SendMessageW(item(self.hwnd, ID_SCENES), LB_GETCURSEL, None, None) }.0;
+        (r >= 0).then(|| editor::scene_rows(&self.engine.config()).get(r as usize).map(|r| r.scene.clone())).flatten()
+    }
+
+    /// Submenú de escenas automáticas para la escena `target`, con su título.
+    pub(super) fn auto_scenes_menu(&self, target: Option<&str>) -> (HMENU, String) {
+        let cfg = self.engine.config();
+        let auto = &cfg.auto_scenes;
+        let has = target.is_some();
+        unsafe {
+            let am = CreatePopupMenu().unwrap_or_default();
+            menu_add(am, MENU_AUTO_ON, "Activadas", !auto.rules.is_empty());
+            if auto.enabled {
+                let _ = CheckMenuItem(am, MENU_AUTO_ON, MF_CHECKED.0);
+            }
+            menu_sep(am);
+            let t = target.unwrap_or("esta escena");
+            menu_add(am, MENU_AUTO_ADD, &format!("Poner «{t}» al abrir un programa…"), has);
+            menu_add(am, MENU_AUTO_FALLBACK, &format!("Volver a «{t}» al cerrarlos"), has);
+            if has && auto.fallback.as_deref() == target {
+                let _ = CheckMenuItem(am, MENU_AUTO_FALLBACK, MF_CHECKED.0);
+            }
+            if !auto.rules.is_empty() {
+                menu_sep(am);
+                for (i, r) in auto.rules.iter().enumerate().take(80) {
+                    menu_add(am, MENU_AUTO_RULE + i as u32, &format!("Quitar: {} → «{}»", r.exe, r.scene), true);
+                }
+            }
+            let title = if auto.enabled { format!("Escenas automáticas ({})", auto.rules.len()) } else { "Escenas automáticas".to_owned() };
+            (am, title)
+        }
+    }
+
+    /// Submenú de colecciones de escenas, con su título.
+    pub(super) fn collections_menu(&self) -> (HMENU, String) {
+        let cfg = self.engine.config();
+        unsafe {
+            let cm = CreatePopupMenu().unwrap_or_default();
+            let mut names = crate::collections::list_in(&crate::collections::dir());
+            if !names.contains(&cfg.collection) {
+                names.push(cfg.collection.clone());
+                names.sort_by_key(|n| n.to_lowercase());
+            }
+            for (i, n) in names.iter().enumerate().take(100) {
+                menu_add(cm, MENU_COL_PICK + i as u32, n, true);
+                if *n == cfg.collection {
+                    let _ = CheckMenuItem(cm, MENU_COL_PICK + i as u32, MF_CHECKED.0);
+                }
+            }
+            menu_sep(cm);
+            menu_add(cm, MENU_COL_NEW, "Nueva colección vacía…", true);
+            menu_add(cm, MENU_COL_COPY, "Guardar una copia como…", true);
+            menu_add(cm, MENU_COL_FOLDER, "Abrir la carpeta de colecciones", true);
+            (cm, format!("Colección: {}", cfg.collection))
+        }
+    }
+
+    fn scene_menu_ex(&mut self, at: (i32, i32), keyboard: bool, add_only: bool, forced: Option<u32>) {
         let lb = item(self.hwnd, ID_SCENES);
         let cfg = self.engine.config();
         let idx = if keyboard {
@@ -48,6 +117,9 @@ impl App {
         let target = idx.and_then(|i| editor::scene_rows(&cfg).get(i).map(|r| r.scene.clone()));
         let has = target.is_some();
         let cmd = 'menu: {
+            if let Some(c) = forced {
+                break 'menu c;
+            }
             let menu = unsafe { CreatePopupMenu() }.unwrap_or_default();
             menu_add(menu, MENU_SCENE_NEW, "Nueva escena…", true);
             menu_add(menu, MENU_SCENE_NEW_VERTICAL, "Nueva escena vertical (9:16)…", true);
@@ -94,45 +166,11 @@ impl App {
                 menu_sep(menu);
                 menu_add(menu, MENU_SCENE_DELETE, "Borrar", has && cfg.scenes.len() > 1);
                 menu_sep(menu);
-                let auto = &cfg.auto_scenes;
-                let am = CreatePopupMenu().unwrap_or_default();
-                menu_add(am, MENU_AUTO_ON, "Activadas", !auto.rules.is_empty());
-                if auto.enabled {
-                    let _ = CheckMenuItem(am, MENU_AUTO_ON, MF_CHECKED.0);
-                }
-                menu_sep(am);
-                let t = target.as_deref().unwrap_or("esta escena");
-                menu_add(am, MENU_AUTO_ADD, &format!("Poner «{t}» al abrir un programa…"), has);
-                menu_add(am, MENU_AUTO_FALLBACK, &format!("Volver a «{t}» al cerrarlos"), has);
-                if has && auto.fallback == target {
-                    let _ = CheckMenuItem(am, MENU_AUTO_FALLBACK, MF_CHECKED.0);
-                }
-                if !auto.rules.is_empty() {
-                    menu_sep(am);
-                    for (i, r) in auto.rules.iter().enumerate().take(80) {
-                        menu_add(am, MENU_AUTO_RULE + i as u32, &format!("Quitar: {} → «{}»", r.exe, r.scene), true);
-                    }
-                }
-                let title = if auto.enabled { format!("Escenas automáticas ({})", auto.rules.len()) } else { "Escenas automáticas".to_owned() };
+                let (am, title) = self.auto_scenes_menu(target.as_deref());
                 menu_sub(menu, am, &title);
                 menu_sep(menu);
-                let cm = CreatePopupMenu().unwrap_or_default();
-                let mut names = crate::collections::list_in(&crate::collections::dir());
-                if !names.contains(&cfg.collection) {
-                    names.push(cfg.collection.clone());
-                    names.sort_by_key(|n| n.to_lowercase());
-                }
-                for (i, n) in names.iter().enumerate().take(100) {
-                    menu_add(cm, MENU_COL_PICK + i as u32, n, true);
-                    if *n == cfg.collection {
-                        let _ = CheckMenuItem(cm, MENU_COL_PICK + i as u32, MF_CHECKED.0);
-                    }
-                }
-                menu_sep(cm);
-                menu_add(cm, MENU_COL_NEW, "Nueva colección vacía…", true);
-                menu_add(cm, MENU_COL_COPY, "Guardar una copia como…", true);
-                menu_add(cm, MENU_COL_FOLDER, "Abrir la carpeta de colecciones", true);
-                menu_sub(menu, cm, &format!("Colección: {}", cfg.collection));
+                let (cm, title) = self.collections_menu();
+                menu_sub(menu, cm, &title);
                 menu_add(menu, MENU_SCENE_IMPORT, "Importar de OBS…", crate::obs_import::current().is_some());
                 popup(self.hwnd, menu, at)
             }

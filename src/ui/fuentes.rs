@@ -10,16 +10,16 @@ const MENU_IMAGE: u32 = 1300;
 const MENU_COLOR: u32 = 1301;
 const MENU_WEB: u32 = 1302;
 const MENU_EXISTING: u32 = 1400;
-const MENU_UP: u32 = 1500;
-const MENU_DOWN: u32 = 1501;
-const MENU_TOP: u32 = 1502;
-const MENU_BOTTOM: u32 = 1503;
-const MENU_FIT: u32 = 1504;
-const MENU_NATIVE: u32 = 1505;
-const MENU_RENAME: u32 = 1506;
-const MENU_PROPS: u32 = 1507;
-const MENU_REMOVE: u32 = 1508;
-const MENU_CROP: u32 = 1509;
+pub(super) const MENU_UP: u32 = 1500;
+pub(super) const MENU_DOWN: u32 = 1501;
+pub(super) const MENU_TOP: u32 = 1502;
+pub(super) const MENU_BOTTOM: u32 = 1503;
+pub(super) const MENU_FIT: u32 = 1504;
+pub(super) const MENU_NATIVE: u32 = 1505;
+pub(super) const MENU_RENAME: u32 = 1506;
+pub(super) const MENU_PROPS: u32 = 1507;
+pub(super) const MENU_REMOVE: u32 = 1508;
+pub(super) const MENU_CROP: u32 = 1509;
 const MENU_CSS: u32 = 1510;
 const MENU_SHUTDOWN: u32 = 1511;
 const MENU_CHAT_OVERLAY: u32 = 1303;
@@ -62,13 +62,13 @@ const MENU_GROUP_EDIT: u32 = 1564;
 const MENU_FILTER_LUT: u32 = 1552;
 const MENU_FILTER_LUT_AMOUNT: u32 = 1553;
 const MENU_FILTER_LUT_OFF: u32 = 1554;
-const MENU_ROT_RIGHT: u32 = 1530;
-const MENU_ROT_LEFT: u32 = 1531;
-const MENU_ROT_180: u32 = 1532;
-const MENU_ROT_ANY: u32 = 1533;
-const MENU_FLIP_H: u32 = 1534;
-const MENU_FLIP_V: u32 = 1535;
-const MENU_TURN_RESET: u32 = 1536;
+pub(super) const MENU_ROT_RIGHT: u32 = 1530;
+pub(super) const MENU_ROT_LEFT: u32 = 1531;
+pub(super) const MENU_ROT_180: u32 = 1532;
+pub(super) const MENU_ROT_ANY: u32 = 1533;
+pub(super) const MENU_FLIP_H: u32 = 1534;
+pub(super) const MENU_FLIP_V: u32 = 1535;
+pub(super) const MENU_TURN_RESET: u32 = 1536;
 
 /// Nombre corto para una fuente web a partir de su URL.
 fn web_name(url: &str) -> String {
@@ -78,10 +78,38 @@ fn web_name(url: &str) -> String {
     format!("Web {}", short(if last.is_empty() { rest } else { last }, 24))
 }
 
+/// Si la fuente tiene «Propiedades…» (o «Cambiar el texto…»).
+pub(super) fn has_props(kind: Option<&SourceKind>) -> bool {
+    matches!(
+        kind,
+        Some(SourceKind::Web { .. } | SourceKind::Window { .. } | SourceKind::Image { .. } | SourceKind::Color { .. } | SourceKind::Text { .. } | SourceKind::Media { .. })
+    )
+}
+
 impl App {
     /// Menú contextual de la lista de fuentes. `at` en coordenadas de pantalla.
     /// `add_only`: solo el submenú de añadir (el botón «+»).
     pub(super) fn source_menu(&mut self, at: (i32, i32), keyboard: bool, add_only: bool) {
+        self.source_menu_ex(at, keyboard, add_only, None);
+    }
+
+    /// Una orden del menú de fuentes sin enseñarlo (desde la barra de menús), sobre la fuente
+    /// elegida en la lista.
+    pub(super) fn source_command(&mut self, cmd: u32, at: (i32, i32)) {
+        self.source_menu_ex(at, true, false, Some(cmd));
+    }
+
+    /// La fuente elegida en la lista de fuentes: su nombre y su tipo.
+    pub(super) fn selected_source(&self) -> Option<(String, SourceKind)> {
+        let r = unsafe { SendMessageW(item(self.hwnd, ID_SOURCES), LVM_GETNEXTITEM, Some(WPARAM(usize::MAX)), Some(LPARAM(LVNI_SELECTED as isize))) }.0;
+        let index = (r >= 0).then(|| self.source_row_to_index(r as usize)).flatten()?;
+        let cfg = self.engine.config();
+        let name = cfg.scene(&cfg.current_scene)?.items.get(index)?.source.clone();
+        let kind = cfg.sources.iter().find(|s| s.name == name)?.kind.clone();
+        Some((name, kind))
+    }
+
+    fn source_menu_ex(&mut self, at: (i32, i32), keyboard: bool, add_only: bool, forced: Option<u32>) {
         let lv = item(self.hwnd, ID_SOURCES);
         let row = if keyboard {
             let r = unsafe { SendMessageW(lv, LVM_GETNEXTITEM, Some(WPARAM(usize::MAX)), Some(LPARAM(LVNI_SELECTED as isize))) }.0;
@@ -115,9 +143,14 @@ impl App {
         let scene = cfg.current_scene.clone();
         let current = index.and_then(|i| cfg.scene(&scene)?.items.get(i).cloned());
         let kind = current.as_ref().and_then(|it| cfg.sources.iter().find(|s| s.name == it.source)).map(|s| s.kind.clone());
+        if forced.is_some() && current.is_none() {
+            return;
+        }
 
         let own = std::process::id();
-        let mut windows: Vec<(HWND, String, String)> = crate::capture::list_windows()
+        // Desde la barra no hace falta la lista de ventanas, cámaras y pantallas (son para añadir).
+        let listing = forced.is_none();
+        let mut windows: Vec<(HWND, String, String)> = (if listing { crate::capture::list_windows() } else { Vec::new() })
             .into_iter()
             .filter(|(h, exe, _)| {
                 let mut pid = 0;
@@ -126,226 +159,220 @@ impl App {
             })
             .collect();
         windows.truncate(MAX_MENU_ITEMS);
-        let cameras = crate::sources::list_cameras();
-        let monitors = crate::capture::monitors();
+        let cameras = if listing { crate::sources::list_cameras() } else { Vec::new() };
+        let monitors = if listing { crate::capture::monitors() } else { Vec::new() };
         let in_scene: Vec<String> = cfg.scene(&scene).map(|s| s.items.iter().map(|i| i.source.clone()).collect()).unwrap_or_default();
         let mut existing: Vec<String> = cfg.sources.iter().map(|s| s.name.clone()).filter(|n| !in_scene.contains(n)).collect();
         existing.truncate(MAX_MENU_ITEMS);
 
-        let cmd = unsafe {
-            let menu = CreatePopupMenu().unwrap_or_default();
-            let add = CreatePopupMenu().unwrap_or_default();
-            let mon = CreatePopupMenu().unwrap_or_default();
-            for (i, m) in monitors.iter().enumerate() {
-                let (w, h) = monitor_size(*m);
-                menu_add(mon, MENU_MONITOR + i as u32, &format!("Pantalla {} ({w}×{h}){}", i + 1, if i == 0 { " — principal" } else { "" }), true);
-            }
-            menu_sub(add, mon, "Pantalla");
-            let win = CreatePopupMenu().unwrap_or_default();
-            for (i, (_, exe, title)) in windows.iter().enumerate() {
-                menu_add(win, MENU_WINDOW + i as u32, &format!("[{exe}] {}", short(title, 50)), true);
-            }
-            if windows.is_empty() {
-                menu_add(win, 0, "(no hay ventanas visibles)", false);
-            }
-            menu_sub(add, win, "Ventana");
-            let cam = CreatePopupMenu().unwrap_or_default();
-            for (i, c) in cameras.iter().enumerate().take(MAX_MENU_ITEMS) {
-                menu_add(cam, MENU_CAMERA + i as u32, c, true);
-            }
-            if cameras.is_empty() {
-                menu_add(cam, 0, "(no hay cámaras)", false);
-            }
-            menu_sub(add, cam, "Cámara");
-            menu_add(add, MENU_IMAGE, "Imagen…", true);
-            menu_add(add, MENU_COLOR, "Color…", true);
-            menu_add(add, MENU_TEXT, "Texto…", true);
-            menu_add(add, MENU_MEDIA, "Vídeo o audio (archivo)…", true);
-            menu_add(add, MENU_SLIDES, "Presentación de imágenes…", true);
-            // Otra escena entera como fuente (sin bucles: ni esta ni las que ya la contienen).
-            let nest = CreatePopupMenu().unwrap_or_default();
-            let mut any = false;
-            for (i, s) in cfg.scenes.iter().enumerate().take(MAX_MENU_ITEMS) {
-                let ok = s.name != scene && !cfg.nests(&s.name, &scene, 0);
-                if ok {
-                    menu_add(nest, MENU_NEST + i as u32, &s.name, true);
-                    any = true;
+        let cmd = if let Some(c) = forced {
+            c
+        } else {
+            unsafe {
+                let menu = CreatePopupMenu().unwrap_or_default();
+                let add = CreatePopupMenu().unwrap_or_default();
+                let mon = CreatePopupMenu().unwrap_or_default();
+                for (i, m) in monitors.iter().enumerate() {
+                    let (w, h) = monitor_size(*m);
+                    menu_add(mon, MENU_MONITOR + i as u32, &format!("Pantalla {} ({w}×{h}){}", i + 1, if i == 0 { " — principal" } else { "" }), true);
                 }
-            }
-            if !any {
-                menu_add(nest, 0, "(no hay otras escenas)", false);
-            }
-            menu_sub(add, nest, "Escena");
-            menu_add(add, MENU_WEB, "Página web (overlay)…", true);
-            menu_add(add, MENU_CHAT_OVERLAY, "Chat en pantalla (Twitch + Kick)", self.overlay.is_some());
-            menu_add(add, MENU_ALERTS_OVERLAY, "Alertas en pantalla (Twitch + Kick)", self.overlay.is_some());
-            if !existing.is_empty() {
-                menu_sep(add);
-                let ex = CreatePopupMenu().unwrap_or_default();
-                for (i, n) in existing.iter().enumerate() {
-                    menu_add(ex, MENU_EXISTING + i as u32, n, true);
+                menu_sub(add, mon, "Pantalla");
+                let win = CreatePopupMenu().unwrap_or_default();
+                for (i, (_, exe, title)) in windows.iter().enumerate() {
+                    menu_add(win, MENU_WINDOW + i as u32, &format!("[{exe}] {}", short(title, 50)), true);
                 }
-                menu_sub(add, ex, "Fuente de otra escena");
-            }
-            if add_only {
-                let _ = DestroyMenu(menu);
-                popup(self.hwnd, add, at)
-            } else {
-                menu_sub(menu, add, "Añadir");
-                let has = current.is_some();
-                menu_sep(menu);
-                let props = matches!(
-                    kind,
-                    Some(
-                        SourceKind::Web { .. }
-                            | SourceKind::Window { .. }
-                            | SourceKind::Image { .. }
-                            | SourceKind::Color { .. }
-                            | SourceKind::Text { .. }
-                            | SourceKind::Media { .. }
-                    )
-                );
-                let is_text = matches!(kind, Some(SourceKind::Text { .. }));
-                menu_add(menu, MENU_PROPS, if is_text { "Cambiar el texto…" } else { "Propiedades…" }, props);
-                if let Some(SourceKind::Slideshow { files, interval_ms, looping, random, .. }) = &kind {
-                    let sm = CreatePopupMenu().unwrap_or_default();
-                    let n = crate::slides::expand(files).len();
-                    menu_add(sm, MENU_SLIDES_FOLDER, &format!("Carpeta de imágenes… ({n} imágenes)"), true);
-                    menu_add(sm, MENU_SLIDES_TIME, &format!("Segundos por imagen… ({})", *interval_ms as f32 / 1000.0), true);
-                    menu_add(sm, MENU_SLIDES_LOOP, "Repetir en bucle", true);
-                    if *looping {
-                        let _ = CheckMenuItem(sm, MENU_SLIDES_LOOP, MF_CHECKED.0);
-                    }
-                    menu_add(sm, MENU_SLIDES_RANDOM, "Orden aleatorio", true);
-                    if *random {
-                        let _ = CheckMenuItem(sm, MENU_SLIDES_RANDOM, MF_CHECKED.0);
-                    }
-                    menu_add(sm, MENU_SLIDES_BOX, "Tamaño de la caja…", true);
-                    menu_sub(menu, sm, "Presentación");
+                if windows.is_empty() {
+                    menu_add(win, 0, "(no hay ventanas visibles)", false);
                 }
-                if let Some(SourceKind::Media { looping, .. }) = &kind {
-                    menu_add(menu, MENU_MEDIA_RESTART, "Reiniciar", true);
-                    menu_add(menu, MENU_MEDIA_LOOP, "Repetir en bucle", true);
-                    if *looping {
-                        let _ = CheckMenuItem(menu, MENU_MEDIA_LOOP, MF_CHECKED.0);
+                menu_sub(add, win, "Ventana");
+                let cam = CreatePopupMenu().unwrap_or_default();
+                for (i, c) in cameras.iter().enumerate().take(MAX_MENU_ITEMS) {
+                    menu_add(cam, MENU_CAMERA + i as u32, c, true);
+                }
+                if cameras.is_empty() {
+                    menu_add(cam, 0, "(no hay cámaras)", false);
+                }
+                menu_sub(add, cam, "Cámara");
+                menu_add(add, MENU_IMAGE, "Imagen…", true);
+                menu_add(add, MENU_COLOR, "Color…", true);
+                menu_add(add, MENU_TEXT, "Texto…", true);
+                menu_add(add, MENU_MEDIA, "Vídeo o audio (archivo)…", true);
+                menu_add(add, MENU_SLIDES, "Presentación de imágenes…", true);
+                // Otra escena entera como fuente (sin bucles: ni esta ni las que ya la contienen).
+                let nest = CreatePopupMenu().unwrap_or_default();
+                let mut any = false;
+                for (i, s) in cfg.scenes.iter().enumerate().take(MAX_MENU_ITEMS) {
+                    let ok = s.name != scene && !cfg.nests(&s.name, &scene, 0);
+                    if ok {
+                        menu_add(nest, MENU_NEST + i as u32, &s.name, true);
+                        any = true;
                     }
                 }
-                if let Some(SourceKind::Text { file, style, .. }) = &kind {
+                if !any {
+                    menu_add(nest, 0, "(no hay otras escenas)", false);
+                }
+                menu_sub(add, nest, "Escena");
+                menu_add(add, MENU_WEB, "Página web (overlay)…", true);
+                menu_add(add, MENU_CHAT_OVERLAY, "Chat en pantalla (Twitch + Kick)", self.overlay.is_some());
+                menu_add(add, MENU_ALERTS_OVERLAY, "Alertas en pantalla (Twitch + Kick)", self.overlay.is_some());
+                if !existing.is_empty() {
+                    menu_sep(add);
+                    let ex = CreatePopupMenu().unwrap_or_default();
+                    for (i, n) in existing.iter().enumerate() {
+                        menu_add(ex, MENU_EXISTING + i as u32, n, true);
+                    }
+                    menu_sub(add, ex, "Fuente de otra escena");
+                }
+                if add_only {
+                    let _ = DestroyMenu(menu);
+                    popup(self.hwnd, add, at)
+                } else {
+                    menu_sub(menu, add, "Añadir");
+                    let has = current.is_some();
+                    menu_sep(menu);
+                    let props = has_props(kind.as_ref());
+                    let is_text = matches!(kind, Some(SourceKind::Text { .. }));
+                    menu_add(menu, MENU_PROPS, if is_text { "Cambiar el texto…" } else { "Propiedades…" }, props);
+                    if let Some(SourceKind::Slideshow { files, interval_ms, looping, random, .. }) = &kind {
+                        let sm = CreatePopupMenu().unwrap_or_default();
+                        let n = crate::slides::expand(files).len();
+                        menu_add(sm, MENU_SLIDES_FOLDER, &format!("Carpeta de imágenes… ({n} imágenes)"), true);
+                        menu_add(sm, MENU_SLIDES_TIME, &format!("Segundos por imagen… ({})", *interval_ms as f32 / 1000.0), true);
+                        menu_add(sm, MENU_SLIDES_LOOP, "Repetir en bucle", true);
+                        if *looping {
+                            let _ = CheckMenuItem(sm, MENU_SLIDES_LOOP, MF_CHECKED.0);
+                        }
+                        menu_add(sm, MENU_SLIDES_RANDOM, "Orden aleatorio", true);
+                        if *random {
+                            let _ = CheckMenuItem(sm, MENU_SLIDES_RANDOM, MF_CHECKED.0);
+                        }
+                        menu_add(sm, MENU_SLIDES_BOX, "Tamaño de la caja…", true);
+                        menu_sub(menu, sm, "Presentación");
+                    }
+                    if let Some(SourceKind::Media { looping, .. }) = &kind {
+                        menu_add(menu, MENU_MEDIA_RESTART, "Reiniciar", true);
+                        menu_add(menu, MENU_MEDIA_LOOP, "Repetir en bucle", true);
+                        if *looping {
+                            let _ = CheckMenuItem(menu, MENU_MEDIA_LOOP, MF_CHECKED.0);
+                        }
+                    }
+                    if let Some(SourceKind::Text { file, style, .. }) = &kind {
+                        let tm = CreatePopupMenu().unwrap_or_default();
+                        menu_add(tm, MENU_TEXT_FONT, &format!("Letra… ({}, {} px)", style.font, style.size), true);
+                        menu_add(tm, MENU_TEXT_COLOR, "Color…", true);
+                        menu_add(tm, MENU_TEXT_OUTLINE, &format!("Contorno… ({} px)", style.outline), true);
+                        menu_sep(tm);
+                        for (i, (a, label)) in [
+                            (crate::text::TextAlign::Left, "Alinear a la izquierda"),
+                            (crate::text::TextAlign::Center, "Centrar"),
+                            (crate::text::TextAlign::Right, "Alinear a la derecha"),
+                        ]
+                        .iter()
+                        .enumerate()
+                        {
+                            menu_add(tm, MENU_TEXT_ALIGN + i as u32, label, true);
+                            if style.align == *a {
+                                let _ = CheckMenuItem(tm, MENU_TEXT_ALIGN + i as u32, MF_CHECKED.0);
+                            }
+                        }
+                        menu_sep(tm);
+                        menu_add(tm, MENU_TEXT_FILE, if file.is_some() { "Dejar de leer del archivo" } else { "Leer de un archivo…" }, true);
+                        menu_add(tm, MENU_TEXT_BOX, "Tamaño de la caja…", true);
+                        menu_sub(menu, tm, "Texto");
+                    }
+                    menu_add(menu, MENU_RENAME, "Renombrar…", has);
+                    if let Some(SourceKind::Web { shutdown, url, .. }) = &kind {
+                        if url.contains("/alertas") && url.contains("127.0.0.1") {
+                            menu_add(menu, MENU_ALERTS, "Alertas…", true);
+                        }
+                        menu_add(menu, MENU_CSS, "CSS personalizado…", true);
+                        menu_add(menu, MENU_SHUTDOWN, "Apagar cuando no se ve (ahorra memoria)", true);
+                        if *shutdown {
+                            let _ = CheckMenuItem(menu, MENU_SHUTDOWN, MF_CHECKED.0);
+                        }
+                    }
+                    menu_sep(menu);
+                    menu_add(menu, MENU_UP, "Subir", has);
+                    menu_add(menu, MENU_DOWN, "Bajar", has);
+                    menu_add(menu, MENU_TOP, "Arriba del todo", has);
+                    menu_add(menu, MENU_BOTTOM, "Abajo del todo", has);
+                    menu_sep(menu);
+                    menu_add(menu, MENU_FIT, "Ajustar al lienzo", has);
+                    menu_add(menu, MENU_NATIVE, "Tamaño original", has);
+                    menu_add(menu, MENU_CROP, "Recortar…", has);
+                    let turned = current.as_ref().is_some_and(|it| it.rotation != 0.0 || it.flip_h || it.flip_v);
                     let tm = CreatePopupMenu().unwrap_or_default();
-                    menu_add(tm, MENU_TEXT_FONT, &format!("Letra… ({}, {} px)", style.font, style.size), true);
-                    menu_add(tm, MENU_TEXT_COLOR, "Color…", true);
-                    menu_add(tm, MENU_TEXT_OUTLINE, &format!("Contorno… ({} px)", style.outline), true);
+                    menu_add(tm, MENU_ROT_RIGHT, "Girar 90° a la derecha", has);
+                    menu_add(tm, MENU_ROT_LEFT, "Girar 90° a la izquierda", has);
+                    menu_add(tm, MENU_ROT_180, "Girar 180°", has);
+                    menu_add(tm, MENU_ROT_ANY, "Girar…", has);
                     menu_sep(tm);
-                    for (i, (a, label)) in [
-                        (crate::text::TextAlign::Left, "Alinear a la izquierda"),
-                        (crate::text::TextAlign::Center, "Centrar"),
-                        (crate::text::TextAlign::Right, "Alinear a la derecha"),
-                    ]
-                    .iter()
-                    .enumerate()
-                    {
-                        menu_add(tm, MENU_TEXT_ALIGN + i as u32, label, true);
-                        if style.align == *a {
-                            let _ = CheckMenuItem(tm, MENU_TEXT_ALIGN + i as u32, MF_CHECKED.0);
+                    menu_add(tm, MENU_FLIP_H, "Voltear horizontal (espejo)", has);
+                    menu_add(tm, MENU_FLIP_V, "Voltear vertical", has);
+                    if let Some(it) = &current {
+                        if it.flip_h {
+                            let _ = CheckMenuItem(tm, MENU_FLIP_H, MF_CHECKED.0);
+                        }
+                        if it.flip_v {
+                            let _ = CheckMenuItem(tm, MENU_FLIP_V, MF_CHECKED.0);
                         }
                     }
                     menu_sep(tm);
-                    menu_add(tm, MENU_TEXT_FILE, if file.is_some() { "Dejar de leer del archivo" } else { "Leer de un archivo…" }, true);
-                    menu_add(tm, MENU_TEXT_BOX, "Tamaño de la caja…", true);
-                    menu_sub(menu, tm, "Texto");
-                }
-                menu_add(menu, MENU_RENAME, "Renombrar…", has);
-                if let Some(SourceKind::Web { shutdown, url, .. }) = &kind {
-                    if url.contains("/alertas") && url.contains("127.0.0.1") {
-                        menu_add(menu, MENU_ALERTS, "Alertas…", true);
+                    menu_add(tm, MENU_TURN_RESET, "Quitar giro y volteo", turned);
+                    menu_sub(menu, tm, "Girar y voltear");
+                    let filters = current.as_ref().map(|it| it.filters.clone()).unwrap_or_default();
+                    let fm = CreatePopupMenu().unwrap_or_default();
+                    menu_add(fm, MENU_FILTER_COLOR, "Brillo, contraste, saturación y gamma…", has);
+                    menu_add(fm, MENU_FILTER_CHROMA, "Croma (quitar el fondo de color)", has);
+                    if filters.chroma.is_some() {
+                        let _ = CheckMenuItem(fm, MENU_FILTER_CHROMA, MF_CHECKED.0);
                     }
-                    menu_add(menu, MENU_CSS, "CSS personalizado…", true);
-                    menu_add(menu, MENU_SHUTDOWN, "Apagar cuando no se ve (ahorra memoria)", true);
-                    if *shutdown {
-                        let _ = CheckMenuItem(menu, MENU_SHUTDOWN, MF_CHECKED.0);
+                    menu_add(fm, MENU_FILTER_CHROMA_COLOR, "Color del croma…", filters.chroma.is_some());
+                    menu_add(fm, MENU_FILTER_CHROMA_TUNE, "Ajustar croma…", filters.chroma.is_some());
+                    menu_sep(fm);
+                    menu_add(fm, MENU_FILTER_MASK, if filters.mask.is_some() { "Cambiar la máscara de imagen…" } else { "Máscara de imagen (cámara redonda, marcos)…" }, has);
+                    menu_add(fm, MENU_FILTER_MASK_LUMA, "Máscara: usar el brillo en vez de la transparencia", filters.mask.is_some());
+                    if filters.mask.as_ref().is_some_and(|m| m.luma) {
+                        let _ = CheckMenuItem(fm, MENU_FILTER_MASK_LUMA, MF_CHECKED.0);
                     }
-                }
-                menu_sep(menu);
-                menu_add(menu, MENU_UP, "Subir", has);
-                menu_add(menu, MENU_DOWN, "Bajar", has);
-                menu_add(menu, MENU_TOP, "Arriba del todo", has);
-                menu_add(menu, MENU_BOTTOM, "Abajo del todo", has);
-                menu_sep(menu);
-                menu_add(menu, MENU_FIT, "Ajustar al lienzo", has);
-                menu_add(menu, MENU_NATIVE, "Tamaño original", has);
-                menu_add(menu, MENU_CROP, "Recortar…", has);
-                let turned = current.as_ref().is_some_and(|it| it.rotation != 0.0 || it.flip_h || it.flip_v);
-                let tm = CreatePopupMenu().unwrap_or_default();
-                menu_add(tm, MENU_ROT_RIGHT, "Girar 90° a la derecha", has);
-                menu_add(tm, MENU_ROT_LEFT, "Girar 90° a la izquierda", has);
-                menu_add(tm, MENU_ROT_180, "Girar 180°", has);
-                menu_add(tm, MENU_ROT_ANY, "Girar…", has);
-                menu_sep(tm);
-                menu_add(tm, MENU_FLIP_H, "Voltear horizontal (espejo)", has);
-                menu_add(tm, MENU_FLIP_V, "Voltear vertical", has);
-                if let Some(it) = &current {
-                    if it.flip_h {
-                        let _ = CheckMenuItem(tm, MENU_FLIP_H, MF_CHECKED.0);
+                    menu_add(fm, MENU_FILTER_MASK_OFF, "Quitar la máscara", filters.mask.is_some());
+                    menu_sep(fm);
+                    let scroll = filters.scroll.map(|s| format!(" ({}, {} px/s)", s.x, s.y)).unwrap_or_default();
+                    menu_add(fm, MENU_FILTER_SCROLL, &format!("Desplazamiento (rótulo que corre)…{scroll}"), has);
+                    menu_sep(fm);
+                    let blur = if filters.blur > 0.0 { format!(" ({} px)", filters.blur) } else { String::new() };
+                    menu_add(fm, MENU_FILTER_BLUR, &format!("Desenfoque…{blur}"), has);
+                    let sharpen = if filters.sharpen > 0.0 { format!(" ({})", filters.sharpen) } else { String::new() };
+                    menu_add(fm, MENU_FILTER_SHARPEN, &format!("Nitidez…{sharpen}"), has);
+                    let lut_name = filters.lut.as_ref().and_then(|l| std::path::Path::new(&l.path).file_name()).map(|n| format!(" ({})", n.to_string_lossy())).unwrap_or_default();
+                    menu_add(fm, MENU_FILTER_LUT, &format!("Tabla de color (LUT .cube o .png)…{lut_name}"), has);
+                    menu_add(fm, MENU_FILTER_LUT_AMOUNT, "Intensidad de la LUT…", filters.lut.is_some());
+                    menu_add(fm, MENU_FILTER_LUT_OFF, "Quitar la LUT", filters.lut.is_some());
+                    menu_sep(fm);
+                    menu_add(fm, MENU_FILTER_RESET, "Quitar filtros", !filters.is_neutral());
+                    menu_sub(menu, fm, if filters.is_neutral() { "Filtros" } else { "Filtros (activos)" });
+                    let delay = current.as_ref().and_then(|it| cfg.sources.iter().find(|s| s.name == it.source)).map_or(0, |s| s.delay_ms);
+                    let delay_txt = if delay > 0 { format!(" ({delay} ms)") } else { String::new() };
+                    menu_add(menu, MENU_VIDEO_DELAY, &format!("Retraso de la imagen…{delay_txt}"), has);
+                    let fade = current.as_ref().map_or(0, |it| it.fade_ms);
+                    let fade_txt = if fade > 0 { format!(" ({fade} ms)") } else { String::new() };
+                    menu_add(menu, MENU_ITEM_FADE, &format!("Fundido al mostrar u ocultar…{fade_txt}"), has);
+                    menu_sep(menu);
+                    let is_group = current.as_ref().is_some_and(|it| editor::is_group_item(&cfg, it));
+                    menu_add(
+                        menu,
+                        MENU_GROUP,
+                        &if group_indices.len() > 1 { format!("Agrupar las {} seleccionadas", group_indices.len()) } else { "Agrupar (elige varias con Ctrl + clic)".to_owned() },
+                        group_indices.len() > 1,
+                    );
+                    if is_group {
+                        menu_add(menu, MENU_GROUP_EDIT, "Editar el grupo", true);
+                        menu_add(menu, MENU_UNGROUP, "Desagrupar", true);
                     }
-                    if it.flip_v {
-                        let _ = CheckMenuItem(tm, MENU_FLIP_V, MF_CHECKED.0);
-                    }
+                    menu_sep(menu);
+                    menu_add(menu, MENU_REMOVE, "Quitar de la escena", has);
+                    popup(self.hwnd, menu, at)
                 }
-                menu_sep(tm);
-                menu_add(tm, MENU_TURN_RESET, "Quitar giro y volteo", turned);
-                menu_sub(menu, tm, "Girar y voltear");
-                let filters = current.as_ref().map(|it| it.filters.clone()).unwrap_or_default();
-                let fm = CreatePopupMenu().unwrap_or_default();
-                menu_add(fm, MENU_FILTER_COLOR, "Brillo, contraste, saturación y gamma…", has);
-                menu_add(fm, MENU_FILTER_CHROMA, "Croma (quitar el fondo de color)", has);
-                if filters.chroma.is_some() {
-                    let _ = CheckMenuItem(fm, MENU_FILTER_CHROMA, MF_CHECKED.0);
-                }
-                menu_add(fm, MENU_FILTER_CHROMA_COLOR, "Color del croma…", filters.chroma.is_some());
-                menu_add(fm, MENU_FILTER_CHROMA_TUNE, "Ajustar croma…", filters.chroma.is_some());
-                menu_sep(fm);
-                menu_add(fm, MENU_FILTER_MASK, if filters.mask.is_some() { "Cambiar la máscara de imagen…" } else { "Máscara de imagen (cámara redonda, marcos)…" }, has);
-                menu_add(fm, MENU_FILTER_MASK_LUMA, "Máscara: usar el brillo en vez de la transparencia", filters.mask.is_some());
-                if filters.mask.as_ref().is_some_and(|m| m.luma) {
-                    let _ = CheckMenuItem(fm, MENU_FILTER_MASK_LUMA, MF_CHECKED.0);
-                }
-                menu_add(fm, MENU_FILTER_MASK_OFF, "Quitar la máscara", filters.mask.is_some());
-                menu_sep(fm);
-                let scroll = filters.scroll.map(|s| format!(" ({}, {} px/s)", s.x, s.y)).unwrap_or_default();
-                menu_add(fm, MENU_FILTER_SCROLL, &format!("Desplazamiento (rótulo que corre)…{scroll}"), has);
-                menu_sep(fm);
-                let blur = if filters.blur > 0.0 { format!(" ({} px)", filters.blur) } else { String::new() };
-                menu_add(fm, MENU_FILTER_BLUR, &format!("Desenfoque…{blur}"), has);
-                let sharpen = if filters.sharpen > 0.0 { format!(" ({})", filters.sharpen) } else { String::new() };
-                menu_add(fm, MENU_FILTER_SHARPEN, &format!("Nitidez…{sharpen}"), has);
-                let lut_name = filters.lut.as_ref().and_then(|l| std::path::Path::new(&l.path).file_name()).map(|n| format!(" ({})", n.to_string_lossy())).unwrap_or_default();
-                menu_add(fm, MENU_FILTER_LUT, &format!("Tabla de color (LUT .cube o .png)…{lut_name}"), has);
-                menu_add(fm, MENU_FILTER_LUT_AMOUNT, "Intensidad de la LUT…", filters.lut.is_some());
-                menu_add(fm, MENU_FILTER_LUT_OFF, "Quitar la LUT", filters.lut.is_some());
-                menu_sep(fm);
-                menu_add(fm, MENU_FILTER_RESET, "Quitar filtros", !filters.is_neutral());
-                menu_sub(menu, fm, if filters.is_neutral() { "Filtros" } else { "Filtros (activos)" });
-                let delay = current.as_ref().and_then(|it| cfg.sources.iter().find(|s| s.name == it.source)).map_or(0, |s| s.delay_ms);
-                let delay_txt = if delay > 0 { format!(" ({delay} ms)") } else { String::new() };
-                menu_add(menu, MENU_VIDEO_DELAY, &format!("Retraso de la imagen…{delay_txt}"), has);
-                let fade = current.as_ref().map_or(0, |it| it.fade_ms);
-                let fade_txt = if fade > 0 { format!(" ({fade} ms)") } else { String::new() };
-                menu_add(menu, MENU_ITEM_FADE, &format!("Fundido al mostrar u ocultar…{fade_txt}"), has);
-                menu_sep(menu);
-                let is_group = current.as_ref().is_some_and(|it| editor::is_group_item(&cfg, it));
-                menu_add(
-                    menu,
-                    MENU_GROUP,
-                    &if group_indices.len() > 1 { format!("Agrupar las {} seleccionadas", group_indices.len()) } else { "Agrupar (elige varias con Ctrl + clic)".to_owned() },
-                    group_indices.len() > 1,
-                );
-                if is_group {
-                    menu_add(menu, MENU_GROUP_EDIT, "Editar el grupo", true);
-                    menu_add(menu, MENU_UNGROUP, "Desagrupar", true);
-                }
-                menu_sep(menu);
-                menu_add(menu, MENU_REMOVE, "Quitar de la escena", has);
-                popup(self.hwnd, menu, at)
             }
         };
         if cmd == 0 {

@@ -34,6 +34,7 @@ mod actualizacion;
 mod alertas;
 mod asistente;
 mod atajos;
+mod barra;
 mod chat;
 mod dialogos;
 mod emision;
@@ -57,7 +58,6 @@ const ID_SOURCES: i32 = 101;
 const ID_STREAM: i32 = 102;
 const ID_RECORD: i32 = 103;
 const ID_KEYS: i32 = 104;
-const ID_CONFIG: i32 = 105;
 const ID_RELOAD: i32 = 106;
 const ID_STATUS: i32 = 110;
 const ID_CHAT: i32 = 111;
@@ -174,6 +174,10 @@ struct App {
     record_job: Option<RecordJob>,
     /// Iniciar sesión y escribir en el chat (en su hilo).
     chat_out: crate::chat_send::ChatSender,
+    /// Barra de menús: qué está resaltado o abierto.
+    bar: Cell<barra::BarState>,
+    /// «Buscar actualizaciones» pedido a mano: decir el resultado cuando llegue.
+    update_manual: bool,
 }
 
 struct RecordJob {
@@ -272,7 +276,6 @@ impl App {
         theme::button(h, "Iniciar emisión", ID_STREAM, Style::Primary, Some(theme::ICON_STREAM));
         theme::button(h, "Grabar", ID_RECORD, Style::Record, Some(theme::ICON_RECORD));
         theme::button(h, "Claves y destinos", ID_KEYS, Style::Neutral, Some(theme::ICON_KEY));
-        theme::button(h, "Ajustes", ID_CONFIG, Style::Neutral, Some(theme::ICON_SETTINGS));
         theme::button(h, "Recargar", ID_RELOAD, Style::Neutral, Some(theme::ICON_RELOAD));
         self.create_transition_controls();
         // SS_OWNERDRAW (0x0D): la barra de estado la pintamos nosotros.
@@ -418,6 +421,7 @@ impl App {
         let mixer_hint = if hidden > 0 { format!("{hidden} sin sitio: agranda el panel") } else { "clic en un nombre para ajustarlo".to_owned() };
         theme::buffered(hdc, RECT { left: 0, top: 0, right: w, bottom: h }, |dc, r| {
             theme::fill(dc, r, theme::BG);
+            self.paint_bar(dc, w);
             theme::round(dc, self.preview_rect(&geo), 2, theme::PREVIEW_BG, Some(theme::BORDER));
             for (panel, r) in &geo.panels {
                 let hint = match panel {
@@ -534,7 +538,6 @@ impl App {
                 ID_CHAT_SEND => self.send_chat(),
                 ID_KEYS => self.open_keys(),
                 ID_UPDATE => self.start_update(),
-                ID_CONFIG => self.open_settings(),
                 ID_RELOAD => {
                     let cfg = Config::load()?;
                     self.history.borrow_mut().record(editor::Layout::of(&engine.config()));
@@ -684,6 +687,7 @@ impl App {
             }
         }
         self.poll_update();
+        self.poll_manual_update();
         self.sync_hotkeys();
         // Mientras se prepara la grabación el motor está ocupado arrancando el codificador:
         // la barra de estado espera para no bloquear la ventana.
@@ -770,7 +774,9 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             WM_LBUTTONDOWN => {
                 let (x, y) = ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32);
                 if let Some(a) = app(hwnd) {
-                    if let Some((panel, button, r)) = a.header_button_at(x, y) {
+                    if let Some(i) = a.bar_at(x, y) {
+                        a.open_bar_menu(i, false);
+                    } else if let Some((panel, button, r)) = a.header_button_at(x, y) {
                         a.header_button(panel, button, r);
                     } else if let Some(s) = a.split_at(x, y) {
                         a.split_drag = Some(s);
@@ -792,14 +798,28 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                         a.drag_panel(x, y);
                     }
                     a.set_hot_button(a.header_button_at(x, y).map(|(p, b, _)| (p, b)));
+                    a.bar_hover(x, y);
                 }
                 LRESULT(0)
             }
             WM_MOUSELEAVE => {
                 if let Some(a) = app(hwnd) {
                     a.set_hot_button(None);
+                    a.bar_leave();
                 }
                 LRESULT(0)
+            }
+            WM_MENUSELECT => {
+                barra::menu_select(wparam, lparam);
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            WM_ACTIVATE => {
+                if loword(wparam.0) as u32 == WA_INACTIVE
+                    && let Some(a) = app(hwnd)
+                {
+                    a.bar_unfocus();
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             WM_LBUTTONUP => {
                 if let Some(a) = app(hwnd) {
@@ -850,6 +870,8 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             WM_SYSCOMMAND if (wparam.0 & 0xFFF0) == SC_KEYMENU as usize && lparam.0 == 0 && app(hwnd).is_some_and(|a| std::mem::take(&mut a.swallow_alt)) => LRESULT(0),
             WM_HOTKEY => {
                 if let Some(a) = app(hwnd) {
+                    // Un atajo con Alt no es «Alt solo»: al soltarlo no se va a la barra.
+                    a.bar.set(barra::BarState { alt_alone: false, ..a.bar.get() });
                     a.on_hotkey(wparam.0);
                 }
                 LRESULT(0)
@@ -986,13 +1008,14 @@ pub fn run() -> Result<()> {
         log::warn!("copia de la configuración: {e:#}");
     }
     let first_run = !crate::config::config_dir().join("config.json").exists();
+    // «Primeros pasos» también se puede volver a abrir desde Ayuda.
+    register(w!("StreamingoWizard"), Some(asistente::wizard_proc), theme::brush(theme::PANEL))?;
     // La primera vez, «Primeros pasos» antes de arrancar el motor: así el lienzo nace con la
     // resolución elegida.
     let (mut import_obs, mut wizard_done) = (false, false);
     if first_run {
         let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
         theme::init(scale);
-        register(w!("StreamingoWizard"), Some(asistente::wizard_proc), theme::brush(theme::PANEL))?;
         let obs = crate::obs_import::current();
         let outcome = asistente::run(scale, obs.as_ref().map(|(c, _)| c.as_str()));
         import_obs = outcome == asistente::Outcome::ImportObs;
@@ -1087,6 +1110,8 @@ pub fn run() -> Result<()> {
         record_job: None,
         chat_out: crate::chat_send::ChatSender::start(engine.config().chat.clone()),
         css_done: crossbeam_channel::unbounded(),
+        bar: Cell::new(barra::BarState::default()),
+        update_manual: false,
         overlay: match crate::overlay::Overlay::start(engine.config().chat.overlay_port) {
             Ok(o) => Some(o),
             Err(e) => {
@@ -1158,6 +1183,10 @@ pub fn run() -> Result<()> {
                 || a.settings_hwnd.is_some_and(|k| IsDialogMessageW(k, &msg).as_bool())
                 || a.alerts_hwnd.is_some_and(|k| IsDialogMessageW(k, &msg).as_bool())
             {
+                continue;
+            }
+            // Alt, F10 y Alt+letra abren la barra de menús.
+            if GetAncestor(msg.hwnd, GA_ROOT) == hwnd && a.bar_key(&msg) {
                 continue;
             }
             // Ctrl+Z deshace y Ctrl+Y (o Ctrl+Mayús+Z) rehace, en toda la ventana principal.

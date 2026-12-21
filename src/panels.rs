@@ -270,6 +270,8 @@ impl Split {
 
 /// Medidas en px físicos.
 pub struct Metrics {
+    /// Lo que ocupa arriba la barra de menús.
+    pub top: i32,
     pub gap: i32,
     pub status_h: i32,
     /// Ancho de la columna y alto de la franja de abajo pedidos.
@@ -336,13 +338,14 @@ pub fn geometry(w: i32, h: i32, arr: &Arrangement, m: &Metrics) -> Geo {
     let has_col = !arr.column.is_empty();
     let has_strip = !arr.bottom.is_empty();
     let side = if has_col { m.side.clamp(m.min_side, (w - m.min_view_w).max(m.min_side)) } else { 0 };
-    let bottom = if has_strip { m.bottom.clamp(m.min_bottom, (edge - m.min_view_h).max(m.min_bottom)) } else { 0 };
+    let bottom = if has_strip { m.bottom.clamp(m.min_bottom, (edge - m.top - m.min_view_h).max(m.min_bottom)) } else { 0 };
     let hy = edge - bottom; // donde empieza la franja de abajo
     let upper = if has_strip { hy - g / 2 } else { edge };
+    let t = m.top + g;
     let (view, column) = match (has_col, arr.column_left) {
-        (false, _) => (rect(g, g, w - g, upper), None),
-        (true, false) => (rect(g, g, w - side - g / 2, upper), Some(rect(w - side + g / 2, g, w - g, upper))),
-        (true, true) => (rect(side + g / 2, g, w - g, upper), Some(rect(g, g, side - g / 2, upper))),
+        (false, _) => (rect(g, t, w - g, upper), None),
+        (true, false) => (rect(g, t, w - side - g / 2, upper), Some(rect(w - side + g / 2, t, w - g, upper))),
+        (true, true) => (rect(side + g / 2, t, w - g, upper), Some(rect(g, t, side - g / 2, upper))),
     };
     let mut panels = Vec::new();
     let mut splits = Vec::new();
@@ -356,7 +359,7 @@ pub fn geometry(w: i32, h: i32, arr: &Arrangement, m: &Metrics) -> Geo {
             }
         }
         let x = if arr.column_left { col.right } else { col.left - g };
-        splits.push((Split::Side, rect(x - 2, g, x + g + 2, upper)));
+        splits.push((Split::Side, rect(x - 2, t, x + g + 2, upper)));
     }
     let strip = has_strip.then(|| rect(g, hy + g / 2, w - g, edge));
     if let Some(st) = strip {
@@ -444,7 +447,7 @@ mod tests {
     use super::*;
 
     fn metrics() -> Metrics {
-        Metrics { gap: 8, status_h: 30, side: 340, bottom: 210, min_side: 250, min_view_w: 420, min_bottom: 140, min_view_h: 260, min_panel_h: 90, min_panel_w: 160 }
+        Metrics { top: 0, gap: 8, status_h: 30, side: 340, bottom: 210, min_side: 250, min_view_w: 420, min_bottom: 140, min_view_h: 260, min_panel_h: 90, min_panel_w: 160 }
     }
 
     fn no_overlap(geo: &Geo) {
@@ -471,6 +474,20 @@ mod tests {
         assert_eq!(geo.rect(Panel::Controls).unwrap().right, 1392);
         assert!((geo.rect(Panel::Mixer).unwrap().right - geo.view.right).abs() <= 2);
         assert_eq!(geo.splits.len(), 6);
+    }
+
+    #[test]
+    fn la_barra_de_menus_empuja_todo_hacia_abajo() {
+        let arr = Arrangement::default();
+        let plain = geometry(1400, 900, &arr, &metrics());
+        let geo = geometry(1400, 900, &arr, &Metrics { top: 28, ..metrics() });
+        no_overlap(&geo);
+        assert_eq!(geo.view.top, plain.view.top + 28);
+        assert_eq!(geo.column.unwrap().top, plain.column.unwrap().top + 28);
+        // Nada se mete en la barra, y la franja de abajo y la barra de estado siguen igual.
+        assert!(geo.panels.iter().all(|(_, r)| r.top >= 28) && geo.splits.iter().all(|(_, r)| r.top >= 28));
+        assert_eq!(geo.strip, plain.strip);
+        assert_eq!(geo.status, plain.status);
     }
 
     #[test]

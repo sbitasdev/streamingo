@@ -40,6 +40,7 @@ mod output;
 mod overlay;
 mod panels;
 mod probe;
+mod profiles;
 mod recorder;
 mod report;
 mod resample;

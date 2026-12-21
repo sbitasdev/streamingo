@@ -316,26 +316,21 @@ fn snap(v: f32, size: f32, canvas: f32, dist: f32) -> f32 {
     v
 }
 
-const MENU_PROJECTOR: u32 = 4000; // 4000–4099: una por pantalla
-const MENU_PROJECTOR_WINDOW: u32 = 4100;
-const MENU_PROJECTOR_CLOSE: u32 = 4101;
-const MENU_SCREENSHOT: u32 = 4102;
+pub(super) const MENU_PROJECTOR: u32 = 4000; // 4000–4099: una por pantalla
+pub(super) const MENU_PROJECTOR_WINDOW: u32 = 4100;
+pub(super) const MENU_PROJECTOR_CLOSE: u32 = 4101;
+pub(super) const MENU_SCREENSHOT: u32 = 4102;
 const MENU_SCREENSHOT_HOTKEY: u32 = 4103;
-const MENU_STATS: u32 = 4104;
-const MENU_ABOUT: u32 = 4106;
-const MENU_MULTIVIEW: u32 = 4105;
+pub(super) const MENU_STATS: u32 = 4104;
+pub(super) const MENU_ABOUT: u32 = 4106;
+pub(super) const MENU_MULTIVIEW: u32 = 4105;
 
 impl App {
     /// Clic derecho en la vista previa: proyectores.
     pub(super) fn preview_menu(&mut self, at: (i32, i32)) {
-        let monitors = crate::capture::monitors();
         let cmd = unsafe {
             let menu = CreatePopupMenu().unwrap_or_default();
-            let full = CreatePopupMenu().unwrap_or_default();
-            for (i, m) in monitors.iter().enumerate().take(MAX_MENU_ITEMS) {
-                let (w, h) = monitor_size(*m);
-                menu_add(full, MENU_PROJECTOR + i as u32, &format!("Pantalla {} ({w}×{h})", i + 1), true);
-            }
+            let full = self.projector_screens_menu();
             let studio = self.engine.studio_mode();
             menu_add(menu, MENU_STUDIO, "Modo estudio (editar sin que salga)", true);
             if studio {
@@ -361,9 +356,24 @@ impl App {
             menu_add(menu, MENU_ABOUT, "Acerca de Streamingo…", true);
             popup(self.hwnd, menu, at)
         };
-        if self.on_panel_cmd(cmd, None) {
-            return;
+        if !self.on_panel_cmd(cmd, None) {
+            self.on_preview_cmd(cmd);
         }
+    }
+
+    /// Submenú con un proyector a pantalla completa por pantalla.
+    pub(super) fn projector_screens_menu(&self) -> HMENU {
+        let full = unsafe { CreatePopupMenu().unwrap_or_default() };
+        for (i, m) in crate::capture::monitors().iter().enumerate().take(MAX_MENU_ITEMS) {
+            let (w, h) = monitor_size(*m);
+            menu_add(full, MENU_PROJECTOR + i as u32, &format!("Pantalla {} ({w}×{h})", i + 1), true);
+        }
+        full
+    }
+
+    /// Las órdenes del menú de la vista previa (también las usa la barra de menús).
+    pub(super) fn on_preview_cmd(&mut self, cmd: u32) -> bool {
+        let monitors = crate::capture::monitors();
         match cmd {
             MENU_STUDIO | MENU_STUDIO_GO => {
                 let r = if cmd == MENU_STUDIO { self.engine.set_studio_mode(!self.engine.studio_mode()) } else { self.engine.studio_transition() };
@@ -392,8 +402,9 @@ impl App {
                 }
             }
             _ if (MENU_PROJECTOR..MENU_PROJECTOR + 100).contains(&cmd) => self.open_projector(monitors.get((cmd - MENU_PROJECTOR) as usize).copied(), false),
-            _ => {}
+            _ => return false,
         }
+        true
     }
 
     /// El directo a pantalla completa en `monitor`, o en una ventana normal. Esc lo cierra.

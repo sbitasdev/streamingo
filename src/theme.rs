@@ -72,7 +72,6 @@ pub const ICON_RELOAD: char = '\u{E72C}';
 pub const ICON_DOWNLOAD: char = '\u{E896}';
 pub const ICON_VOLUME: char = '\u{E767}';
 pub const ICON_MUTED: char = '\u{E74F}';
-pub const ICON_SETTINGS: char = '\u{E713}';
 pub const ICON_HEADPHONES: char = '\u{E7F6}';
 pub const ICON_ADD: char = '\u{E710}';
 pub const ICON_MORE: char = '\u{E712}';

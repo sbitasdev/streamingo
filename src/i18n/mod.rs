@@ -70,6 +70,12 @@ fn set_english(on: bool) {
     TEST_ENGLISH.with(|e| e.set(on));
 }
 
+/// Para los tests de otros módulos: el idioma de este hilo.
+#[cfg(test)]
+pub fn set_english_for_tests(on: bool) {
+    set_english(on);
+}
+
 #[cfg(test)]
 pub fn is_english() -> bool {
     TEST_ENGLISH.with(|e| e.get())
