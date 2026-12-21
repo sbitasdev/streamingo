@@ -1,8 +1,7 @@
 # Streamingo — Arquitectura
 
 App de directo nativa para Windows, en Rust, que sustituye a OBS + Aitum Multistream + Social Stream Ninja
-en el montaje de `D:\Stream`. Inspirada en la idea de midulive (macOS), pero **escrita de cero**: no se copia
-código de midulive.
+en el montaje de `D:\Stream`. **Escrita de cero.**
 
 ## Principios
 

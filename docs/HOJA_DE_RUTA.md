@@ -4,8 +4,8 @@ Redactada el 2026-12-16, con Streamingo en la v1.6.0 (84 commits, 126 tests, una
 
 ## Dónde estamos
 
-**El planteamiento original** (docs/ARQUITECTURA.md): una app de directo nativa para Windows, escrita de cero e
-inspirada en midulive, que sustituya a OBS, Aitum Multistream y Social Stream Ninja en el montaje de `D:\Stream`.
+**El planteamiento original** (docs/ARQUITECTURA.md): una app de directo nativa para Windows, escrita de cero,
+que sustituya a OBS, Aitum Multistream y Social Stream Ninja en el montaje de `D:\Stream`.
 Tenía que gastar menos y necesitar menos parches. Los hitos H0–H7 están cubiertos y hay muchos extras.
 
 **Lo que va bien:**

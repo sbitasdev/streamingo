@@ -1,0 +1,191 @@
+# Streamingo · documentación técnica
+
+> ¿Buscas qué es Streamingo y cómo descargarlo? Está en el [README](README.md). Aquí va el detalle: qué hace cada
+> función, consumo medido, comandos, cómo se publica y cómo se compila.
+
+App de directo nativa para Windows, en Rust: captura, composición, codificación y multistream en la GPU.
+Diseño en [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md); lo hecho y lo que queda, en
+[docs/HOJA_DE_RUTA.md](docs/HOJA_DE_RUTA.md).
+
+## Qué hace
+
+- **Multistream**: Twitch y Kick (RTMPS) a la vez desde una sola codificación. Cada destino reconecta solo
+  (1, 2, 4, 8 y luego cada 10 s) sin afectar a los demás. Sustituye a Aitum Multistream y a `auto-kick.js`.
+- **Escenas** con fuentes de pantalla, ventana o juego (por ejecutable, se engancha sola cuando el programa se abre),
+  cámara, imágenes, colores, **texto** y **páginas web** (tus overlays de `localhost:8787`, VDO.Ninja…) con fondo
+  transparente y su CSS personalizado.
+- **Texto** con la letra, tamaño, color, contorno y alineación que quieras, escrito o **leído de un archivo** (se
+  actualiza solo cuando el archivo cambia: «ahora suena», contadores). Va en una caja fija: si crece no se estira.
+- **Escenas dentro de escenas** (Añadir → Escena): la «Cámara» con su marco se monta una vez y se pone en todas las
+  escenas que quieras; al cambiarla, cambia en todas. Se puede mover, escalar, girar, voltear y hacer transparente
+  como cualquier fuente (el recorte y los filtros del elemento que pone la escena no se aplican). Streamingo no deja meter
+  una escena dentro de sí misma.
+- **Presentación de imágenes**: todas las de una carpeta, cada los segundos que quieras, en bucle o al azar, encajadas
+  sin deformarse.
+- **Vídeo o audio de un archivo** (mp4, mkv, mov, webm, mp3…), en bucle o una vez, decodificado en la GPU. Su sonido
+  sale en el mezclador como una entrada más (volumen, filtros, cascos). Solo suena mientras se ve y empieza desde el
+  principio cada vez que aparece la escena; **Reiniciar** lo vuelve a lanzar (también desde obs-websocket).
+- **Interfaz oscura y ajustable**: tema oscuro con barra de título a juego, botones con iconos, medidores de
+  audio por segmentos (verde, amarillo, rojo) y chat con el color de cada usuario. Los paneles se ajustan
+  arrastrando el hueco entre ellos, y el reparto se recuerda en `%APPDATA%\Streamingo\interfaz.json`, igual que la
+  posición y el tamaño de la ventana.
+- **Paneles donde quieras**: arrastra el título de Escenas, Fuentes, Chat, Mezclador o Emisión y suéltalo sobre otro
+  panel (antes o después de él), en el borde izquierdo o derecho de la vista previa (la columna pasa a ese lado) o
+  en su parte de abajo (a la franja inferior). Clic derecho en un título para ocultarlo, volver a mostrar los
+  ocultos, cambiar la columna de lado o **Restablecer paneles** (también en **Paneles** del menú de la vista
+  previa). En una columna estrecha el mezclador pone cada entrada en dos líneas.
+- **Ajustes sin JSON**: botón **Ajustes** para resolución, fps, bitrate de vídeo, audio y grabación, bitrate adaptativo,
+  duración de la transición, carpeta de grabaciones y repetición instantánea. Todo se comprueba antes de guardar.
+- **Editor en la interfaz**: clic derecho en Escenas o Fuentes para añadir (pantalla, ventana, cámara, imagen, color,
+  web o una fuente de otra escena), ordenar, renombrar, ajustar al lienzo, recortar, cambiar propiedades y quitar. En las
+  fuentes, **Girar y voltear** (90°, 180°, ángulo libre y espejo). En las
+  fuentes web, **CSS personalizado…** lo abre en el Bloc de notas y se aplica cada vez que guardas. Las fuentes
+  se arrastran y redimensionan en la vista previa (Mayús para deformar) y se recortan con **Alt + arrastrar**
+  desde el borde que quieras quitar. Un clic sin arrastrar no mueve nada, las flechas mueven 1 px (10 con Mayús) y
+  **Ctrl+Z / Ctrl+Y** deshacen y rehacen los cambios de escenas y fuentes.
+- **Filtros por fuente** (clic derecho → Filtros): brillo, contraste, saturación, gamma, **croma** para fondo verde
+  (o del color que elijas), **máscara de imagen** (cámara redonda, marcos; por transparencia o por brillo),
+  **desplazamiento** (rótulos que corren), **desenfoque** (gaussiano, de 1 a 100 px, también para difuminar un
+  fondo), **nitidez** y **tabla de color (LUT)** en `.cube` o en PNG de 512×512 como las de OBS, con su intensidad.
+  Todo en la GPU.
+- **Audio por aplicación** (juego, cliente, Discord, música, overlays) más micro y escritorio, con **deslizador de
+  volumen** como en OBS (rueda: 1 dB; doble clic: 0 dB) y silencio. Cualquier entrada se puede
+  **escuchar por los cascos**, por la salida que elijas en **Escuchar por**; el mezclador la marca con un icono. El
+  sonido del escritorio solo si esa salida no es la predeterminada de Windows (si no, se oiría a sí mismo).
+  El micro puede ser uno concreto (p. ej. NVIDIA Broadcast). Clic en el nombre de una entrada del mezclador para
+  elegir micro, volumen en dB, renombrar, añadir o quitar entradas, ponerles **supresión de ruido** (RNNoise, la misma
+  que el filtro de OBS), **puerta de ruido** o **compresor** y **retardo** (hasta 2 s, para cuadrar el micro con la cámara), también en pleno directo (las que no
+  cambian no se cortan).
+- **Bitrate adaptativo**: si tu subida no da abasto, baja la calidad en vez de cortarse y la recupera sola cuando la
+  conexión se despeja. Probado contra un receptor limitado a 3000 kbps: de 6000 baja a unos 3000 sin perder frames.
+  Afecta también a la grabación mientras dure; se apaga en **Ajustes**.
+- **Grabación** a MP4 sin recodificar, que sigue siendo reproducible si se corta la luz. Se puede **pausar** (clic
+  derecho en **Grabar**, con atajo o desde obs-websocket) sin cortar el archivo ni dejar huecos.
+- **Repetición instantánea**: los últimos 30 s del directo en memoria (se activa sola al emitir) y un atajo para
+  guardarlos como clip MP4. Clic derecho en **Grabar** para activarla, guardarla o ponerle atajo.
+- **Atajos de teclado globales**, que funcionan con el juego delante: escena, silenciar, emitir, grabar y guardar
+  repetición. Clic derecho en la escena, en la entrada del mezclador o en los botones. Terminar el directo con un
+  atajo pide pulsarlo dos veces.
+- **Transiciones entre escenas**: corte, fundido, deslizar y barrido, en cualquier dirección y con la duración que
+  quieras (menú de escenas → Transición). También desde obs-websocket. **Limitador** en la mezcla de audio para que
+  los picos no distorsionen.
+- **Se actualiza solo**: ver más abajo.
+- **A prueba de despistes**: abrirlo dos veces trae la ventana que ya estaba (nunca dos emisiones), copia diaria de la
+  configuración en `%APPDATA%\Streamingo\copias` (si `config.json` se estropea, se recupera solo) y los fallos inesperados
+  quedan en el registro con su traza.
+- **Compatible con obs-websocket v5**: el deck del móvil, `server.js` y `herramientas/obs.js` del kit funcionan sin cambios.
+- **Importa tu colección de OBS** con escenas, fuentes (también texto y multimedia), giros y volteos, filtros de audio y
+  de vídeo (supresión de ruido, puerta, compresor, ganancia, croma, corrección de color, máscara, desplazamiento,
+  nitidez y LUT), audio, supervisión de audio,
+  transición, destinos y atajos de teclado (escenas, silenciar, emitir, grabar y repetición). Lo que Streamingo no tiene
+  sale en una lista de avisos al terminar. La primera vez que
+  se abre Streamingo lo ofrece, y después está en el menú de Escenas (**Importar de OBS…**).
+- **Chat de Twitch y Kick** en un panel. Clic derecho en el chat para poner tus canales; se lee sin cuentas.
+- **Escribir en el chat** desde la caja de debajo (Intro envía) a Twitch, a Kick o a los dos (**Escribir en**).
+  Se inicia sesión con tu cuenta una vez (clic derecho → **Iniciar sesión en Twitch / Kick**) y Streamingo la recuerda,
+  cifrada con tu usuario de Windows. Hace falta una aplicación tuya en cada sitio (se registra una vez, gratis):
+  - Twitch: dev.twitch.tv/console → Registrar tu aplicación, con URL de redirección `http://localhost`, categoría
+    Chat Bot y tipo de cliente **Público**. Streamingo pide su «ID de cliente», abre `twitch.tv/activate` y tú pones el
+    código que sale en el chat.
+  - Kick: kick.com/settings/developer (pide 2FA), con la dirección de vuelta `http://localhost:4467/callback` y
+    permisos de leer usuario, leer canal y escribir en el chat. Streamingo pide su «Client ID» y su «Client Secret» y abre
+    el navegador para que aceptes.
+- **Modo estudio** (menú de escenas o clic derecho en la vista previa): lo que editas sale a la izquierda y no se ve
+  en el directo, que está a la derecha con un marco rojo, hasta que lo pasas con **Pasar a directo** (con la
+  transición; también con un atajo o desde obs-websocket). Al quitarlo, se queda en directo lo que estaba.
+- **Proyector**: clic derecho en la vista previa para ver el directo a pantalla completa en otro monitor o en una
+  ventana aparte (Esc lo cierra).
+- **Barra de estado** con fps, CPU de Streamingo y, en directo, el estado de cada destino y el bitrate.
+- **Chat en pantalla propio** (Añadir → Chat en pantalla): los dos chats juntos en una fuente transparente, sin Social
+  Stream Ninja, con los **emotes como imagen**: los de Twitch, los de Kick y los de 7TV y BetterTTV (globales y
+  los de tu canal, que se descargan al conectar). Es una página local, `http://127.0.0.1:4466/chat?max=12&fade=60&size=22` (`fade` en segundos, 0 = no
+  desaparecen; `nocolon` quita los dos puntos tras el nombre), así que se le puede cambiar el estilo con **CSS
+  personalizado…**. `streamingo run --chat-demo` la enseña con mensajes de ejemplo.
+- **Emisión vertical 9:16** (TikTok, Shorts): clic derecho en Escenas → **Nueva escena vertical**, que ya trae
+  tu escena horizontal dentro sobre un fondo; se edita como las demás, en un lienzo vertical. En **Claves y
+  destinos** se añaden destinos y se marca «9:16» en los que deben recibirla. «Iniciar emisión» manda las dos a
+  la vez, con el mismo audio; resolución y bitrate verticales en **Ajustes**.
+- **Alertas sin Social Stream Ninja**: Streamingo lee seguidores, suscripciones, resubs, subs regaladas, bits, raids y
+  Kicks de Twitch y de Kick, los enseña en el panel de chat y los reparte, junto con el chat, en
+  `ws://127.0.0.1:4466/api` con los mismos campos que la API de SSN (`type`, `chatname`, `chatmessage`, `event`,
+  `meta`…). Basta cambiar la dirección del WebSocket en alertas, metas o bots de comandos hechos para SSN. Los
+  seguidores de Twitch necesitan haber iniciado sesión de Twitch en el chat (permiso `moderator:read:followers`).
+- Solo vuelve a dibujar el lienzo cuando cambia algo.
+
+## Consumo medido
+
+Escena «Inicio» importada (fondo, 4 overlays web y chat de SSN), emitiendo a 1080p60 6000 kbps a un receptor local
+**y grabando a la vez**, RTX 3080:
+
+| | CPU (un núcleo) | Memoria privada | Hilos |
+|---|---|---|---|
+| Streamingo | **3,1 %** | 225 MB | 91 |
+| Sus overlays web (WebView2) | 13,3 % | 487 MB | 339 |
+
+60 fps estables, 0 frames descartados. Medido con la versión 1.4; hoy el ejecutable ocupa unos 7 MB y el
+instalador 4,3 MB. Con el servidor de overlays apagado la escena estaba casi
+quieta; con overlays animados el compositor redibuja más, aunque cada dibujo cuesta centésimas de milisegundo.
+
+## Pasar de OBS a Streamingo
+
+1. Compila: `cargo build --release` (el ejecutable queda en `target\release\streamingo.exe`).
+2. **Cierra OBS** (comparten el puerto de obs-websocket) y abre `streamingo.exe`.
+3. La primera vez pregunta si traer tu montaje de OBS y, aparte, si copiar las claves de emisión (cifradas con tu
+   usuario de Windows, nunca se muestran). También desde la consola: `streamingo import-obs [--claves]`.
+4. Revisa las escenas en la vista previa. El importador trae el mismo micro que usaba OBS.
+5. Prueba en Twitch sin publicar: en **Claves y destinos** añade `?bandwidthtest=true` al final de la clave de Twitch,
+   desactiva Kick y emite un minuto. Míralo en Twitch Inspector y quita el `?bandwidthtest=true` después.
+
+La configuración queda en `%APPDATA%\Streamingo\config.json` (**Ajustes → Abrir config.json**) y el registro en
+`%LOCALAPPDATA%\Streamingo\logs\streamingo.log`.
+
+## Actualizaciones
+
+Streamingo se ejecuta desde este repositorio y se actualiza con git. Al abrirse (y cada 6 horas) mira si en el remoto hay
+una etiqueta `vX.Y.Z` más nueva. Si la hay, aparece el botón **Actualizar a vX.Y.Z** al lado de la barra de estado. La
+actualización trae el código (`merge --ff-only`), recompila en segundo plano y reinicia Streamingo. Nunca lo hace en
+directo ni grabando. Si hay cambios locales sin guardar, o la rama se ha separado, no toca nada y lo dice.
+
+Para publicar una versión, con el árbol limpio:
+
+```powershell
+.\scripts\publicar.ps1 1.0.1
+```
+
+El script sube el número en `Cargo.toml`, pasa los tests, compila, hace commit, etiqueta `v1.0.1` y lo sube. También
+se puede actualizar a mano con `streamingo update` (o comprobar con `streamingo update --check`).
+
+Cada versión sale de dos formas, en `dist\` y en la release de GitHub:
+- **Instalador** (`Streamingo-X.Y.Z-instalador.exe`, con [Inno Setup](https://jrsoftware.org/isinfo.php)): se instala
+  solo para el usuario, sin pedir administrador, en `%LOCALAPPDATA%\Programs\Streamingo` (o la carpeta que elijas),
+  en español o inglés, con acceso en el menú Inicio y en el escritorio (casilla marcada por defecto) y desinstalador.
+  Al desinstalar pregunta si borrar también la configuración (por defecto no; sin ventanas, solo con
+  `/BORRARDATOS=si`). Se hace con
+  `.\scripts\instalador.ps1 X.Y.Z` (necesita `winget install JRSoftware.InnoSetup`).
+- **Zip portable** (`Streamingo-X.Y.Z.zip`): se descomprime y se abre, sin instalar nada.
+
+## Comandos
+
+```powershell
+streamingo                                         # la aplicación
+streamingo import-obs [--coleccion X] [--perfil Y] [--salida archivo] [--claves]
+streamingo run --config escena.json --secs 10 --snapshot lienzo.png --record [--rtmp url] [--ws] [--switch escena] [--replay] [--chat-demo]
+streamingo selftest --secs 10 --flv prueba.flv --mic --app Discord.exe
+streamingo sink --port 1935 --dir carpeta [--kbps 3000]   # receptor RTMP local (con subida lenta simulada)
+streamingo devices                                 # cámaras, monitores y micros
+streamingo update [--check]                        # trae la última versión publicada y recompila
+streamingo chat twitch:canal kick:canal            # muestra el chat en la consola
+streamingo probe archivo.mp4                       # descodifica un vídeo entero y cuenta frames y huecos
+cargo test                                    # unos 190 tests (RTMP, FLV, MP4, compositor en GPU, mezclador, config…)
+```
+
+## Pendiente
+
+- Juegos en pantalla completa exclusiva: la captura de Windows no los ve (OBS se inyecta en el juego para eso); LoL en
+  «sin bordes» sí.
+
+## Licencia
+
+GPL v3 o posterior: ver [LICENSE](LICENSE), los [términos de uso](TERMINOS.md) y la [privacidad](PRIVACIDAD.md). Las
+bibliotecas que usa conservan sus licencias: `python scripts/avisos.py` genera `AVISOS-TERCEROS.txt`, que va en el zip y
+en el instalador, y `cargo deny check` (también en la CI) comprueba que todas sean compatibles.
