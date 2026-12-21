@@ -65,4 +65,4 @@ if ($gh) {
   Write-Warning "No está gh (GitHub CLI): sube $zip a una release de GitHub a mano."
 }
 Write-Host "Publicada v$Version. Los Streamingo instalados la verán en unos minutos (o con: streamingo update)."
-Write-Host "En la release v$Version: instalador, zip, $bin (SHA-256 $sha) y latest.json, que es lo que miran los Streamingo instalados."
+Write-Host "En la release v${Version}: instalador, zip, $bin (SHA-256 $sha) y latest.json, que es lo que miran los Streamingo instalados."
