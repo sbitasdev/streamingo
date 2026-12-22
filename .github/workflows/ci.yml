@@ -1,12 +1,17 @@
 # Comprobaciones de cada push y pull request: formato, clippy sin avisos y tests.
 # Los tests que necesitan GPU se saltan solos si el runner no tiene (ver compositor.rs);
 # los que necesitan red o hardware concreto están con #[ignore] y se lanzan a mano.
+# Las acciones van fijadas por commit: una etiqueta se puede mover a otro código.
 name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
+
+# Solo leer el código: ni las acciones ni un pull request pueden cambiar nada en GitHub.
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -19,11 +24,12 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Formato
         run: cargo fmt --check
       - name: Clippy
@@ -36,7 +42,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
           command: check advisories licenses sources bans
