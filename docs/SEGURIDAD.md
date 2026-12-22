@@ -8,15 +8,22 @@ versión; los arreglos están en los commits que se indican.
 | Crítica | 0 | – |
 | Alta | 2 | 2 |
 | Media | 3 | 3 |
-| Baja | 9 | 3 |
+| Baja | 9 | 8 |
 
 ## Cómo se ha hecho y qué falta
 
-- **Revisión a mano**, siguiendo cada dato no confiable desde donde entra hasta donde se usa. Los
-  hallazgos salen de leer el código. Los arreglos tienen tests, salvo el límite de fragmentos (9). No se ha montado ningún ataque completo contra la app en marcha.
-- **Claude Security no ha dado resultados.** El escaneo del repositorio se cortó a medias, sin
-  hallazgos verificados, y el análisis de superficie de ataque no se llegó a ejecutar. Este
-  informe no tiene, por tanto, una segunda verificación independiente.
+- **El escaneo de Claude Security sigue sin completarse.** Se cortó a medias, sin hallazgos verificados,
+  y el análisis de superficie de ataque no se llegó a ejecutar. Esta auditoría es una **revisión a
+  mano**, sin una segunda verificación independiente.
+- **Cómo:** siguiendo cada dato no confiable desde donde entra hasta donde se usa. Los hallazgos salen
+  de leer el código.
+- **Qué se ha probado:** casi todos los arreglos tienen tests (los que no: 9, 14 y el tope exacto de
+  cada descarga del 11). Además, con la app compilada, en un escritorio oculto y con una
+  configuración de prueba: chat y alertas en el lienzo, una web de fuera rechazada en
+  obs-websocket y en `/api`, un cliente de Node que sí conecta, exportar un perfil, importar uno
+  manipulado y el aviso de `rtmp://`.
+- **Qué no se ha probado:** una emisión real, el inicio de sesión de Kick de verdad, la CI con las
+  acciones fijadas (se verá en el próximo push) y el deck del móvil.
 - **Sin revisar a fondo:** los bloques `unsafe` de Direct3D, WASAPI y Media Foundation, los
   descodificadores de Windows ante archivos de vídeo o imagen maliciosos, y qué hace WebView2 con
   ventanas emergentes o permisos que pida una fuente web.
@@ -114,24 +121,31 @@ las abre para ese usuario) y cambiar el exe sin ayuda de Streamingo.
 | N.º | Hallazgo | Dónde | Escenario | Estado |
 |---|---|---|---|---|
 | 6 | El perfil exportado llevaba la carpeta de grabación | `src/profiles.rs:162` | Al compartirlo se ve el nombre de usuario de Windows (`C:\Users\…`) | Arreglado en `5a1915a` |
-| 7 | El perfil exportado puede llevar otras rutas completas | `src/profiles.rs:162` | Lo mismo, con el vídeo de la transición o una imagen de alerta escrita a mano | Pendiente: quitarlas al exportar |
+| 7 | El perfil exportado puede llevar otras rutas completas | `src/profiles.rs:162` | Lo mismo, con el vídeo de la transición o una imagen de alerta escrita a mano | Arreglado en `4b97d4c` |
 | 8 | Un mensaje RTMP que encoge a medias hacía crecer la memoria | `src/rtmp.rs:212` | Un servidor RTMP malicioso agota la memoria en pleno directo | Arreglado en `b14beb5` |
 | 9 | Fragmentos WebSocket sin límite | `src/ws.rs:113` y `238` | Un programa local agota la memoria antes de identificarse | Arreglado en `b14beb5` |
-| 10 | Con `rtmp://` la clave viaja sin cifrar | `src/ui/emision.rs:675` | Alguien en la misma wifi la lee. «Nuevo destino» propone `rtmp://` | Pendiente: proponer `rtmps://` y avisar |
-| 11 | Respuestas HTTP sin límite de tamaño | `src/update.rs:189`, `src/chat.rs:382` | Un servicio de emotes comprometido agota la memoria | Pendiente: límite por petición |
-| 12 | Una web puede cortar el inicio de sesión de Kick | `src/chat_send.rs:323` | Llama a `localhost:4467/callback` en esos minutos. No puede robar la sesión: hay `state` y PKCE | Pendiente: ignorar vueltas con otro `state` |
-| 13 | El exe y el instalador no llevan firma de Windows | `scripts/publicar.ps1`, `installer/streamingo.iss` | SmartScreen avisa y nadie puede distinguir una copia falsa | Pendiente: certificado Authenticode |
-| 14 | La CI usa acciones de terceros por etiqueta y sin `permissions` | `.github/workflows/ci.yml` | Una acción comprometida corre con el token de la CI | Pendiente: fijarlas por SHA y `permissions: contents: read` |
+| 10 | Con `rtmp://` la clave viaja sin cifrar | `src/ui/emision.rs:675` | Alguien en la misma wifi la lee. «Nuevo destino» propone `rtmp://` | Arreglado en `ff45f73`; ver la nota |
+| 11 | Respuestas HTTP sin límite de tamaño | `src/update.rs:189`, `src/chat.rs:382` | Un servicio de emotes comprometido agota la memoria | Arreglado en `3394770` |
+| 12 | Una web puede cortar el inicio de sesión de Kick | `src/chat_send.rs:323` | Llama a `localhost:4467/callback` en esos minutos. No puede robar la sesión: hay `state` y PKCE | Arreglado en `93d702c` |
+| 13 | El exe y el instalador no llevan firma de Windows | `scripts/publicar.ps1`, `installer/streamingo.iss` | SmartScreen avisa y nadie puede distinguir una copia falsa | Pendiente: necesita un certificado Authenticode; lo decide el dueño |
+| 14 | La CI usa acciones de terceros por etiqueta y sin `permissions` | `.github/workflows/ci.yml` | Una acción comprometida corre con el token de la CI | Arreglado en `899c48d` |
+
+**Nota al 10:** los destinos nuevos empiezan por `rtmps://` y se avisa si no. Pero las direcciones de
+serie de Twitch y YouTube (`src/wizard.rs:18` y `20`, `src/config.rs:545`) siguen siendo `rtmp://`, sin
+aviso, y los destinos ya guardados no cambian. Los dos servicios admiten RTMPS; cambiarlas pide
+probar antes una emisión real.
+
+**Nota al 14:** las acciones fijadas no se actualizan solas. Dependabot puede proponer los cambios.
 
 ## Lo que está bien
 
 - **Claves:** cifradas con DPAPI en `secrets.bin`. No van a `config.json`, y no se ha encontrado
-  ningún registro ni informe que las escriba. Un caso queda abierto: el texto de error del
-  servidor RTMP se muestra tal cual (`src/rtmp.rs:424`), y un servidor podría repetir en él la clave.
+  ningún registro ni informe que las escriba. Si un servidor RTMP repite la clave en su texto de
+  error, se tapa (`3661d20`).
 - **TLS:** RTMPS y HTTPS usan rustls con las raíces de Mozilla; nada desactiva la validación.
 - **Chat y alertas:** nombres y mensajes se ponen con `textContent`, y los identificadores de emotes
   se filtran antes de formar la dirección. Un espectador no puede meter HTML ni código. `/api`
-  escapa el mensaje, pero no el nombre (`chatname`): la página que lo use debe tratarlo como texto.
+  manda escapados el mensaje y, desde `8e83f23`, también el nombre.
 - **Archivos de alertas:** se piden por número, nunca por ruta, y al copiarlos se limpia el nombre.
 - **AMF0:** límites de longitud y de anidamiento.
 - **Importar de OBS:** lee la configuración de OBS del propio usuario. Una colección hecha por otra
@@ -152,7 +166,7 @@ contraseñas escritas en el código. Lo único que coincide son claves inventada
 `C:\Users\…` y las tres capturas usan datos de ejemplo. Quedan, por si se prefieren quitar:
 
 - el canal `sbitas` en `docs/HOJA_DE_RUTA.md:99` y en los tests de `src/chat.rs` y `src/ui/chat.rs`;
-- nombres que parecen de espectadores (`Yugueross__`, `jorge`) en `src/chat.rs` y `src/headless.rs`;
+- nombres que parecen de espectadores: ya no están en el código (`c52921d`), pero sí en el historial;
 - las rutas `D:\Stream` (`docs/`) y `D:\Herramientas\InnoSetup` (`scripts/instalador.ps1`).
 
 Borrarlos ahora no los quita del historial.
