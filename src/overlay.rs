@@ -15,7 +15,9 @@
 //!   alertas en directo, de una en una y sin pisarse) y `/alertas/media/<tipo>/<image|sound>`
 //!   (la imagen y el sonido de cada tipo, tal como dice la configuración).
 //!
-//! Solo escucha en 127.0.0.1: no se ve desde fuera del PC.
+//! Solo escucha en 127.0.0.1: no se ve desde fuera del PC. Y solo contesta si le llaman por ese
+//! nombre (cabecera `Host`) y, en `/api`, si la página es de este PC (`Origin`): si no, una web
+//! cualquiera podría leerlo desde el navegador (DNS rebinding, WebSocket entre orígenes).
 
 use crate::alerts::{AlertData, AlertKind, AlertQueue, AlertShow, AlertsConfig};
 use crate::chat::{ChatEvent, Platform};
@@ -323,20 +325,28 @@ fn serve(stream: TcpStream, hub: &Hub) -> Result<()> {
     let mut request = String::new();
     reader.read_line(&mut request)?;
     let mut ws_key = None;
+    let (mut local_host, mut local_origin) = (false, true);
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 || line == "\r\n" || line == "\n" {
             break;
         }
-        if let Some((k, v)) = line.split_once(':')
-            && k.trim().eq_ignore_ascii_case("sec-websocket-key")
-        {
-            ws_key = Some(v.trim().to_owned());
+        if let Some((k, v)) = line.split_once(':') {
+            match k.trim().to_ascii_lowercase().as_str() {
+                "sec-websocket-key" => ws_key = Some(v.trim().to_owned()),
+                "host" => local_host = crate::ws::is_local_host(v),
+                "origin" => local_origin = crate::ws::is_local_origin(v),
+                _ => {}
+            }
         }
     }
     let path = request.split_whitespace().nth(1).unwrap_or("/");
     let route = path.split('?').next().unwrap_or("/");
     let mut out = stream;
+    if !local_host || (route == "/api" && !local_origin) {
+        write!(out, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
+        return Ok(());
+    }
     match route {
         "/chat" | "/" => {
             let body = PAGE.as_bytes();
@@ -612,7 +622,7 @@ mod tests {
 
     fn get(port: u16, path: &str) -> TcpStream {
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").unwrap();
         s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         s
     }
@@ -646,6 +656,28 @@ mod tests {
         assert!(live.contains(r##""c":"#FF0000""##) && !live.contains("conectado"), "{live}");
         let mut missing = get(o.port, "/nada");
         assert!(read_until(&mut missing, "\r\n").starts_with("HTTP/1.1 404"));
+    }
+
+    #[test]
+    fn solo_contesta_a_este_pc() {
+        let o = Overlay::start(0).unwrap();
+        let ask = |head: &str| {
+            let mut s = TcpStream::connect(("127.0.0.1", o.port)).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            write!(s, "{head}\r\n\r\n").unwrap();
+            read_until(&mut s, "\r\n").lines().next().unwrap().to_owned()
+        };
+        // DNS rebinding: el nombre es el de la web atacante aunque la IP sea la de este PC.
+        for path in ["/chat", "/events", "/alertas/events", "/alertas/media/1/image"] {
+            assert!(ask(&format!("GET {path} HTTP/1.1\r\nHost: malo.com:4466")).contains("403"), "{path}");
+        }
+        assert!(ask("GET /chat HTTP/1.1").contains("403"));
+        assert!(ask("GET /chat HTTP/1.1\r\nHost: localhost:4466").contains("200"));
+        let ws = "GET /api HTTP/1.1\r\nHost: 127.0.0.1:4466\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==";
+        assert!(ask(&format!("{ws}\r\nOrigin: https://malo.com")).contains("403"));
+        assert!(ask(&format!("{ws}\r\nOrigin: http://127.0.0.1:8080")).contains("101"));
+        assert!(ask(&format!("{ws}\r\nOrigin: file://")).contains("101"));
+        assert!(ask(ws).contains("101"));
     }
 
     #[test]
