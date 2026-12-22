@@ -289,7 +289,7 @@ fn ssn_json(ev: &ChatEvent) -> Option<String> {
     let v = match ev {
         ChatEvent::Message { platform, user, color, text, .. } => serde_json::json!({
             "type": platform_name(*platform),
-            "chatname": user,
+            "chatname": html_escape(user),
             "chatmessage": html_escape(text),
             "nameColor": color.clone().unwrap_or_default(),
         }),
@@ -297,7 +297,7 @@ fn ssn_json(ev: &ChatEvent) -> Option<String> {
             let mut v = serde_json::json!({
                 "type": platform_name(*platform),
                 "event": event,
-                "chatname": user,
+                "chatname": html_escape(user),
                 "chatmessage": html_escape(text),
                 "meta": meta,
             });
@@ -703,8 +703,9 @@ mod tests {
         o.publish(&ChatEvent::Alert { platform: Platform::Kick, event: "gift".into(), user: "carla".into(), text: "gg".into(), meta: serde_json::json!({ "amount": 100 }) });
         let a = next();
         assert_eq!((a["type"].as_str(), a["event"].as_str(), a["chatname"].as_str(), a["hasDonation"].as_str()), (Some("kick"), Some("gift"), Some("carla"), Some("100 Kicks")));
-        o.publish(&ChatEvent::Message { platform: Platform::Twitch, user: "Ana".into(), color: None, text: "!rango <ya>".into(), emotes: vec![] });
+        o.publish(&ChatEvent::Message { platform: Platform::Twitch, user: "<img>Ana".into(), color: None, text: "!rango <ya>".into(), emotes: vec![] });
         let m = next();
+        assert_eq!(m["chatname"].as_str(), Some("&lt;img&gt;Ana"), "el nombre, escapado como el mensaje");
         assert_eq!((m["type"].as_str(), m["chatmessage"].as_str(), m.get("event")), (Some("twitch"), Some("!rango &lt;ya&gt;"), None));
         // Los avisos de estado no salen por la API.
         assert_eq!(ssn_json(&ChatEvent::Status { platform: Platform::Kick, text: "x".into() }), None);
