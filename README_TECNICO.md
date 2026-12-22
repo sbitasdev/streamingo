@@ -41,7 +41,8 @@ Diseño en [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md); lo hecho y lo que queda
 - **Perfiles de uso** (Archivo → Perfil), como en OBS: cada uno guarda vídeo, bitrate, destinos, grabación, chat,
   atajos y alertas, y se combinan con cualquier colección de escenas. Viven en `%APPDATA%\Streamingo\perfiles` y se
   pueden **exportar e importar** como un archivo `.json` que nunca lleva claves de emisión ni sesiones del chat (están
-  cifradas aparte, en `secrets.bin`); las direcciones de los destinos salen sin usuario ni contraseña. Al importar
+  cifradas aparte, en `secrets.bin`); las direcciones de los destinos salen sin usuario ni contraseña, y
+  tampoco salen la carpeta de grabación ni los archivos con ruta de este PC. Al importar
   uno, Streamingo avisa de qué destinos necesitan su clave. Lógica y tests en `profiles.rs`.
 - **Paneles donde quieras**: arrastra el título de Escenas, Fuentes, Chat, Mezclador o Emisión y suéltalo sobre otro
   panel (antes o después de él), en el borde izquierdo o derecho de la vista previa (la columna pasa a ese lado) o

@@ -74,11 +74,19 @@ impl Profile {
         c.alerts = self.alerts.clone();
     }
 
-    /// Lo que sale del ordenador: las direcciones sin usuario ni contraseña (`rtmp://u:p@…`).
+    /// Lo que sale del ordenador: las direcciones sin usuario ni contraseña (`rtmp://u:p@…`) y
+    /// sin archivos con ruta completa (suele llevar el nombre de usuario de Windows, y en otro
+    /// PC no existen). La carpeta de grabación la quita `export_text`.
     fn for_export(&self) -> Self {
         let mut p = self.clone();
         for d in &mut p.destinations {
             d.url = strip_userinfo(&d.url);
+        }
+        p.video.stinger = None;
+        for k in AlertKind::ALL {
+            let s = p.alerts.style_mut(k);
+            s.image = s.image.take().filter(|v| is_portable_media(v));
+            s.sound = s.sound.take().filter(|v| is_portable_media(v));
         }
         p
     }
@@ -122,13 +130,19 @@ fn is_local_path(p: &str) -> bool {
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')
 }
 
-/// Imagen o sonido de alerta que puede traer un perfil de fuera: una dirección web, un archivo
-/// de un disco local o uno de los copiados a la carpeta `alertas`.
-fn is_safe_media(v: &str) -> bool {
+/// Imagen o sonido de alerta que vale en cualquier PC: una dirección web o uno de los copiados a
+/// la carpeta `alertas` (por si se importa en el mismo).
+fn is_portable_media(v: &str) -> bool {
     let v = v.trim().trim_matches('"');
     let low = v.to_ascii_lowercase();
     let copied = v.split_once(['\\', '/']).is_some_and(|(dir, file)| dir == crate::alerts::MEDIA_DIR && !file.contains(['\\', '/', ':']));
-    low.starts_with("https://") || low.starts_with("http://") || copied || is_local_path(v.strip_prefix("file:///").unwrap_or(v))
+    low.starts_with("https://") || low.starts_with("http://") || copied
+}
+
+/// Lo que puede traer un perfil de fuera: lo anterior o un archivo de un disco local.
+fn is_safe_media(v: &str) -> bool {
+    let v = v.trim().trim_matches('"');
+    is_portable_media(v) || is_local_path(v.strip_prefix("file:///").unwrap_or(v))
 }
 
 /// Quita `usuario:contraseña@` de una dirección, si la lleva.
@@ -288,7 +302,14 @@ mod tests {
         cfg.video.kbps = 7777;
         cfg.chat.twitch = Some("mi_canal".into());
         cfg.destinations.push(DestinationConfig { name: "Propio".into(), url: "rtmp://usuario:secreto@mi.servidor:1935/live".into(), enabled: true, vertical: false });
+        cfg.video.stinger = Some(crate::config::Stinger { path: r"C:\Users\NombreReal\a.webm".into(), cut_ms: 500 });
+        cfg.alerts.bits.image = Some(r"C:\Users\NombreReal\bits.png".into());
+        cfg.alerts.bits.sound = Some("file:///C:/Users/NombreReal/bits.mp3".into());
+        cfg.alerts.raid.image = Some("https://x.com/raid.gif".into());
+        cfg.alerts.raid.sound = Some(r"alertas\raid-cuerno.mp3".into());
         let text = export_text("Twitch 1080p", &cfg).unwrap();
+        assert!(!text.contains("NombreReal"), "{text}");
+        assert!(text.contains("https://x.com/raid.gif") && text.contains("raid-cuerno.mp3"));
         // Nada de la colección, y la contraseña de la dirección fuera.
         for absent in ["secreto", "usuario", "\"scenes\"", "\"sources\"", "\"inputs\"", "secrets", "token"] {
             assert!(!text.contains(absent), "el perfil exportado lleva «{absent}»:\n{text}");
