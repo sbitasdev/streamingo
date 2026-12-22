@@ -6,6 +6,9 @@ use sha1::{Digest, Sha1};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 
+/// Tamaño máximo de un mensaje, también sumando sus fragmentos.
+const MAX_MESSAGE: usize = 16 * 1024 * 1024;
+
 const GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 pub fn accept_key(key: &str) -> String {
@@ -115,7 +118,7 @@ pub fn read_message(stream: &mut TcpStream) -> Result<Frame> {
             stream.read_exact(&mut b)?;
             len = u64::from_be_bytes(b);
         }
-        if len > 16 * 1024 * 1024 {
+        if len > MAX_MESSAGE as u64 {
             bail!("mensaje WebSocket demasiado grande");
         }
         let mut mask = [0u8; 4];
@@ -136,6 +139,9 @@ pub fn read_message(stream: &mut TcpStream) -> Result<Frame> {
             0x0..=0x2 => {
                 if opcode != 0 {
                     kind = opcode;
+                }
+                if message.len() + payload.len() > MAX_MESSAGE {
+                    bail!("mensaje WebSocket demasiado grande");
                 }
                 message.extend_from_slice(&payload);
                 if fin {
@@ -241,7 +247,7 @@ pub fn read_server_message<S: Read + Write>(stream: &mut S) -> Result<Frame> {
             stream.read_exact(&mut x)?;
             len = u64::from_be_bytes(x);
         }
-        if len > 16 * 1024 * 1024 {
+        if len > MAX_MESSAGE as u64 {
             bail!("mensaje WebSocket demasiado grande");
         }
         let mut payload = vec![0u8; len as usize];
@@ -262,6 +268,9 @@ pub fn read_server_message<S: Read + Write>(stream: &mut S) -> Result<Frame> {
             }
             0xA => {}
             _ => {
+                if message.len() + payload.len() > MAX_MESSAGE {
+                    bail!("mensaje WebSocket demasiado grande");
+                }
                 message.extend_from_slice(&payload);
                 if fin {
                     return Ok(Frame::Text(String::from_utf8_lossy(&message).into_owned()));

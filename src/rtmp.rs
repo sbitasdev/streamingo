@@ -209,7 +209,9 @@ impl ChunkReader {
             if st.length > 16 * 1024 * 1024 {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "mensaje RTMP demasiado grande"));
             }
-            let n = (st.length - st.buf.len()).min(self.chunk_size);
+            // Una cabecera nueva a mitad de mensaje puede decir un tamaño menor que lo ya leído.
+            let left = st.length.checked_sub(st.buf.len()).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "mensaje RTMP que encoge a medias"))?;
+            let n = left.min(self.chunk_size);
             let old = st.buf.len();
             st.buf.resize(old + n, 0);
             let mut tmp = std::mem::take(&mut st.buf);
@@ -492,6 +494,17 @@ pub(crate) mod tests {
         assert_eq!((l.port, l.app.as_str()), (1936, "live/sub"));
         assert!(parse_url("http://x/app").is_err());
         assert!(parse_url("rtmp://host").is_err());
+    }
+
+    #[test]
+    fn un_mensaje_que_encoge_a_medias_es_un_error() {
+        // 200 bytes en chunks de 128: tras el primero, otra cabecera completa dice que son 10.
+        let mut wire = vec![3, 0, 0, 0, 0, 0, 200, 20, 0, 0, 0, 0];
+        wire.extend_from_slice(&[0; 128]);
+        wire.extend_from_slice(&[3, 0, 0, 0, 0, 0, 10, 20, 0, 0, 0, 0]);
+        wire.extend_from_slice(&[0; 4096]);
+        let e = ChunkReader::new().read_message(&mut wire.as_slice()).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
