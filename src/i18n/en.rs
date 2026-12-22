@@ -740,6 +740,7 @@ pub static EN: &[(&str, &str)] = &[
         "this copy of Streamingo has no keys to verify updates: download the new version by hand",
     ),
     ("la actualización no lleva una firma válida de Streamingo: no se instala", "the update doesn’t carry a valid Streamingo signature: not installed"),
+    ("la respuesta del servidor es demasiado grande", "the server’s response is too large"),
     ("descargando {tag}…", "downloading {tag}…"),
     ("no se pudo descargar la versión nueva", "couldn’t download the new version"),
     (

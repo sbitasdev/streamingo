@@ -372,14 +372,27 @@ pub fn parse_kick_alert(raw: &str) -> Option<ChatEvent> {
     }
 }
 
+/// Lo más que se lee de una API (los emotes de un canal grande son unos pocos MB).
+pub(crate) const MAX_JSON: usize = 32 * 1024 * 1024;
+
+/// Lee una respuesta HTTP hasta que el servidor cierra, con un tope de `max` bytes. Los errores
+/// de lectura cuentan como el final: muchos servidores cierran TLS sin avisar.
+pub(crate) fn read_response(s: &mut impl Read, max: usize) -> Result<Vec<u8>> {
+    let mut raw = Vec::new();
+    let _ = s.take(max as u64 + 1).read_to_end(&mut raw);
+    if raw.len() > max {
+        bail!("la respuesta del servidor es demasiado grande");
+    }
+    Ok(raw)
+}
+
 /// Pide el id del chatroom a la API pública de Kick.
 /// GET por HTTPS que devuelve JSON (APIs públicas de Kick, 7TV y BTTV).
 pub(crate) fn https_get_json(host: &str, path: &str) -> Result<Value> {
     let mut s = tls_connect(host, 443)?;
     write!(s, "GET {path} HTTP/1.1\r\nHost: {host}\r\nAccept: application/json\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) Streamingo\r\nConnection: close\r\n\r\n")?;
     s.flush()?;
-    let mut raw = Vec::new();
-    let _ = s.read_to_end(&mut raw);
+    let raw = read_response(&mut s, MAX_JSON)?;
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| anyhow!("respuesta vacía de {host}"))?;
     let head = String::from_utf8_lossy(&raw[..split]).to_ascii_lowercase();
     let status = head.lines().next().unwrap_or("").to_owned();

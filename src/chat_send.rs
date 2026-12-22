@@ -106,8 +106,7 @@ fn request(method: &str, host: &str, path: &str, headers: &[(&str, &str)], form:
         s.write_all(b)?;
     }
     s.flush()?;
-    let mut raw = Vec::new();
-    let _ = s.read_to_end(&mut raw);
+    let raw = crate::chat::read_response(&mut s, crate::chat::MAX_JSON)?;
     parse_response(&raw).with_context(|| format!("respuesta de {host}"))
 }
 

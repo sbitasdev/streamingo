@@ -20,6 +20,10 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Topes de lo que se descarga (el exe ocupa unos 8 MB).
+const MAX_MANIFEST: usize = 1024 * 1024;
+const MAX_EXE: usize = 256 * 1024 * 1024;
+
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
@@ -112,7 +116,7 @@ pub fn parse_manifest(body: &[u8]) -> Result<Manifest> {
 
 /// Trae el `latest.json` y comprueba su firma con `keys`.
 fn fetch_manifest(url: &str, keys: &[Vec<u8>]) -> Result<Manifest> {
-    let m = parse_manifest(&http_get(url)?)?;
+    let m = parse_manifest(&http_get(url, MAX_MANIFEST)?)?;
     crate::firma::verify(keys, &m.version, &m.sha256, &m.signature)?;
     Ok(m)
 }
@@ -157,7 +161,7 @@ pub fn apply_binary(manifest_url: &str, keys: &[Vec<u8>], tag: &str, exe: &Path,
         bail!("latest.json ya no anuncia {tag} sino {}", m.version);
     }
     progress(&format!("descargando {tag}…"));
-    let bytes = http_get(&m.url).context("no se pudo descargar la versión nueva")?;
+    let bytes = http_get(&m.url, MAX_EXE).context("no se pudo descargar la versión nueva")?;
     let got = sha256_hex(&bytes);
     if !got.eq_ignore_ascii_case(&m.sha256) {
         bail!("el archivo descargado no coincide con su SHA-256 (esperado {}, llegó {got}): no se instala", m.sha256);
@@ -180,25 +184,25 @@ pub fn sha256_hex(data: &[u8]) -> String {
 }
 
 /// GET de una dirección https:// (o http:// solo a 127.0.0.1/localhost, para pruebas), con
-/// hasta 5 redirecciones (GitHub manda los binarios a otro servidor).
-pub fn http_get(url: &str) -> Result<Vec<u8>> {
-    use std::io::{Read, Write};
+/// hasta 5 redirecciones (GitHub manda los binarios a otro servidor) y `max` bytes de respuesta.
+pub fn http_get(url: &str, max: usize) -> Result<Vec<u8>> {
+    use crate::chat::read_response;
+    use std::io::Write;
     let mut url = url.to_owned();
     for _ in 0..6 {
         let (tls, host, port, path) = split_url(&url)?;
         let req = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Streamingo/{CURRENT}\r\nAccept: */*\r\nConnection: close\r\n\r\n");
-        let mut raw = Vec::new();
-        if tls {
+        let raw = if tls {
             let mut s = crate::chat::tls_connect(&host, port)?;
             s.write_all(req.as_bytes())?;
             s.flush()?;
-            let _ = s.read_to_end(&mut raw);
+            read_response(&mut s, max)?
         } else {
             let mut s = std::net::TcpStream::connect((host.as_str(), port))?;
             s.set_read_timeout(Some(std::time::Duration::from_secs(60)))?;
             s.write_all(req.as_bytes())?;
-            s.read_to_end(&mut raw)?;
-        }
+            read_response(&mut s, max)?
+        };
         let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| anyhow!("respuesta vacía de {host}"))?;
         let head = String::from_utf8_lossy(&raw[..split]).into_owned();
         let status = head.lines().next().unwrap_or("").to_owned();
@@ -386,6 +390,7 @@ mod tests {
             assert!(format!("{:#}", apply(&keys).unwrap_err()).contains("firma"));
             assert_eq!(std::fs::read(&exe).unwrap(), b"viejo");
         }
+        assert!(http_get(&format!("http://127.0.0.1:{port}/latest.json"), 50).is_err(), "más grande que el tope");
         publish(b"nuevo", Some(sign("9.9.9", &sha256_hex(b"nuevo"))));
         assert!(apply(&[]).is_err(), "una copia sin claves no se actualiza");
         // Firma buena pero otro exe en el servidor: lo para el SHA-256.
