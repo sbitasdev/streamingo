@@ -495,8 +495,8 @@ mod tests {
         assert!(emotes[1].url.contains("/emotesv2_ab12/"));
         // Posiciones fuera del texto o ids raros se ignoran.
         assert!(twitch_emotes("25:0-99/a\"b:0-1", 5).is_empty());
-        let me = ":jorge!jorge@jorge.tmi.twitch.tv PRIVMSG #sbitas :\x01ACTION saluda\x01";
-        assert!(matches!(parse_twitch(me), Some(ChatEvent::Message { user, text, .. }) if user == "jorge" && text == "saluda"));
+        let me = ":lucas!lucas@lucas.tmi.twitch.tv PRIVMSG #sbitas :\x01ACTION saluda\x01";
+        assert!(matches!(parse_twitch(me), Some(ChatEvent::Message { user, text, .. }) if user == "lucas" && text == "saluda"));
         assert_eq!(parse_twitch(":tmi.twitch.tv 001 justinfan1 :Welcome"), None);
     }
 
@@ -517,9 +517,9 @@ mod tests {
         // Cada sub de un regalo múltiple llega también suelta: no es otra alerta.
         let part = "@display-name=Bea;msg-id=subgift;msg-param-community-gift-id=123 :tmi.twitch.tv USERNOTICE #sbitas";
         assert_eq!(parse_twitch_alert(part), None);
-        let raid = r"@display-name=jorge;msg-id=raid;msg-param-displayName=Yugueross__;msg-param-viewerCount=12 :tmi.twitch.tv USERNOTICE #sbitas";
+        let raid = r"@display-name=lucas;msg-id=raid;msg-param-displayName=Pixelina__;msg-param-viewerCount=12 :tmi.twitch.tv USERNOTICE #sbitas";
         let (event, user, meta) = alert_of(parse_twitch_alert(raid));
-        assert_eq!((event.as_str(), user.as_str(), meta["viewers"].as_u64()), ("raid", "Yugueross__", Some(12)));
+        assert_eq!((event.as_str(), user.as_str(), meta["viewers"].as_u64()), ("raid", "Pixelina__", Some(12)));
         let bits = "@bits=100;display-name=Carla :carla!carla@carla.tmi.twitch.tv PRIVMSG #sbitas :Cheer100 vamos";
         let (event, _, meta) = alert_of(parse_twitch_alert(bits));
         assert_eq!((event.as_str(), meta["bits"].as_u64()), ("cheer", Some(100)));
@@ -537,8 +537,8 @@ mod tests {
         assert_eq!(alert_of(parse_kick_alert(&ev("SubscriptionEvent", r#"{"username":"ana","months":1}"#))).0, "new_subscriber");
         let (e, u, m) = alert_of(parse_kick_alert(&ev("GiftedSubscriptionsEvent", r#"{"gifted_usernames":["a","b","c"],"gifter_username":"bea"}"#)));
         assert_eq!((e.as_str(), u.as_str(), m["total"].as_u64()), ("subscription_gift", "bea", Some(3)));
-        let (e, u, m) = alert_of(parse_kick_alert(&ev("StreamHostEvent", r#"{"host_username":"Yugueross","number_viewers":8,"optional_message":""}"#)));
-        assert_eq!((e.as_str(), u.as_str(), m["viewers"].as_u64()), ("raid", "Yugueross", Some(8)));
+        let (e, u, m) = alert_of(parse_kick_alert(&ev("StreamHostEvent", r#"{"host_username":"Pixelina","number_viewers":8,"optional_message":""}"#)));
+        assert_eq!((e.as_str(), u.as_str(), m["viewers"].as_u64()), ("raid", "Pixelina", Some(8)));
         let (e, u, _) = alert_of(parse_kick_alert(&ev("FollowersUpdated", r#"{"followersCount":101,"username":"nuevo","followed":true}"#)));
         assert_eq!((e.as_str(), u.as_str()), ("new_follower", "nuevo"));
         // Dejar de seguir (o un recuento sin nombre) no es alerta.
@@ -555,12 +555,12 @@ mod tests {
 
     #[test]
     fn mensaje_de_kick() {
-        let raw = r##"{"event":"App\\Events\\ChatMessageEvent","data":"{\"content\":\"gg [emote:37226:KEKW] wp\",\"sender\":{\"username\":\"Yugueross__\",\"identity\":{\"color\":\"#FF283A\"}}}","channel":"chatrooms.1.v2"}"##;
+        let raw = r##"{"event":"App\\Events\\ChatMessageEvent","data":"{\"content\":\"gg [emote:37226:KEKW] wp\",\"sender\":{\"username\":\"Pixelina__\",\"identity\":{\"color\":\"#FF283A\"}}}","channel":"chatrooms.1.v2"}"##;
         assert_eq!(
             parse_kick(raw),
             Some(ChatEvent::Message {
                 platform: Platform::Kick,
-                user: "Yugueross__".into(),
+                user: "Pixelina__".into(),
                 color: Some("#FF283A".into()),
                 text: "gg KEKW wp".into(),
                 emotes: vec![Emote { start: 3, end: 7, url: "https://files.kick.com/emotes/37226/fullsize".into() }]

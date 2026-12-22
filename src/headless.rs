@@ -109,8 +109,8 @@ pub fn run(args: &[String]) -> Result<()> {
     if let (Some(o), true) = (&demo, chat_demo) {
         use crate::chat::{ChatEvent, Platform};
         let msgs = [
-            (Platform::Twitch, "Yugueross__", Some("#1E90FF"), "buenas sbitas!! hoy toca subir a diamante"),
-            (Platform::Kick, "jorge_kick", None, "vamos esa jungla 🔥"),
+            (Platform::Twitch, "Pixelina__", Some("#1E90FF"), "buenas sbitas!! hoy toca subir a diamante"),
+            (Platform::Kick, "lucas_kick", None, "vamos esa jungla 🔥"),
             (Platform::Twitch, "pepito99", None, "qué tal el nuevo programa de stream?"),
             (Platform::Kick, "ana.lol", Some("#FF69B4"), "gg wp"),
         ];
