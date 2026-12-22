@@ -265,15 +265,19 @@ fn kick_auth_url(client_id: &str, redirect: &str, state: &str, challenge: &str) 
     )
 }
 
-/// `GET /callback?code=…&state=…` → (code, state), o el error que mandó Kick.
-fn parse_callback(request_line: &str) -> Result<(String, String)> {
+/// `GET /callback?code=…&state=…` → el código, o el error que mandó Kick. `None` si no trae el
+/// `state` de esta petición: la ha llamado otro (una web cualquiera), no la vuelta de Kick.
+fn parse_callback(request_line: &str, state: &str) -> Option<Result<String>> {
     let path = request_line.split_whitespace().nth(1).unwrap_or("");
     let query = path.split_once('?').map_or("", |(_, q)| q);
     let get = |k: &str| query.split('&').find_map(|p| p.split_once('=').filter(|(a, _)| *a == k).map(|(_, v)| url_decode(v)));
-    if let Some(e) = get("error") {
-        bail!("Kick no dio permiso: {e}");
+    if get("state").as_deref() != Some(state) {
+        return None;
     }
-    Ok((get("code").context("la vuelta de Kick no trae el código")?, get("state").unwrap_or_default()))
+    Some(match get("error") {
+        Some(e) => Err(anyhow!("Kick no dio permiso: {e}")),
+        None => get("code").context("la vuelta de Kick no trae el código"),
+    })
 }
 
 fn url_decode(s: &str) -> String {
@@ -297,8 +301,8 @@ fn url_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Espera la vuelta del navegador en localhost (IPv4 e IPv6) durante `timeout`.
-fn wait_callback(port: u16, timeout: Duration) -> Result<(String, String)> {
+/// Espera la vuelta del navegador en localhost (IPv4 e IPv6) durante `timeout`. Devuelve el código.
+fn wait_callback(port: u16, state: &str, timeout: Duration) -> Result<String> {
     let listeners: Vec<std::net::TcpListener> = ["127.0.0.1", "[::1]"]
         .iter()
         .filter_map(|h| std::net::TcpListener::bind(format!("{h}:{port}")).ok())
@@ -323,7 +327,11 @@ fn wait_callback(port: u16, timeout: Duration) -> Result<(String, String)> {
                 let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                 continue;
             }
-            let result = parse_callback(first);
+            let Some(result) = parse_callback(first, state) else {
+                log::warn!("Kick: se ignora una vuelta que no es de esta petición");
+                let _ = s.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                continue;
+            };
             let page = match &result {
                 Ok(_) => "<h2>Streamingo: sesi&oacute;n de Kick iniciada.</h2><p>Ya puedes cerrar esta pesta&ntilde;a.</p>".to_owned(),
                 Err(e) => format!("<h2>Streamingo: no se pudo iniciar sesi&oacute;n en Kick.</h2><p>{}</p>", html_escape(&format!("{e:#}"))),
@@ -600,10 +608,7 @@ impl Worker {
         let url = kick_auth_url(&cid, &redirect, &state, &pkce_challenge(&verifier));
         self.say(Platform::Kick, "acepta el permiso en el navegador (te lo abro)");
         open_browser(&url);
-        let (code, got_state) = wait_callback(self.cfg.kick_redirect_port, Duration::from_secs(300))?;
-        if got_state != state {
-            bail!("la vuelta de Kick no corresponde a esta petición; vuelve a intentarlo");
-        }
+        let code = wait_callback(self.cfg.kick_redirect_port, &state, Duration::from_secs(300))?;
         let form = [
             ("grant_type", "authorization_code"),
             ("code", code.as_str()),
@@ -803,10 +808,13 @@ mod tests {
 
     #[test]
     fn vuelta_de_kick() {
-        assert_eq!(parse_callback("GET /callback?code=abc%2D1&state=xyz HTTP/1.1").unwrap(), ("abc-1".into(), "xyz".into()));
-        let e = parse_callback("GET /callback?error=access_denied&state=x HTTP/1.1").unwrap_err();
+        assert_eq!(parse_callback("GET /callback?code=abc%2D1&state=xyz HTTP/1.1", "xyz").unwrap().unwrap(), "abc-1");
+        for other in ["GET /callback?code=abc&state=otro HTTP/1.1", "GET /callback?code=abc HTTP/1.1", "GET /callback?error=access_denied HTTP/1.1"] {
+            assert!(parse_callback(other, "xyz").is_none(), "{other}");
+        }
+        let e = parse_callback("GET /callback?error=access_denied&state=x HTTP/1.1", "x").unwrap().unwrap_err();
         assert!(format!("{e}").contains("access_denied"));
-        assert!(parse_callback("GET /callback HTTP/1.1").is_err());
+        assert!(parse_callback("GET /callback HTTP/1.1", "").is_none());
     }
 
     #[test]
@@ -852,13 +860,19 @@ mod tests {
     #[test]
     fn la_vuelta_llega_por_localhost() {
         let port = 47_000 + (std::process::id() % 1000) as u16;
-        let t = std::thread::spawn(move || wait_callback(port, Duration::from_secs(5)));
+        let t = std::thread::spawn(move || wait_callback(port, "s", Duration::from_secs(5)));
         std::thread::sleep(Duration::from_millis(200));
+        // Una web que llama antes no corta la espera.
+        let mut web = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        web.write_all(b"GET /callback?error=x&state=inventado HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut no = String::new();
+        let _ = web.read_to_string(&mut no);
+        assert!(no.starts_with("HTTP/1.1 400"), "{no}");
         let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         s.write_all(b"GET /callback?code=c0de&state=s HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
         let mut page = String::new();
         let _ = s.read_to_string(&mut page);
         assert!(page.starts_with("HTTP/1.1 200") && page.contains("iniciada"));
-        assert_eq!(t.join().unwrap().unwrap(), ("c0de".into(), "s".into()));
+        assert_eq!(t.join().unwrap().unwrap(), "c0de");
     }
 }

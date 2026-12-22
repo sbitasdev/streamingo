@@ -673,7 +673,6 @@ pub static EN: &[(&str, &str)] = &[
     ("el código ha caducado; vuelve a iniciar sesión", "the code has expired; log in again"),
     ("sesión iniciada: puedes escribir como {login}", "logged in: you can write as {login}"),
     ("acepta el permiso en el navegador (te lo abro)", "accept the permission in the browser (I’ll open it)"),
-    ("la vuelta de Kick no corresponde a esta petición; vuelve a intentarlo", "Kick’s callback doesn’t match this request; try again"),
     ("sesión iniciada: puedes escribir como {name}", "logged in: you can write as {name}"),
     ("sesión cerrada", "logged out"),
     ("no has iniciado sesión (clic derecho en el chat)", "you haven’t logged in (right-click the chat)"),
