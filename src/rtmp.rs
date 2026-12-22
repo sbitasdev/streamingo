@@ -281,6 +281,8 @@ pub struct RtmpClient {
     last_ack: u64,
     out: Vec<u8>,
     pub bytes_sent: u64,
+    /// Para taparla en lo que diga el servidor (ver `hide_key`).
+    key: String,
 }
 
 impl RtmpClient {
@@ -317,8 +319,17 @@ impl RtmpClient {
         } else {
             Box::new(tcp)
         };
-        let mut client =
-            RtmpClient { io, reader: ChunkReader::new(), stream_id: 0, next_tx: 1.0, window_ack: 2_500_000, last_ack: 0, out: Vec::with_capacity(64 * 1024), bytes_sent: 0 };
+        let mut client = RtmpClient {
+            io,
+            reader: ChunkReader::new(),
+            stream_id: 0,
+            next_tx: 1.0,
+            window_ack: 2_500_000,
+            last_ack: 0,
+            out: Vec::with_capacity(64 * 1024),
+            bytes_sent: 0,
+            key: key.trim().to_owned(),
+        };
         client.handshake().context("handshake RTMP")?;
         client.start_publish(&url, key, video_fourcc)?;
         Ok(client)
@@ -401,7 +412,7 @@ impl RtmpClient {
             let id = values.get(1).and_then(Amf::as_number);
             match (name, tx) {
                 ("_result", Some(t)) if id == Some(t) => return Ok(values),
-                ("_error", Some(t)) if id == Some(t) => bail!("el servidor rechazó el comando: {}", describe(&values)),
+                ("_error", Some(t)) if id == Some(t) => bail!("el servidor rechazó el comando: {}", self.describe(&values)),
                 ("onStatus", None) => return Ok(values),
                 _ => {}
             }
@@ -436,9 +447,9 @@ impl RtmpClient {
         let level = info.and_then(|i| i.get("level")).and_then(Amf::as_str).unwrap_or("");
         let code = info.and_then(|i| i.get("code")).and_then(Amf::as_str).unwrap_or("");
         if level == "error" || (code != "NetStream.Publish.Start" && !code.is_empty() && code.contains("Bad")) {
-            bail!("publicación rechazada: {}", describe(&status));
+            bail!("publicación rechazada: {}", self.describe(&status));
         }
-        log::info!("RTMP publicando en {} ({code})", url.host);
+        log::info!("RTMP publicando en {} ({})", url.host, hide_key(code, key));
         Ok(())
     }
 
@@ -468,7 +479,7 @@ impl RtmpClient {
                     {
                         let level = v.get(3).and_then(|i| i.get("level")).and_then(Amf::as_str);
                         if level == Some("error") {
-                            break Err(anyhow!("el servidor cortó la emisión: {}", describe(&v)));
+                            break Err(anyhow!("el servidor cortó la emisión: {}", self.describe(&v)));
                         }
                     }
                 }
@@ -479,6 +490,18 @@ impl RtmpClient {
         self.io.set_read_timeout(Some(IO_TIMEOUT))?;
         res
     }
+
+    /// Lo que dijo el servidor, para enseñarlo: sin la clave de emisión.
+    fn describe(&self, values: &[Amf]) -> String {
+        hide_key(&describe(values), &self.key)
+    }
+}
+
+/// Tapa la clave de emisión en un texto del servidor: entera o sin sus parámetros (`?…`).
+fn hide_key(text: &str, key: &str) -> String {
+    let key = key.trim();
+    let bare = key.split('?').next().unwrap_or("");
+    [key, bare].into_iter().filter(|k| !k.is_empty()).fold(text.to_owned(), |t, k| t.replace(k, "•••"))
 }
 
 fn describe(values: &[Amf]) -> String {
@@ -507,6 +530,39 @@ pub(crate) mod tests {
         assert_eq!((l.port, l.app.as_str()), (1936, "live/sub"));
         assert!(parse_url("http://x/app").is_err());
         assert!(parse_url("rtmp://host").is_err());
+    }
+
+    #[test]
+    fn la_clave_no_sale_en_los_errores() {
+        let key = "live_1_abcDEF?bandwidthtest=true";
+        for text in ["clave live_1_abcDEF?bandwidthtest=true no válida", "app/live_1_abcDEF: denegado", "live_1_abcDEF y live_1_abcDEF"] {
+            let t = hide_key(text, key);
+            assert!(!t.contains("abcDEF") && t.contains("•••"), "{t}");
+        }
+        assert_eq!(hide_key("NetStream.Publish.BadName", ""), "NetStream.Publish.BadName");
+        // De punta a punta: un servidor que rechaza el connect repitiendo la clave.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("rtmp://{}/app", l.local_addr().unwrap());
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut c0c1 = vec![0u8; 1 + HANDSHAKE_SIZE];
+            s.read_exact(&mut c0c1).unwrap();
+            let mut reply = vec![3u8];
+            reply.extend_from_slice(&[7u8; HANDSHAKE_SIZE]);
+            reply.extend_from_slice(&c0c1[1..]);
+            s.write_all(&reply).unwrap();
+            s.read_exact(&mut vec![0u8; HANDSHAKE_SIZE]).unwrap();
+            let info = Amf::obj(&[("code", Amf::str("NetConnection.Connect.Rejected")), ("description", Amf::str("no: live_1_abcDEF"))]);
+            let body = crate::amf::encode_all(&[Amf::str("_error"), Amf::Number(1.0), Amf::Null, info]);
+            let mut wire = Vec::new();
+            write_chunks(&mut wire, 128, CSID_COMMAND, MSG_COMMAND_AMF0, 0, 0, &body);
+            s.write_all(&wire).unwrap();
+            let _ = s.read_to_end(&mut Vec::new());
+        });
+        let Err(e) = RtmpClient::publish(&url, key) else { panic!("debía rechazarlo") };
+        let e = format!("{e:#}");
+        assert!(e.contains("Connect.Rejected") && e.contains("•••") && !e.contains("abcDEF"), "{e}");
+        t.join().unwrap();
     }
 
     #[test]
