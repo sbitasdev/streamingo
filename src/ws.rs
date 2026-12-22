@@ -15,11 +15,32 @@ pub fn accept_key(key: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(h.finalize())
 }
 
-/// Lee la petición HTTP de upgrade y responde. Devuelve el subprotocolo pedido.
-pub fn handshake(stream: &mut TcpStream) -> Result<Option<String>> {
+/// Nombre de este mismo PC, con o sin puerto (`127.0.0.1:4455`, `localhost`, `[::1]:80`).
+pub fn is_local_host(host: &str) -> bool {
+    let host = host.trim();
+    let name = match host.rsplit_once(':') {
+        Some((h, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => h,
+        _ => host,
+    };
+    ["127.0.0.1", "localhost", "[::1]"].iter().any(|l| name.eq_ignore_ascii_case(l))
+}
+
+/// Si una cabecera `Origin` es de confianza: una página de este PC o un archivo abierto a mano.
+/// Los navegadores la mandan siempre en un WebSocket y la página no la puede falsear; sin ella
+/// quien se conecta es un programa. «null» (un iframe aislado de cualquier web) no vale.
+pub fn is_local_origin(origin: &str) -> bool {
+    let origin = origin.trim();
+    origin == "file://" || origin.strip_prefix("http://").or_else(|| origin.strip_prefix("https://")).is_some_and(is_local_host)
+}
+
+/// Lee la petición HTTP de upgrade y responde. Devuelve el subprotocolo pedido. Con
+/// `only_local` se rechazan las páginas web de fuera (los navegadores dejan que cualquier
+/// página abra un WebSocket a 127.0.0.1).
+pub fn handshake(stream: &mut TcpStream, only_local: bool) -> Result<Option<String>> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut key = None;
     let mut protocol = None;
+    let mut foreign = None;
     let mut first = true;
     loop {
         let mut line = String::new();
@@ -39,6 +60,7 @@ pub fn handshake(stream: &mut TcpStream) -> Result<Option<String>> {
         }
         if let Some((name, value)) = line.split_once(':') {
             match name.trim().to_ascii_lowercase().as_str() {
+                "origin" if only_local && !is_local_origin(value) => foreign = Some(value.trim().to_owned()),
                 "sec-websocket-key" => key = Some(value.trim().to_owned()),
                 "sec-websocket-protocol" => protocol = value.split(',').map(str::trim).find(|p| p.starts_with("obswebsocket")).map(str::to_owned),
                 _ => {}
@@ -47,6 +69,11 @@ pub fn handshake(stream: &mut TcpStream) -> Result<Option<String>> {
     }
     if !reader.buffer().is_empty() {
         bail!("datos inesperados tras el handshake");
+    }
+    if let Some(origin) = foreign {
+        stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
+        log::warn!("obs-websocket: se rechaza una página web de {origin:?} (sin contraseña solo se aceptan programas y páginas de este PC)");
+        bail!("origen no permitido");
     }
     let Some(key) = key else {
         stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")?;
@@ -252,6 +279,45 @@ mod tests {
     fn clave_del_rfc() {
         // Ejemplo de la RFC 6455, sección 1.3.
         assert_eq!(accept_key("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+    }
+
+    #[test]
+    fn origenes_y_nombres_locales() {
+        for ok in ["127.0.0.1:4455", "localhost", "LOCALHOST:80", "[::1]:4466", "[::1]"] {
+            assert!(is_local_host(ok), "{ok}");
+        }
+        for bad in ["", "malo.com", "malo.com:4455", "127.0.0.1.malo.com", "localhost.malo.com:80", "127.0.0.1@malo.com", "192.168.1.5:4455"] {
+            assert!(!is_local_host(bad), "{bad}");
+        }
+        assert!(is_local_origin("http://127.0.0.1:4466") && is_local_origin("https://localhost") && is_local_origin("file://"));
+        for bad in ["null", "", "https://malo.com", "http://127.0.0.1.malo.com", "http://localhost@malo.com", "127.0.0.1"] {
+            assert!(!is_local_origin(bad), "{bad}");
+        }
+    }
+
+    /// Lo que contesta el servidor a un navegador (con `Origin`) o a un programa (sin él).
+    fn answer(origin: Option<&str>, only_local: bool) -> String {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (mut s, _) = l.accept().unwrap();
+        let origin = origin.map(|o| format!("Origin: {o}\r\n")).unwrap_or_default();
+        write!(c, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n{origin}Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").unwrap();
+        let ok = handshake(&mut s, only_local).is_ok();
+        drop(s);
+        let mut got = String::new();
+        c.read_to_string(&mut got).unwrap();
+        assert_eq!(ok, got.starts_with("HTTP/1.1 101"));
+        got.lines().next().unwrap().to_owned()
+    }
+
+    #[test]
+    fn una_web_de_fuera_no_entra_sin_contrasena() {
+        assert!(answer(Some("https://malo.com"), true).contains("403"));
+        assert!(answer(Some("null"), true).contains("403"));
+        assert!(answer(Some("http://127.0.0.1:8080"), true).contains("101"));
+        assert!(answer(None, true).contains("101"));
+        // Con contraseña decide la contraseña.
+        assert!(answer(Some("https://mando.example"), false).contains("101"));
     }
 
     #[test]

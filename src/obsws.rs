@@ -104,7 +104,8 @@ impl Client {
 
 fn serve(mut stream: TcpStream, engine: Engine, cfg: WsConfig) -> Result<()> {
     stream.set_nodelay(true)?;
-    ws::handshake(&mut stream)?;
+    // Con contraseña manda la contraseña (hay mandos web legítimos); sin ella, nada de fuera.
+    ws::handshake(&mut stream, cfg.password.is_none())?;
     let client = Arc::new(Client { out: Mutex::new(stream.try_clone()?), identified: AtomicBool::new(false), subs: AtomicU32::new(SUB_ALL) });
     let (salt, challenge) = (random_b64(), random_b64());
     let mut hello = json!({ "obsWebSocketVersion": "5.5.0", "rpcVersion": 1, "obsStudioVersion": concat!("Streamingo ", env!("CARGO_PKG_VERSION")) });
