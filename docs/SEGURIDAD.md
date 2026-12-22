@@ -1,0 +1,160 @@
+# Auditoría de seguridad de Streamingo
+
+Código revisado: versión 1.8.0 (`a6da3f0`), diciembre de 2026. Las líneas citadas son de esa
+versión; los arreglos están en los commits que se indican.
+
+| Gravedad | Hallazgos | Arreglados |
+|---|---|---|
+| Crítica | 0 | – |
+| Alta | 2 | 1 |
+| Media | 3 | 3 |
+| Baja | 9 | 3 |
+
+## Cómo se ha hecho y qué falta
+
+- **Revisión a mano**, siguiendo cada dato no confiable desde donde entra hasta donde se usa. Los
+  hallazgos salen de leer el código. Los arreglos tienen tests, salvo el límite de fragmentos (9). No se ha montado ningún ataque completo contra la app en marcha.
+- **Claude Security no ha dado resultados.** El escaneo del repositorio se cortó a medias, sin
+  hallazgos verificados, y el análisis de superficie de ataque no se llegó a ejecutar. Este
+  informe no tiene, por tanto, una segunda verificación independiente.
+- **Sin revisar a fondo:** los bloques `unsafe` de Direct3D, WASAPI y Media Foundation, los
+  descodificadores de Windows ante archivos de vídeo o imagen maliciosos, y qué hace WebView2 con
+  ventanas emergentes o permisos que pida una fuente web.
+
+## Quién puede atacar
+
+| Atacante | Por dónde entra |
+|---|---|
+| Una web abierta en el navegador del streamer | Servidores de `127.0.0.1`: obs-websocket (4455), chat y alertas (4466), vuelta de Kick (4467) |
+| Quien controle las releases de GitHub | Actualización automática |
+| Quien pase un perfil «para importar» | `profiles.rs` |
+| Un espectador | Nombres, mensajes y emotes del chat y las alertas |
+| Un servidor RTMP malicioso, o alguien en la red con `rtmp://` | Respuestas RTMP/AMF, clave de emisión |
+
+Un programa que ya se ejecuta con el usuario de Windows queda fuera: puede leer las claves (DPAPI
+las abre para ese usuario) y cambiar el exe sin ayuda de Streamingo.
+
+## Alta
+
+### 1. Cualquier web podía controlar Streamingo por obs-websocket — ARREGLADO (`5f51746`)
+
+- **Dónde:** `src/obsws.rs:107` (no se mira el `Origin`), `src/obsws.rs:45` (la contraseña solo sale
+  de la configuración de OBS) y `src/ui/mod.rs:1027` (arranca siempre).
+- **Ataque:** quien nunca ha usado OBS tiene el servidor sin contraseña. Los navegadores permiten
+  que cualquier página abra un WebSocket a `127.0.0.1`, así que una web abierta mientras Streamingo
+  funciona puede:
+  - llevarse una imagen de lo que hay en programa (`GetSourceScreenshot`, línea 589);
+  - si hay una fuente de texto en escena, hacer que muestre un archivo del disco
+    (`SetInputSettings`, línea 229) y leerlo en la captura;
+  - sobrescribir archivos del usuario con un PNG (`SaveSourceScreenshot`, línea 594);
+  - empezar a emitir con las claves guardadas (`StartStream`, línea 512).
+- **Arreglo:** sin contraseña se rechaza todo `Origin` que no sea de este PC. Los programas no lo
+  mandan (comprobado con Node 24, el del deck) y siguen igual. Con contraseña decide la
+  contraseña, para no romper los mandos web. **Cambia una cosa:** un mando web alojado en internet
+  ya no entra si no hay contraseña.
+- **Propuesto además:** crear una contraseña al azar en el primer arranque, como OBS, y un
+  interruptor en Ajustes para apagar el servidor.
+
+### 2. Las actualizaciones no van firmadas — PENDIENTE
+
+- **Dónde:** `src/update.rs:148-169` y `scripts/publicar.ps1:39-44`.
+- **Qué hay:** se comprueba el SHA-256 antes de instalar, por HTTPS con certificados validados, y el
+  usuario confirma. Pero el hash está en `latest.json`, en la misma release que el exe: detecta una
+  descarga rota, no una maliciosa.
+- **Ataque:** quien consiga la cuenta de GitHub o un token con permiso para publicar sube un exe y
+  su hash, y ejecuta código en todos los PC que acepten la actualización.
+- **Arreglo propuesto:**
+  1. Generar una clave Ed25519 y guardar la privada fuera de GitHub y del repositorio.
+  2. Que `publicar.ps1` firme versión y SHA-256 juntos, y añada la firma a `latest.json`.
+  3. Meter la clave pública en el exe y rechazar lo que no lleve firma válida.
+
+  La versión que lo incluya aún se instala sin firma; protege desde la siguiente. Hay que llevar
+  una segunda clave pública de reserva por si se pierde la primera.
+- **Mientras tanto:** segundo factor en GitHub (mejor llave física), pocos tokens y con caducidad.
+- Las copias que se ejecutan desde un clon de git (`update.rs:125`) tienen el mismo problema: confían
+  en la etiqueta sin comprobar su firma.
+
+## Media
+
+### 3. Un perfil importado podía llevarse las claves de emisión — ARREGLADO (`5a1915a`)
+
+- **Dónde:** `src/ui/barra.rs:737` y `src/engine.rs:854` (la clave se busca solo por el nombre del
+  destino).
+- **Ataque:** alguien comparte «mi perfil para 1440p» con un destino llamado `Twitch` que apunta a
+  su servidor. La víctima lo importa, emite, y su clave de Twitch llega al atacante. Un destino
+  llamado `chat.kick.secret` se llevaba igual la clave secreta de Kick.
+- **Arreglo:** si el nombre ya tiene clave y la dirección no es la que tenías, el destino importado
+  cambia de nombre («Twitch (importado)») y pide la suya.
+
+### 4. Un perfil importado podía mandar la identificación de Windows a otro servidor — ARREGLADO (`5a1915a`)
+
+- **Dónde:** `src/overlay.rs:263` y `src/alerts.rs:415`; también el vídeo de la transición y la carpeta
+  de grabación.
+- **Ataque:** el perfil pone como imagen de alerta `\\servidor\x.png`. Al salir la alerta, Windows se
+  conecta e intenta identificarse, y el atacante recibe el hash NTLM del usuario. Con la carpeta de
+  grabación, recibiría además los vídeos.
+- **Arreglo:** al importar solo se aceptan rutas de un disco local, la carpeta `alertas` y, en las
+  alertas, direcciones web. **Cambia una cosa:** una carpeta de grabación en un NAS (`\\nas\…`) no se
+  importa; se queda la que haya.
+
+### 5. Una web podía leer el chat y las alertas — ARREGLADO (`6ba39fb`)
+
+- **Dónde:** `src/overlay.rs:320-392`: no se miraban `Host` ni `Origin`.
+- **Ataque:** una web abre `ws://127.0.0.1:4466/api`, o usa DNS rebinding para leer `/events` y
+  `/alertas/media/…`. Sabe así qué canal lleva el visitante y lee su chat, sus alertas y los
+  archivos de estas.
+- **Arreglo:** todas las rutas exigen que `Host` sea este PC, y `/api` también un `Origin` local.
+  Las páginas del kit abiertas como archivo o desde `127.0.0.1` siguen funcionando.
+
+## Baja
+
+| N.º | Hallazgo | Dónde | Escenario | Estado |
+|---|---|---|---|---|
+| 6 | El perfil exportado llevaba la carpeta de grabación | `src/profiles.rs:162` | Al compartirlo se ve el nombre de usuario de Windows (`C:\Users\…`) | Arreglado en `5a1915a` |
+| 7 | El perfil exportado puede llevar otras rutas completas | `src/profiles.rs:162` | Lo mismo, con el vídeo de la transición o una imagen de alerta escrita a mano | Pendiente: quitarlas al exportar |
+| 8 | Un mensaje RTMP que encoge a medias hacía crecer la memoria | `src/rtmp.rs:212` | Un servidor RTMP malicioso agota la memoria en pleno directo | Arreglado en `b14beb5` |
+| 9 | Fragmentos WebSocket sin límite | `src/ws.rs:113` y `238` | Un programa local agota la memoria antes de identificarse | Arreglado en `b14beb5` |
+| 10 | Con `rtmp://` la clave viaja sin cifrar | `src/ui/emision.rs:675` | Alguien en la misma wifi la lee. «Nuevo destino» propone `rtmp://` | Pendiente: proponer `rtmps://` y avisar |
+| 11 | Respuestas HTTP sin límite de tamaño | `src/update.rs:189`, `src/chat.rs:382` | Un servicio de emotes comprometido agota la memoria | Pendiente: límite por petición |
+| 12 | Una web puede cortar el inicio de sesión de Kick | `src/chat_send.rs:323` | Llama a `localhost:4467/callback` en esos minutos. No puede robar la sesión: hay `state` y PKCE | Pendiente: ignorar vueltas con otro `state` |
+| 13 | El exe y el instalador no llevan firma de Windows | `scripts/publicar.ps1`, `installer/streamingo.iss` | SmartScreen avisa y nadie puede distinguir una copia falsa | Pendiente: certificado Authenticode |
+| 14 | La CI usa acciones de terceros por etiqueta y sin `permissions` | `.github/workflows/ci.yml` | Una acción comprometida corre con el token de la CI | Pendiente: fijarlas por SHA y `permissions: contents: read` |
+
+## Lo que está bien
+
+- **Claves:** cifradas con DPAPI en `secrets.bin`. No van a `config.json`, y no se ha encontrado
+  ningún registro ni informe que las escriba. Un caso queda abierto: el texto de error del
+  servidor RTMP se muestra tal cual (`src/rtmp.rs:424`), y un servidor podría repetir en él la clave.
+- **TLS:** RTMPS y HTTPS usan rustls con las raíces de Mozilla; nada desactiva la validación.
+- **Chat y alertas:** nombres y mensajes se ponen con `textContent`, y los identificadores de emotes
+  se filtran antes de formar la dirección. Un espectador no puede meter HTML ni código. `/api`
+  escapa el mensaje, pero no el nombre (`chatname`): la página que lo use debe tratarlo como texto.
+- **Archivos de alertas:** se piden por número, nunca por ruta, y al copiarlos se limpia el nombre.
+- **AMF0:** límites de longitud y de anidamiento.
+- **Importar de OBS:** lee la configuración de OBS del propio usuario. Una colección hecha por otra
+  persona sí puede traer rutas de red y fuentes web, igual que en OBS.
+- **CSS de las fuentes web:** se inserta como texto escapado, no como código.
+- **Instalador:** sin permisos de administrador. Al desinstalar pregunta (por defecto, No) y solo
+  borra las dos carpetas de Streamingo.
+- **Migración desde NoOBS:** copia sin borrar y no toca una configuración que ya exista.
+- **Dependencias:** `cargo audit` (112 dependencias) y `cargo deny check`, sin avisos.
+
+## Antes de hacer público el repositorio
+
+**Secretos:** ninguno en todo el historial de git (todas las ramas y etiquetas). Se han buscado
+claves de Twitch, Kick, Google, AWS, Slack, GitHub y Anthropic, claves privadas, tokens OAuth y
+contraseñas escritas en el código. Lo único que coincide son claves inventadas de los tests.
+
+**Datos personales:** los correos de los commits son direcciones `noreply`, no hay rutas
+`C:\Users\…` y las tres capturas usan datos de ejemplo. Quedan, por si se prefieren quitar:
+
+- el canal `sbitas` en `docs/HOJA_DE_RUTA.md:99` y en los tests de `src/chat.rs` y `src/ui/chat.rs`;
+- nombres que parecen de espectadores (`Yugueross__`, `jorge`) en `src/chat.rs` y `src/headless.rs`;
+- las rutas `D:\Stream` (`docs/`) y `D:\Herramientas\InnoSetup` (`scripts/instalador.ps1`).
+
+Borrarlos ahora no los quita del historial.
+
+**Conclusión:** nada en el historial impide publicarlo. Conviene sacar antes una versión con estos
+arreglos, porque este informe explica cómo atacar la 1.8.0. La actualización automática puede
+seguir: es lo que hará llegar los arreglos. La firma (hallazgo 2) debería estar antes de una
+difusión amplia.
