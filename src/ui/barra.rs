@@ -737,6 +737,8 @@ impl App {
         let (name, profile) = crate::profiles::import_text(&text)?;
         let dir = crate::profiles::dir();
         let cfg = self.engine.config();
+        let keys = crate::secrets::Secrets::load()?;
+        let profile = profile.sanitized_for(&cfg, |n| keys.has(n));
         let taken = crate::profiles::list_in(&dir, &cfg.profile);
         let Some(name) = self.ask("Importar un perfil", "Nombre del perfil importado:", &crate::profiles::free_name(&name, &taken)) else { return Ok(()) };
         let name = crate::profiles::check_name(&name)?;

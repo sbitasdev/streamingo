@@ -9,7 +9,7 @@
 //! `secrets.bin` por nombre de destino y no forman parte de la configuración. Por eso un perfil
 //! exportado a un archivo se puede pasar a otra persona sin miedo.
 
-use crate::alerts::AlertsConfig;
+use crate::alerts::{AlertKind, AlertsConfig};
 use crate::config::{ChatSettings, Config, DestinationConfig, RecordingSettings, VerticalSettings, VideoSettings};
 use crate::hotkeys::Hotkey;
 use anyhow::{Context, Result, bail};
@@ -82,6 +82,53 @@ impl Profile {
         }
         p
     }
+
+    /// Un perfil que viene de fuera, listo para usarlo con la configuración `c`:
+    /// - Las claves se guardan por nombre de destino, así que un perfil ajeno con un destino
+    ///   «Twitch» en otra dirección se llevaría la tuya. Si el nombre ya tiene clave (`has_key`)
+    ///   y no es el mismo destino que ya tienes, se le cambia el nombre: pedirá la suya.
+    /// - Nada de rutas de red (`\\servidor\…`): solo con abrirlas, Windows manda allí la
+    ///   identificación del usuario. La carpeta de grabación pasa a ser la de ahora.
+    pub fn sanitized_for(mut self, c: &Config, has_key: impl Fn(&str) -> bool) -> Self {
+        let mut names: Vec<String> = self.destinations.iter().map(|d| d.name.clone()).collect();
+        for i in 0..self.destinations.len() {
+            let d = &self.destinations[i];
+            let mine = c.destinations.iter().any(|m| m.name == d.name && m.url == d.url);
+            // «chat.…» son las sesiones del chat, en el mismo almacén que las claves.
+            let session = d.name.starts_with("chat.");
+            if session || (has_key(&d.name) && !mine) {
+                let base = format!("{} (importado)", d.name.trim_start_matches("chat."));
+                let name = std::iter::once(base.clone()).chain((2..).map(|n| format!("{base} {n}"))).find(|n| !has_key(n) && !names.contains(n) && !n.starts_with("chat."));
+                names[i] = name.expect("siempre queda un nombre libre");
+                self.destinations[i].name = names[i].clone();
+            }
+        }
+        if !is_local_path(&self.recording.folder) {
+            self.recording.folder = c.recording.folder.clone();
+        }
+        self.video.stinger = self.video.stinger.filter(|s| is_local_path(&s.path));
+        for k in AlertKind::ALL {
+            let s = self.alerts.style_mut(k);
+            s.image = s.image.take().filter(|v| is_safe_media(v));
+            s.sound = s.sound.take().filter(|v| is_safe_media(v));
+        }
+        self
+    }
+}
+
+/// Una ruta completa en un disco de este PC (`C:\…`): ni de red, ni de dispositivo, ni dirección.
+fn is_local_path(p: &str) -> bool {
+    let b = p.trim().trim_matches('"').as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')
+}
+
+/// Imagen o sonido de alerta que puede traer un perfil de fuera: una dirección web, un archivo
+/// de un disco local o uno de los copiados a la carpeta `alertas`.
+fn is_safe_media(v: &str) -> bool {
+    let v = v.trim().trim_matches('"');
+    let low = v.to_ascii_lowercase();
+    let copied = v.split_once(['\\', '/']).is_some_and(|(dir, file)| dir == crate::alerts::MEDIA_DIR && !file.contains(['\\', '/', ':']));
+    low.starts_with("https://") || low.starts_with("http://") || copied || is_local_path(v.strip_prefix("file:///").unwrap_or(v))
 }
 
 /// Quita `usuario:contraseña@` de una dirección, si la lleva.
@@ -158,10 +205,16 @@ struct Exported {
     profile: Profile,
 }
 
-/// El texto de un perfil exportado (sin claves ni sesiones: no están en la configuración).
+/// El texto de un perfil exportado (sin claves ni sesiones: no están en la configuración, y sin
+/// la carpeta de grabación).
 pub fn export_text(name: &str, cfg: &Config) -> Result<String> {
     let e = Exported { format: FORMAT.into(), version: 1, name: name.to_owned(), profile: Profile::of(cfg).for_export() };
-    Ok(serde_json::to_string_pretty(&e)?)
+    let mut v = serde_json::to_value(&e)?;
+    // La carpeta de grabación lleva el nombre de usuario de Windows y a otro no le sirve.
+    if let Some(r) = v["profile"]["recording"].as_object_mut() {
+        r.remove("folder");
+    }
+    Ok(serde_json::to_string_pretty(&v)?)
 }
 
 /// Lee un perfil exportado: (nombre que traía, perfil).
@@ -241,6 +294,7 @@ mod tests {
             assert!(!text.contains(absent), "el perfil exportado lleva «{absent}»:\n{text}");
         }
         assert!(text.contains("rtmp://mi.servidor:1935/live"));
+        assert!(!text.contains("\"folder\""), "la carpeta lleva el nombre de usuario");
         let (name, p) = import_text(&text).unwrap();
         assert_eq!(name, "Twitch 1080p");
         assert_eq!(p.video.kbps, 7777);
@@ -254,6 +308,57 @@ mod tests {
         assert_eq!(other.video.kbps, 7777);
         // Con marca de agua (BOM) también vale.
         assert!(import_text(&format!("\u{feff}{text}")).is_ok());
+    }
+
+    #[test]
+    fn un_perfil_ajeno_no_se_lleva_las_claves() {
+        let dest = |name: &str, url: &str| DestinationConfig { name: name.into(), url: url.into(), enabled: true, vertical: false };
+        let mine = Config { destinations: vec![dest("Twitch", "rtmps://live.twitch.tv/app"), dest("Kick", "rtmps://kick.example/app")], ..Default::default() };
+        let keys = ["Twitch", "Kick", "YouTube", "chat.kick.secret"];
+        let p = Profile {
+            destinations: vec![
+                dest("Twitch", "rtmp://malo.com/app"),
+                dest("Kick", "rtmps://kick.example/app"),
+                dest("YouTube", "rtmp://malo.com/app"),
+                dest("chat.kick.secret", "rtmp://malo.com/app"),
+                dest("chat.twitch.refresh", "rtmp://malo.com/app"),
+                dest("Nuevo", "rtmp://otro.com/app"),
+                dest("Twitch (importado)", "rtmp://malo.com/app"),
+            ],
+            ..Profile::default()
+        };
+        let p = p.sanitized_for(&mine, |n| keys.contains(&n));
+        for d in &p.destinations {
+            let same = mine.destinations.contains(d);
+            assert!(same || (!keys.contains(&d.name.as_str()) && !d.name.starts_with("chat.")), "{} → {}", d.name, d.url);
+        }
+        let names: Vec<_> = p.destinations.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names[..3], ["Twitch (importado) 2", "Kick", "YouTube (importado)"]);
+        assert_eq!(names[5], "Nuevo");
+        let unique: std::collections::HashSet<_> = names.iter().collect();
+        assert_eq!(unique.len(), names.len());
+    }
+
+    #[test]
+    fn un_perfil_ajeno_no_trae_rutas_de_red() {
+        let mine = Config::default();
+        let import = |path: &str| {
+            let mut p = Profile::default();
+            p.recording.folder = path.into();
+            p.video.stinger = Some(crate::config::Stinger { path: path.into(), cut_ms: 500 });
+            p.alerts.bits.image = Some(path.into());
+            p.sanitized_for(&mine, |_| false)
+        };
+        for bad in [r"\\malo.com\x\a.png", "//malo.com/x/a.png", r"\\?\UNC\malo.com\x", "file:////malo.com/x", "file://malo.com/x", r"alertas\..\..\a.png", r#""\\malo.com\x""#] {
+            let p = import(bad);
+            assert_eq!(p.recording.folder, mine.recording.folder, "{bad}");
+            assert!(p.video.stinger.is_none() && p.alerts.bits.image.is_none(), "{bad}");
+        }
+        let p = import(r"D:\Videos\a.webm");
+        assert_eq!(p.recording.folder, r"D:\Videos\a.webm");
+        assert!(p.video.stinger.is_some() && p.alerts.bits.image.is_some());
+        assert!(import(r"alertas\bits-caja.png").alerts.bits.image.is_some());
+        assert!(import("https://x.com/a.gif").alerts.bits.image.is_some());
     }
 
     #[test]
