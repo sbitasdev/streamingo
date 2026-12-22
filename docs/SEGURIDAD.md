@@ -6,7 +6,7 @@ versión; los arreglos están en los commits que se indican.
 | Gravedad | Hallazgos | Arreglados |
 |---|---|---|
 | Crítica | 0 | – |
-| Alta | 2 | 2 (falta crear las claves del 2) |
+| Alta | 2 | 2 |
 | Media | 3 | 3 |
 | Baja | 9 | 3 |
 
@@ -55,7 +55,7 @@ las abre para ese usuario) y cambiar el exe sin ayuda de Streamingo.
 - **Propuesto además:** crear una contraseña al azar en el primer arranque, como OBS, y un
   interruptor en Ajustes para apagar el servidor.
 
-### 2. Las actualizaciones no iban firmadas — ARREGLADO, falta crear las claves
+### 2. Las actualizaciones no iban firmadas — ARREGLADO (`3030fdb`)
 
 - **Dónde:** `src/update.rs:148-169` y `scripts/publicar.ps1:39-44`.
 - **Qué había:** se comprobaba el SHA-256 antes de instalar, por HTTPS con certificados validados, y el
@@ -67,9 +67,8 @@ las abre para ese usuario) y cambiar el exe sin ayuda de Streamingo.
   nunca está en GitHub. Streamingo lleva dentro las claves públicas (`src/claves_firma.txt`) y no
   ofrece ni instala nada sin una firma válida. Probado con el exe real y un servidor local: sin firma
   se niega y con firma se instala.
-- **Falta:** crear las claves reales con `streamingo firma nueva CARPETA` y hacer commit de las
-  públicas. Hasta entonces `publicar.ps1` se niega a publicar, y una copia compilada sin claves no
-  acepta actualizaciones.
+- **Claves:** creadas por el dueño el 22 de diciembre de 2026 (principal en su PC, reserva fuera). Una copia
+  compilada sin claves públicas no acepta actualizaciones, y `publicar.ps1` se niega a publicar sin ellas.
 - **Límites:**
   - La 1.8.0 no comprueba firmas: la primera versión que lo incluya aún se instala sin esa protección.
   - Si se pierden las dos claves, las copias instaladas no se podrán actualizar solas nunca más.
@@ -160,5 +159,5 @@ Borrarlos ahora no los quita del historial.
 
 **Conclusión:** nada en el historial impide publicarlo. Conviene sacar antes una versión con estos
 arreglos, porque este informe explica cómo atacar la 1.8.0. La actualización automática puede
-seguir: es lo que hará llegar los arreglos. Esa versión debe salir ya con las claves de firma
+seguir: es lo que hará llegar los arreglos. La próxima versión ya lleva las claves de firma
 (hallazgo 2).

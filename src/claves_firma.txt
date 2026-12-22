@@ -1,2 +1,4 @@
 # Claves públicas (Ed25519) con las que Streamingo comprueba las actualizaciones. No son secretas.
 # Las crea `streamingo firma nueva`. Quitar una deja sin efecto lo que se firme con ella.
+principal d+jOj8oQk3GrBeUSYXI2ylOyMz/vUlzQceyy6I90fJs=
+reserva lWCtcgcrtBMa+E/NQImKTuUZYKPUN3WD2YvdW+jM2us=
