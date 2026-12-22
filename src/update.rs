@@ -12,8 +12,8 @@
 //! Canal de binarios (el instalador y la portable): si Streamingo no está en su repositorio, mira
 //! el `latest.json` de la última release de GitHub (`DEFAULT_MANIFEST`, o `STREAMINGO_UPDATE_URL`
 //! al compilar o al ejecutar), un `latest.json` como `{"version":"1.7.0","url":"https://…/streamingo-1.7.0.exe","sha256":"…"}`
-//! (lo sube `scripts\publicar.ps1` a la release). Se descarga el .exe, se comprueba su SHA-256 y
-//! se cambia por el actual con el mismo truco del renombrado.
+//! (lo sube `scripts\publicar.ps1` a la release), con su firma en `signature` (ver `firma.rs`).
+//! Sin firma válida no se ofrece. Se descarga el .exe, se comprueba su SHA-256 y se cambia por el actual con el mismo truco del renombrado.
 
 use anyhow::{Context, Result, anyhow, bail};
 use std::os::windows::process::CommandExt;
@@ -94,6 +94,9 @@ pub struct Manifest {
     pub version: String,
     pub url: String,
     pub sha256: String,
+    /// Firma de la versión y el SHA-256 (ver `firma.rs`).
+    #[serde(default)]
+    pub signature: String,
 }
 
 pub fn parse_manifest(body: &[u8]) -> Result<Manifest> {
@@ -107,8 +110,11 @@ pub fn parse_manifest(body: &[u8]) -> Result<Manifest> {
     Ok(m)
 }
 
-fn fetch_manifest(url: &str) -> Result<Manifest> {
-    parse_manifest(&http_get(url)?)
+/// Trae el `latest.json` y comprueba su firma con `keys`.
+fn fetch_manifest(url: &str, keys: &[Vec<u8>]) -> Result<Manifest> {
+    let m = parse_manifest(&http_get(url)?)?;
+    crate::firma::verify(keys, &m.version, &m.sha256, &m.signature)?;
+    Ok(m)
 }
 
 /// Pregunta si hay versión nueva. Ok(None) = al día.
@@ -116,7 +122,7 @@ pub fn check() -> Result<Option<String>> {
     match channel().ok_or_else(|| anyhow!("este Streamingo no sabe de dónde actualizarse (ni repositorio git ni STREAMINGO_UPDATE_URL)"))? {
         Channel::Git(repo) => check_in(&repo, CURRENT),
         Channel::Binary(url) => {
-            let m = fetch_manifest(&url)?;
+            let m = fetch_manifest(&url, &crate::firma::public_keys())?;
             Ok(newest_after(std::iter::once(m.version.as_str()), CURRENT).map(|v| format!("v{}", v.trim_start_matches('v'))))
         }
     }
@@ -138,15 +144,15 @@ pub fn apply(tag: &str, progress: &dyn Fn(&str)) -> Result<PathBuf> {
         Channel::Git(repo) => apply_in(&repo, tag, progress),
         Channel::Binary(url) => {
             let exe = std::env::current_exe()?;
-            apply_binary(&url, tag, &exe, progress)
+            apply_binary(&url, &crate::firma::public_keys(), tag, &exe, progress)
         }
     }
 }
 
-/// Descarga el binario del `latest.json`, comprueba su SHA-256 y lo pone en lugar de `exe`
+/// Descarga el binario del `latest.json`, comprueba la firma y el SHA-256 y lo pone en lugar de `exe`
 /// (el actual pasa a `streamingo.old.exe`). Si algo falla, `exe` queda como estaba.
-pub fn apply_binary(manifest_url: &str, tag: &str, exe: &Path, progress: &dyn Fn(&str)) -> Result<PathBuf> {
-    let m = fetch_manifest(manifest_url)?;
+pub fn apply_binary(manifest_url: &str, keys: &[Vec<u8>], tag: &str, exe: &Path, progress: &dyn Fn(&str)) -> Result<PathBuf> {
+    let m = fetch_manifest(manifest_url, keys)?;
     if parse_version(&m.version) != parse_version(tag) {
         bail!("latest.json ya no anuncia {tag} sino {}", m.version);
     }
@@ -333,6 +339,64 @@ mod tests {
         assert!(parse_manifest(br#"{"version":"1.7","url":"u","sha256":"x"}"#).is_err());
         let corto = r#"{"version":"1.7.0","url":"u","sha256":"abc"}"#;
         assert!(parse_manifest(corto.as_bytes()).is_err());
+    }
+
+    /// Servidor local que contesta `files` (ruta → contenido) hasta que acaba el test.
+    fn server(files: std::sync::Arc<parking_lot::Mutex<std::collections::HashMap<String, Vec<u8>>>>) -> u16 {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let path = String::from_utf8_lossy(&buf[..n]).split_whitespace().nth(1).unwrap_or("").to_owned();
+                let body = files.lock().get(&path).cloned().unwrap_or_default();
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.write_all(&body);
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn solo_se_instala_lo_firmado() {
+        let dir = std::env::temp_dir().join(format!("streamingo-actualizar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("streamingo.exe");
+        std::fs::write(&exe, b"viejo").unwrap();
+        let files = std::sync::Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new()));
+        let port = server(files.clone());
+        let ((sign, key), (attacker, _)) = (crate::firma::tests::test_signer(), crate::firma::tests::test_signer());
+        let publish = |body: &[u8], signature: Option<String>| {
+            let mut m = serde_json::json!({ "version": "9.9.9", "url": format!("http://127.0.0.1:{port}/a.exe"), "sha256": sha256_hex(body) });
+            if let Some(s) = signature {
+                m["signature"] = s.into();
+            }
+            let mut f = files.lock();
+            f.insert("/a.exe".to_owned(), body.to_vec());
+            f.insert("/latest.json".to_owned(), m.to_string().into_bytes());
+        };
+        let apply = |keys: &[Vec<u8>]| apply_binary(&format!("http://127.0.0.1:{port}/latest.json"), keys, "v9.9.9", &exe, &|_| {});
+        let keys = [key];
+        // Quien controla la release puede poner su exe y su hash, pero no la firma.
+        for bad in [None, Some(attacker("9.9.9", &sha256_hex(b"malo"))), Some(sign("9.9.8", &sha256_hex(b"malo"))), Some(sign("9.9.9", &sha256_hex(b"nuevo")))] {
+            publish(b"malo", bad);
+            assert!(format!("{:#}", apply(&keys).unwrap_err()).contains("firma"));
+            assert_eq!(std::fs::read(&exe).unwrap(), b"viejo");
+        }
+        publish(b"nuevo", Some(sign("9.9.9", &sha256_hex(b"nuevo"))));
+        assert!(apply(&[]).is_err(), "una copia sin claves no se actualiza");
+        // Firma buena pero otro exe en el servidor: lo para el SHA-256.
+        files.lock().insert("/a.exe".to_owned(), b"malo".to_vec());
+        assert!(apply(&keys).is_err());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"viejo");
+        files.lock().insert("/a.exe".to_owned(), b"nuevo".to_vec());
+        apply(&keys).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"nuevo");
+        assert_eq!(std::fs::read(dir.join("streamingo.old.exe")).unwrap(), b"viejo");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

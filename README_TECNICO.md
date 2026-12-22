@@ -195,6 +195,18 @@ Para publicar una versión, con el árbol limpio:
 El script sube el número en `Cargo.toml`, pasa los tests, compila, hace commit, etiqueta `v1.0.1` y lo sube. También
 se puede actualizar a mano con `streamingo update` (o comprobar con `streamingo update --check`).
 
+**Firma.** `latest.json` va firmado (ver `src/firma.rs`) y las copias instaladas no aceptan nada sin esa firma. Las
+claves se crean una sola vez, con el exe compilado desde el repositorio:
+
+```powershell
+.\target\release\streamingo.exe firma nueva E:\ | Out-Host
+```
+
+La principal queda en `%USERPROFILE%\.streamingo-firma\principal.key` (solo la abre tu usuario de Windows). La de
+reserva va sin cifrar a la carpeta que digas: guárdala fuera del PC. Las públicas se apuntan en `src/claves_firma.txt`,
+que hay que subir. Si se pierde la principal, se publica con la de reserva poniendo su ruta en `STREAMINGO_FIRMA_CLAVE`,
+y en esa versión se cambian las claves. **Sin ninguna de las dos, nadie podrá actualizarse solo.**
+
 Cada versión sale de dos formas, en `dist\` y en la release de GitHub:
 - **Instalador** (`Streamingo-X.Y.Z-instalador.exe`, con [Inno Setup](https://jrsoftware.org/isinfo.php)): se instala
   solo para el usuario, sin pedir administrador, en `%LOCALAPPDATA%\Programs\Streamingo` (o la carpeta que elijas),

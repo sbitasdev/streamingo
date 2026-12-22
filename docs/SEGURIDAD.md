@@ -6,7 +6,7 @@ versión; los arreglos están en los commits que se indican.
 | Gravedad | Hallazgos | Arreglados |
 |---|---|---|
 | Crítica | 0 | – |
-| Alta | 2 | 1 |
+| Alta | 2 | 2 (falta crear las claves del 2) |
 | Media | 3 | 3 |
 | Baja | 9 | 3 |
 
@@ -55,24 +55,28 @@ las abre para ese usuario) y cambiar el exe sin ayuda de Streamingo.
 - **Propuesto además:** crear una contraseña al azar en el primer arranque, como OBS, y un
   interruptor en Ajustes para apagar el servidor.
 
-### 2. Las actualizaciones no van firmadas — PENDIENTE
+### 2. Las actualizaciones no iban firmadas — ARREGLADO, falta crear las claves
 
 - **Dónde:** `src/update.rs:148-169` y `scripts/publicar.ps1:39-44`.
-- **Qué hay:** se comprueba el SHA-256 antes de instalar, por HTTPS con certificados validados, y el
+- **Qué había:** se comprobaba el SHA-256 antes de instalar, por HTTPS con certificados validados, y el
   usuario confirma. Pero el hash está en `latest.json`, en la misma release que el exe: detecta una
   descarga rota, no una maliciosa.
 - **Ataque:** quien consiga la cuenta de GitHub o un token con permiso para publicar sube un exe y
   su hash, y ejecuta código en todos los PC que acepten la actualización.
-- **Arreglo propuesto:**
-  1. Generar una clave Ed25519 y guardar la privada fuera de GitHub y del repositorio.
-  2. Que `publicar.ps1` firme versión y SHA-256 juntos, y añada la firma a `latest.json`.
-  3. Meter la clave pública en el exe y rechazar lo que no lleve firma válida.
-
-  La versión que lo incluya aún se instala sin firma; protege desde la siguiente. Hay que llevar
-  una segunda clave pública de reserva por si se pierde la primera.
-- **Mientras tanto:** segundo factor en GitHub (mejor llave física), pocos tokens y con caducidad.
-- Las copias que se ejecutan desde un clon de git (`update.rs:125`) tienen el mismo problema: confían
-  en la etiqueta sin comprobar su firma.
+- **Arreglo** (`src/firma.rs`): `publicar.ps1` firma la versión y el SHA-256 con una clave Ed25519 que
+  nunca está en GitHub. Streamingo lleva dentro las claves públicas (`src/claves_firma.txt`) y no
+  ofrece ni instala nada sin una firma válida. Probado con el exe real y un servidor local: sin firma
+  se niega y con firma se instala.
+- **Falta:** crear las claves reales con `streamingo firma nueva CARPETA` y hacer commit de las
+  públicas. Hasta entonces `publicar.ps1` se niega a publicar, y una copia compilada sin claves no
+  acepta actualizaciones.
+- **Límites:**
+  - La 1.8.0 no comprueba firmas: la primera versión que lo incluya aún se instala sin esa protección.
+  - Si se pierden las dos claves, las copias instaladas no se podrán actualizar solas nunca más.
+  - Quien controle la release no puede colar un exe, pero sí impedir que se vean versiones nuevas.
+  - Las copias que se ejecutan desde un clon de git (`update.rs:125`) siguen confiando en la etiqueta.
+- Sigue haciendo falta el segundo factor en GitHub: el instalador y el zip que se descargan a mano no
+  llevan esta firma (hallazgo 13).
 
 ## Media
 
@@ -156,5 +160,5 @@ Borrarlos ahora no los quita del historial.
 
 **Conclusión:** nada en el historial impide publicarlo. Conviene sacar antes una versión con estos
 arreglos, porque este informe explica cómo atacar la 1.8.0. La actualización automática puede
-seguir: es lo que hará llegar los arreglos. La firma (hallazgo 2) debería estar antes de una
-difusión amplia.
+seguir: es lo que hará llegar los arreglos. Esa versión debe salir ya con las claves de firma
+(hallazgo 2).

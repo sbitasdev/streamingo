@@ -25,6 +25,7 @@ mod emotes;
 mod encoder;
 mod engine;
 mod fault;
+mod firma;
 mod flv;
 mod gpu;
 mod headless;
@@ -76,6 +77,14 @@ fn main() {
         unsafe {
             let _ = windows::Win32::System::Console::AttachConsole(windows::Win32::System::Console::ATTACH_PARENT_PROCESS);
         }
+    }
+    // Herramienta para publicar: no toca la configuración ni el registro.
+    if args.first().is_some_and(|a| a == "firma") {
+        if let Err(e) = firma::cli(&args[1..]) {
+            eprintln!("Error: {e:#}");
+            std::process::exit(1);
+        }
+        return;
     }
     let migrado = migrar::desde_noobs();
     logging::init();

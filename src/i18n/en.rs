@@ -735,6 +735,11 @@ pub static EN: &[(&str, &str)] = &[
     ),
     ("este Streamingo no sabe de dónde actualizarse", "this Streamingo doesn’t know where to update from"),
     ("latest.json ya no anuncia {tag} sino {}", "latest.json no longer announces {tag} but {}"),
+    (
+        "esta copia de Streamingo no lleva claves para comprobar actualizaciones: descarga la versión nueva a mano",
+        "this copy of Streamingo has no keys to verify updates: download the new version by hand",
+    ),
+    ("la actualización no lleva una firma válida de Streamingo: no se instala", "the update doesn’t carry a valid Streamingo signature: not installed"),
     ("descargando {tag}…", "downloading {tag}…"),
     ("no se pudo descargar la versión nueva", "couldn’t download the new version"),
     (

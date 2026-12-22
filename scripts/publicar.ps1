@@ -15,6 +15,10 @@ if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "La versión tiene que ser X.Y
 if (git status --porcelain --untracked-files=no) { throw "Hay cambios sin commit: guárdalos antes de publicar." }
 if (-not (git remote)) { throw "El repositorio no tiene remoto (git remote add origin <url>)." }
 if (git tag --list "v$Version") { throw "La etiqueta v$Version ya existe." }
+# Las actualizaciones van firmadas (src/firma.rs): sin claves, las copias instaladas no la aceptarían.
+$clave = if ($env:STREAMINGO_FIRMA_CLAVE) { $env:STREAMINGO_FIRMA_CLAVE } else { Join-Path $env:USERPROFILE '.streamingo-firma\principal.key' }
+if (-not (Test-Path $clave)) { throw "No está la clave de firma ($clave). Créala con: streamingo firma nueva CARPETA_RESERVA" }
+if (-not (Select-String -Path 'src\claves_firma.txt' -Pattern '^\s*[^#\s]' -Quiet)) { throw 'src\claves_firma.txt no tiene claves públicas.' }
 
 # Cargo.toml sin BOM (PowerShell 5 lo pondría con Set-Content).
 $utf8 = New-Object System.Text.UTF8Encoding($false)
@@ -41,7 +45,12 @@ $sha = (Get-FileHash $bin -Algorithm SHA256).Hash.ToLower()
 # releases/latest/download/latest.json, ver update.rs).
 $base = if ($env:STREAMINGO_DIST_BASE) { $env:STREAMINGO_DIST_BASE.TrimEnd('/') } else { "https://github.com/sbitasdev/streamingo/releases/download/v$Version" }
 $manifest = [ordered]@{ version = $Version; url = "$base/streamingo-$Version.exe"; sha256 = $sha } | ConvertTo-Json
-[IO.File]::WriteAllText((Join-Path $dist 'latest.json'), $manifest, $utf8)
+$latest = Join-Path $dist 'latest.json'
+[IO.File]::WriteAllText($latest, $manifest, $utf8)
+# Lo firma el exe recién compilado, que comprueba el resultado con las claves públicas que lleva.
+# (Con la tubería, PowerShell espera a que acabe: es un programa de ventana.)
+& "$PWD\target\release\streamingo.exe" firma manifiesto $latest $bin | Out-Host
+if ($LASTEXITCODE -ne 0) { git checkout -- Cargo.toml Cargo.lock; throw 'No se pudo firmar latest.json: no se publica.' }
 # Y el zip portable (streamingo.exe + LEEME.txt + textos legales) y el instalador.
 & (Join-Path $PSScriptRoot 'empaquetar.ps1') $Version
 & (Join-Path $PSScriptRoot 'instalador.ps1') $Version
