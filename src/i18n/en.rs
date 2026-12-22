@@ -771,6 +771,10 @@ pub static EN: &[(&str, &str)] = &[
         "La clave de «{name}» no empieza por live_, como las claves de emisión de Twitch. Cópiala de dashboard.twitch.tv → Ajustes → Emisión.",
         "The key for “{name}” doesn’t start with live_, like Twitch stream keys do. Copy it from dashboard.twitch.tv → Settings → Stream.",
     ),
+    (
+        "«{name}» usa rtmp://: la clave de emisión viaja sin cifrar y podría leerla alguien de tu misma red. Si el servicio da una dirección rtmps://, usa esa.",
+        "“{name}” uses rtmp://: the stream key travels unencrypted and someone on your network could read it. If the service gives you an rtmps:// address, use that one.",
+    ),
     ("la URL debe empezar por rtmp:// o rtmps://", "the URL must start with rtmp:// or rtmps://"),
     ("puerto no válido", "invalid port"),
     ("falta el servidor en la URL", "the server is missing in the URL"),

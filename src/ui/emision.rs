@@ -672,7 +672,7 @@ impl App {
                     if self.engine.config().destinations.iter().any(|d| d.name.eq_ignore_ascii_case(&name)) {
                         anyhow::bail!("ya hay un destino «{name}»");
                     }
-                    let Some(url) = prompt(dlg, self.font, self.scale, "Nuevo destino", &format!("Dirección RTMP de {name} (rtmp:// o rtmps://, sin la clave):"), "rtmp://")
+                    let Some(url) = prompt(dlg, self.font, self.scale, "Nuevo destino", &format!("Dirección RTMP de {name} (rtmp:// o rtmps://, sin la clave):"), "rtmps://")
                     else {
                         return Ok(false);
                     };
@@ -682,6 +682,9 @@ impl App {
                     let vertical = low.contains("tiktok") || low.contains("short") || low.contains("vertical");
                     self.engine
                         .update_config(|c| c.destinations.push(crate::config::DestinationConfig { name: name.clone(), url: url.trim().to_owned(), enabled: true, vertical }))?;
+                    if let Some(w) = crate::rtmp::plain_warning(&name, &url) {
+                        message_box(dlg, &w);
+                    }
                 }
             }
             Ok(true)

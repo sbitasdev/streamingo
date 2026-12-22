@@ -241,10 +241,10 @@ fn platform_changed(dlg: HWND) {
                 SendMessageW(url, EM_SETREADONLY, Some(WPARAM(1)), None);
             }
             None => {
-                let _ = SetWindowTextW(url, &wide("rtmp://"));
+                let _ = SetWindowTextW(url, &wide("rtmps://"));
                 SendMessageW(url, EM_SETREADONLY, Some(WPARAM(0)), None);
                 let _ = SetFocus(Some(url));
-                SendMessageW(url, EM_SETSEL, Some(WPARAM(7)), Some(LPARAM(7)));
+                SendMessageW(url, EM_SETSEL, Some(WPARAM(8)), Some(LPARAM(8)));
             }
         }
         let _ = SetWindowTextW(item(dlg, ID_WZ_KEYHELP), &wide(&key_help(i)));

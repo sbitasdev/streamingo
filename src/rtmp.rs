@@ -44,6 +44,19 @@ pub fn twitch_key_warning(name: &str, url: &str, key: &str) -> Option<String> {
         .then(|| format!("La clave de «{name}» no empieza por live_, como las claves de emisión de Twitch. Cópiala de dashboard.twitch.tv → Ajustes → Emisión."))
 }
 
+/// Aviso si la clave de este destino va a viajar sin cifrar por internet: con `rtmp://` puede
+/// leerla cualquiera que esté por medio (la misma wifi, por ejemplo). En la red de casa no.
+pub fn plain_warning(name: &str, url: &str) -> Option<String> {
+    let u = parse_url(url).ok()?;
+    let local = match u.host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+        Err(_) => !u.host.contains('.') || u.host.to_ascii_lowercase().ends_with(".local"),
+    };
+    (!u.tls && !local)
+        .then(|| format!("«{name}» usa rtmp://: la clave de emisión viaja sin cifrar y podría leerla alguien de tu misma red. Si el servicio da una dirección rtmps://, usa esa."))
+}
+
 pub fn parse_url(server: &str) -> Result<RtmpUrl> {
     let server = server.trim();
     let (tls, rest) = if let Some(r) = server.strip_prefix("rtmps://") {
@@ -494,6 +507,17 @@ pub(crate) mod tests {
         assert_eq!((l.port, l.app.as_str()), (1936, "live/sub"));
         assert!(parse_url("http://x/app").is_err());
         assert!(parse_url("rtmp://host").is_err());
+    }
+
+    #[test]
+    fn aviso_de_clave_sin_cifrar() {
+        for plain in ["rtmp://live.twitch.tv/app", "rtmp://8.8.8.8/live", "rtmp://casa.example.com:1935/live"] {
+            assert!(plain_warning("X", plain).is_some(), "{plain}");
+        }
+        for ok in ["rtmps://live.twitch.tv/app", "rtmp://127.0.0.1/live", "rtmp://192.168.0.7:1935/live", "rtmp://localhost/live", "rtmp://nas.local/live", "no es una dirección"]
+        {
+            assert!(plain_warning("X", ok).is_none(), "{ok}");
+        }
     }
 
     #[test]
