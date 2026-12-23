@@ -12,9 +12,8 @@ versión; los arreglos están en los commits que se indican.
 
 ## Cómo se ha hecho y qué falta
 
-- **El escaneo de Claude Security sigue sin completarse.** Se cortó a medias, sin hallazgos verificados,
-  y el análisis de superficie de ataque no se llegó a ejecutar. Esta auditoría es una **revisión a
-  mano**, sin una segunda verificación independiente.
+- Esta auditoría es una **revisión a mano** de la 1.8.0. Después, un **escaneo independiente** con
+  Claude Security revisó la 1.9.0 entera sin haberla leído: ver «Segunda revisión», más abajo.
 - **Cómo:** siguiendo cada dato no confiable desde donde entra hasta donde se usa. Los hallazgos salen
   de leer el código.
 - **Qué se ha probado:** casi todos los arreglos tienen tests (los que no: 9, 14 y el tope exacto de
@@ -95,6 +94,7 @@ las abre para ese usuario) y cambiar el exe sin ayuda de Streamingo.
   llamado `chat.kick.secret` se llevaba igual la clave secreta de Kick.
 - **Arreglo:** si el nombre ya tiene clave y la dirección no es la que tenías, el destino importado
   cambia de nombre («Twitch (importado)») y pide la suya.
+- **No bastaba:** quedaban otros caminos (A en «Segunda revisión»). Cerrados después de la 1.9.0.
 
 ### 4. Un perfil importado podía mandar la identificación de Windows a otro servidor — ARREGLADO (`5a1915a`)
 
@@ -121,7 +121,7 @@ las abre para ese usuario) y cambiar el exe sin ayuda de Streamingo.
 | N.º | Hallazgo | Dónde | Escenario | Estado |
 |---|---|---|---|---|
 | 6 | El perfil exportado llevaba la carpeta de grabación | `src/profiles.rs:162` | Al compartirlo se ve el nombre de usuario de Windows (`C:\Users\…`) | Arreglado en `5a1915a` |
-| 7 | El perfil exportado puede llevar otras rutas completas | `src/profiles.rs:162` | Lo mismo, con el vídeo de la transición o una imagen de alerta escrita a mano | Arreglado en `4b97d4c` |
+| 7 | El perfil exportado puede llevar otras rutas completas | `src/profiles.rs:162` | Lo mismo, con el vídeo de la transición o una imagen de alerta escrita a mano | Arreglado en `4b97d4c`; una dirección escrita a mano aún puede llevar datos tuyos |
 | 8 | Un mensaje RTMP que encoge a medias hacía crecer la memoria | `src/rtmp.rs:212` | Un servidor RTMP malicioso agota la memoria en pleno directo | Arreglado en `b14beb5` |
 | 9 | Fragmentos WebSocket sin límite | `src/ws.rs:113` y `238` | Un programa local agota la memoria antes de identificarse | Arreglado en `b14beb5` |
 | 10 | Con `rtmp://` la clave viaja sin cifrar | `src/ui/emision.rs:675` | Alguien en la misma wifi la lee. «Nuevo destino» propone `rtmp://` | Arreglado en `ff45f73`; ver la nota |
@@ -130,12 +130,27 @@ las abre para ese usuario) y cambiar el exe sin ayuda de Streamingo.
 | 13 | El exe y el instalador no llevan firma de Windows | `scripts/publicar.ps1`, `installer/streamingo.iss` | SmartScreen avisa y nadie puede distinguir una copia falsa | Pendiente: necesita un certificado Authenticode; lo decide el dueño |
 | 14 | La CI usa acciones de terceros por etiqueta y sin `permissions` | `.github/workflows/ci.yml` | Una acción comprometida corre con el token de la CI | Arreglado en `899c48d` |
 
-**Nota al 10:** los destinos nuevos empiezan por `rtmps://` y se avisa si no. Pero las direcciones de
-serie de Twitch y YouTube (`src/wizard.rs:18` y `20`, `src/config.rs:545`) siguen siendo `rtmp://`, sin
-aviso, y los destinos ya guardados no cambian. Los dos servicios admiten RTMPS; cambiarlas pide
-probar antes una emisión real.
+**Nota al 10:** en la 1.9.0 las direcciones de serie de Twitch y YouTube seguían siendo `rtmp://`. Ver
+B en «Segunda revisión».
 
 **Nota al 14:** las acciones fijadas no se actualizan solas. Dependabot puede proponer los cambios.
+
+## Segunda revisión: escaneo independiente de la 1.9.0
+
+Diciembre de 2026, sobre `3693d67`. Leyó todo el código sin ejecutarlo: nada crítico ni alto. Los
+cuatro temas más importantes están arreglados después de la 1.9.0:
+
+| | Qué pasaba | Arreglo |
+|---|---|---|
+| A | La clave de emisión se buscaba solo por el nombre del destino. Un perfil o una colección ajenos podían llevársela si se ponía después de importar, con «Probar conexión» o con la ventana de claves abierta al cambiar de perfil | Cada clave se guarda con el servidor para el que se escribió y solo se manda a ese (`Secrets::stream_key`). Un destino «Twitch» que no es de Twitch cambia de nombre al importarlo, y se avisa al pegar una clave de Twitch en otro servidor |
+| B | Twitch y YouTube iban por `rtmp://` de serie, con la clave sin cifrar | Van por `rtmps://`, también los destinos ya guardados, los de los perfiles y los que vienen de OBS |
+| C | Un espectador podía cortar el chat y las alertas escribiendo una orden del servidor en su mensaje | Se mira el comando, no el texto del mensaje, en Twitch y en Kick |
+| D | Un perfil ajeno traía atajos globales sin avisar: Ctrl+C podía empezar un directo | Se enseñan y se pregunta. Por defecto se quedan los tuyos |
+
+- **Claves de antes:** la primera vez que se abre la versión nueva, cada clave queda atada al servidor
+  que tiene su destino en ese momento. Si se cambia un destino de servidor, hay que volver a escribirla.
+- **Sin probar:** una emisión real por `rtmps://` a Twitch y a YouTube.
+- **Pendiente:** quedan otros hallazgos de gravedad media y baja. Se describirán aquí al arreglarlos.
 
 ## Lo que está bien
 
