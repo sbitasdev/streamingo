@@ -286,7 +286,11 @@ impl App {
                 let del = theme::button(hwnd, "Quitar", ID_KEY_DEL + i, Style::Neutral, None);
                 let _ = MoveWindow(del, cw - pad - side, y + field + gap, side, field, true);
                 let ky = y + field + gap;
-                let hint = if secrets.has(&d.name) { "Clave guardada ✓" } else { "Sin clave" };
+                let hint = match secrets.has(&d.name) {
+                    true if secrets.stream_key(&d.name, &d.url).is_ok() => "Clave guardada ✓",
+                    true => "De otro servidor",
+                    false => "Sin clave",
+                };
                 mk(w!("STATIC"), hint, WINDOW_STYLE(0x200) /* SS_CENTERIMAGE */, 0, pad + self.px(46), ky, label_w - self.px(46), field);
                 let key = mk(w!("EDIT"), "", WS_BORDER | WINDOW_STYLE((ES_PASSWORD | ES_AUTOHSCROLL) as u32), ID_KEY_EDIT + i, fx, ky, fw - side - gap, field);
                 theme::dark_edit(key);
@@ -306,6 +310,7 @@ impl App {
             theme::dark_window(hwnd);
             let _ = EnumChildWindows(Some(hwnd), Some(set_font_proc), LPARAM(self.font.0 as isize));
             self.keys_hwnd = Some(hwnd);
+            self.keys_shown = shown_destinations(&cfg);
         }
     }
 
@@ -677,11 +682,11 @@ impl App {
                         return Ok(false);
                     };
                     crate::rtmp::parse_url(url.trim())?;
+                    let url = crate::rtmp::secure_url(&url);
                     // TikTok y los Shorts son verticales: se marca ya.
                     let low = name.to_lowercase();
                     let vertical = low.contains("tiktok") || low.contains("short") || low.contains("vertical");
-                    self.engine
-                        .update_config(|c| c.destinations.push(crate::config::DestinationConfig { name: name.clone(), url: url.trim().to_owned(), enabled: true, vertical }))?;
+                    self.engine.update_config(|c| c.destinations.push(crate::config::DestinationConfig { name: name.clone(), url: url.clone(), enabled: true, vertical }))?;
                     if let Some(w) = crate::rtmp::plain_warning(&name, &url) {
                         message_box(dlg, &w);
                     }
@@ -713,6 +718,9 @@ impl App {
         let result: Result<()> = (|| {
             let mut secrets = Secrets::load().unwrap_or_default();
             let cfg = self.engine.config();
+            if shown_destinations(&cfg) != self.keys_shown {
+                anyhow::bail!("Los destinos han cambiado desde que abriste esta ventana. Ciérrala y vuelve a abrirla.");
+            }
             let mut dests = cfg.destinations.clone();
             for (i, d) in dests.iter_mut().enumerate() {
                 let i = i as i32;
@@ -720,15 +728,33 @@ impl App {
                 d.vertical = theme::is_on(item(dlg, ID_KEY_VERT + i));
                 let url = read(ID_KEY_URL + i);
                 crate::rtmp::parse_url(&url)?;
-                d.url = url.trim().to_owned();
+                let url = crate::rtmp::secure_url(&url);
+                let changed = url != d.url;
+                d.url = url;
                 let key = read(ID_KEY_EDIT + i);
                 if !key.trim().is_empty() {
+                    if crate::rtmp::twitch_key_elsewhere(&d.url, &key) {
+                        let q = format!(
+                            "Esa clave parece de Twitch, pero «{}» emite a {}, que no es de Twitch. Quien lleve ese servidor podría emitir en tu canal. ¿Guardarla igualmente?",
+                            d.name,
+                            crate::rtmp::host_of(&d.url).unwrap_or_default()
+                        );
+                        if unsafe { MessageBoxW(Some(dlg), &tw(&q), w!("Streamingo"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) } != IDYES {
+                            anyhow::bail!("No se ha guardado nada. Revisa la dirección de «{}».", d.name);
+                        }
+                    }
                     warnings.extend(crate::rtmp::twitch_key_warning(&d.name, &d.url, &key));
-                    secrets.set(&d.name, &key)?;
+                    secrets.set_stream_key(&d.name, &d.url, &key)?;
+                } else if changed && secrets.has(&d.name) && secrets.stream_key(&d.name, &d.url).is_err() {
+                    warnings.push(format!("La clave de «{}» era para otro servidor: escríbela otra vez para emitir a esta dirección.", d.name));
+                }
+                if changed {
+                    warnings.extend(crate::rtmp::plain_warning(&d.name, &d.url));
                 }
             }
             secrets.save()?;
             self.engine.update_config(|c| c.destinations = dests)?;
+            self.keys_shown = shown_destinations(&self.engine.config());
             Ok(())
         })();
         // Se guarda igual (Twitch podría cambiar el formato), pero se avisa.
@@ -739,10 +765,15 @@ impl App {
     }
 }
 
+/// Nombre y dirección de los destinos, en el orden de la ventana de claves.
+fn shown_destinations(cfg: &Config) -> Vec<(String, String)> {
+    cfg.destinations.iter().map(|d| (d.name.clone(), d.url.clone())).collect()
+}
+
 /// El primer destino de Twitch con clave guardada, y su clave.
 pub(super) fn twitch_with_key(cfg: &Config) -> Option<(crate::config::DestinationConfig, String)> {
     let secrets = Secrets::load().unwrap_or_default();
-    cfg.destinations.iter().filter(|d| d.url.contains("twitch.tv")).find_map(|d| secrets.get(&d.name).map(|k| (d.clone(), k.to_owned())))
+    cfg.destinations.iter().filter(|d| crate::rtmp::is_twitch(&d.url)).find_map(|d| secrets.stream_key(&d.name, &d.url).ok().map(|k| (d.clone(), k.to_owned())))
 }
 
 pub(super) unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {

@@ -851,7 +851,7 @@ impl Engine {
         // Si ya se está grabando, la emisión va en el códec con el que empezó la sesión.
         let codec = self.inner.session.lock().as_ref().map_or(cfg.video.codec, |s| s.codec);
         for d in cfg.destinations.iter().filter(|d| d.enabled) {
-            let key = secrets.get(&d.name).ok_or_else(|| anyhow!("falta la clave de {} (Claves y destinos)", d.name))?;
+            let key = secrets.stream_key(&d.name, &d.url)?;
             if !d.vertical && codec != VideoCodec::H264 && crate::config::h264_only(&d.url) {
                 bail!(
                     "{} solo acepta H.264 y la emisión va en {}: cámbialo en Ajustes → Códec de la emisión (la grabación puede seguir en {})",

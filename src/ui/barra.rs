@@ -715,6 +715,12 @@ impl App {
         let restart = (next.video.width, next.video.height) != (cfg.video.width, cfg.video.height);
         let chat_changed = next.chat != cfg.chat;
         self.engine.update_config(|c| *c = next.clone())?;
+        // La ventana de claves enseña los destinos del perfil de antes.
+        if let Some(h) = self.keys_hwnd {
+            unsafe {
+                let _ = DestroyWindow(h);
+            }
+        }
         if chat_changed {
             self.chat = crate::chat::start(&next.chat);
             self.chat_out = crate::chat_send::ChatSender::start(next.chat.clone());
@@ -738,12 +744,19 @@ impl App {
         let dir = crate::profiles::dir();
         let cfg = self.engine.config();
         let keys = crate::secrets::Secrets::load()?;
-        let profile = profile.sanitized_for(&cfg, |n| keys.has(n));
+        let hotkeys = crate::profiles::shown_hotkeys(&profile.hotkeys).filter(|(h, _)| *h != cfg.hotkeys);
+        let mut profile = profile.sanitized_for(&cfg, |n| keys.has(n));
         let taken = crate::profiles::list_in(&dir, &cfg.profile);
         let Some(name) = self.ask("Importar un perfil", "Nombre del perfil importado:", &crate::profiles::free_name(&name, &taken)) else { return Ok(()) };
         let name = crate::profiles::check_name(&name)?;
         if taken.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
             anyhow::bail!("ya hay un perfil «{name}»");
+        }
+        if let Some((hotkeys, list)) = hotkeys {
+            let q = format!("El perfil trae estos atajos de teclado, que funcionan en todo Windows:\n\n{list}\n\n¿Usarlos? Si dices que no, sigues con los tuyos.");
+            if unsafe { MessageBoxW(Some(self.hwnd), &tw(&q), w!("Streamingo"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) } == IDYES {
+                profile.hotkeys = hotkeys;
+            }
         }
         crate::profiles::save_in(&dir, &name, &profile)?;
         if self.engine.is_streaming() || self.engine.is_recording() {
@@ -753,7 +766,14 @@ impl App {
         self.switch_profile(&name)?;
         let missing: Vec<String> = {
             let secrets = crate::secrets::Secrets::load().unwrap_or_default();
-            self.engine.config().destinations.iter().filter(|d| d.enabled && secrets.get(&d.name).is_none()).map(|d| d.name.clone()).collect()
+            self.engine
+                .config()
+                .destinations
+                .iter()
+                .filter(|d| d.enabled && secrets.stream_key(&d.name, &d.url).is_err())
+                // Con el servidor a la vista: ahí es adonde irá la clave.
+                .map(|d| format!("{} ({})", d.name, crate::rtmp::host_of(&d.url).unwrap_or_default()))
+                .collect()
         };
         if !missing.is_empty() {
             message_box(self.hwnd, &format!("Perfil «{name}» importado. Los perfiles nunca llevan claves: pon la de {} en Herramientas → Claves y destinos.", missing.join(", ")));

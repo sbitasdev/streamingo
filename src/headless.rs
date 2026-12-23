@@ -295,13 +295,14 @@ fn saved_destinations(names: &[String], bandwidthtest: bool) -> Result<Vec<Desti
         return Ok(Vec::new());
     }
     let user = Config::load()?;
+    crate::secrets::Secrets::migrate(&user)?;
     let secrets = crate::secrets::Secrets::load()?;
     names
         .iter()
         .map(|n| {
             let d = user.destinations.iter().find(|d| d.name.eq_ignore_ascii_case(n)).with_context(|| format!("no hay ningún destino «{n}» en Claves y destinos"))?;
-            let mut key = secrets.get(&d.name).with_context(|| format!("«{}» no tiene clave guardada", d.name))?.to_owned();
-            let twitch = d.url.contains("twitch.tv");
+            let mut key = secrets.stream_key(&d.name, &d.url)?.to_owned();
+            let twitch = crate::rtmp::is_twitch(&d.url);
             if let Some(w) = crate::rtmp::twitch_key_warning(&d.name, &d.url, &key) {
                 println!("Aviso: {w}");
             }

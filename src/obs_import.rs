@@ -743,12 +743,12 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
     cfg.destinations.clear();
     if let Some(svc) = std::fs::read_to_string(profile_dir.join("service.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
         let st = &svc["settings"];
-        let name = st["service"].as_str().unwrap_or("Principal").to_owned();
+        let name = destination_name(st["service"].as_str().unwrap_or("Principal"));
         let server = st["server"].as_str().unwrap_or("");
         let server = if server.starts_with("rtmp") {
-            server.to_owned()
+            crate::rtmp::secure_url(server)
         } else if name.to_lowercase().contains("twitch") {
-            "rtmp://live.twitch.tv/app".into()
+            "rtmps://live.twitch.tv/app".into()
         } else {
             String::new()
         };
@@ -769,7 +769,7 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
             if o["vertical"].as_bool() == Some(true) || !server.starts_with("rtmp") {
                 continue;
             }
-            let server = &with_app(server);
+            let (name, server) = (&destination_name(name), &crate::rtmp::secure_url(&with_app(server)));
             if let Some(k) = o["stream_key"].as_str().or(o["key"].as_str()).filter(|k| !k.is_empty()) {
                 obs.warnings.extend(crate::rtmp::twitch_key_warning(name, server, k));
                 keys.push((name.to_owned(), server.to_owned(), k.to_owned()));
@@ -789,11 +789,16 @@ pub fn current() -> Option<(String, String)> {
     obs_dir().join("basic/scenes").join(format!("{collection}.json")).is_file().then_some((collection, profile))
 }
 
+/// Los nombres «chat.…» son los de las sesiones del chat en el almacén de claves.
+fn destination_name(name: &str) -> String {
+    if name.starts_with("chat.") { format!("OBS {name}") } else { name.to_owned() }
+}
+
 /// Guarda las claves importadas en el almacén cifrado de Streamingo. Devuelve cuántas.
 pub fn save_keys(imported: &Imported) -> Result<usize> {
     let mut secrets = Secrets::load().unwrap_or_default();
-    for (name, _, key) in &imported.keys {
-        secrets.set(name, key)?;
+    for (name, server, key) in &imported.keys {
+        secrets.set_stream_key(name, server, key)?;
     }
     secrets.save()?;
     Ok(imported.keys.len())

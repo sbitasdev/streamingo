@@ -15,9 +15,9 @@ pub struct Platform {
 }
 
 pub const PLATFORMS: [Platform; 3] = [
-    Platform { name: "Twitch", url: "rtmp://live.twitch.tv/app", key_help: "dashboard.twitch.tv → Ajustes → Transmisión", max_kbps: 6000 },
+    Platform { name: "Twitch", url: "rtmps://live.twitch.tv/app", key_help: "dashboard.twitch.tv → Ajustes → Transmisión", max_kbps: 6000 },
     Platform { name: "Kick", url: "rtmps://fa723fc1b171.global-contribute.live-video.net/app", key_help: "kick.com → Panel de creador → Ajustes → Stream", max_kbps: 8000 },
-    Platform { name: "YouTube", url: "rtmp://a.rtmp.youtube.com/live2", key_help: "studio.youtube.com → Emitir en directo", max_kbps: 9000 },
+    Platform { name: "YouTube", url: "rtmps://a.rtmps.youtube.com/live2", key_help: "studio.youtube.com → Emitir en directo", max_kbps: 9000 },
 ];
 
 /// Una calidad de emisión: lienzo, fotogramas, bitrate y la subida que hace falta.

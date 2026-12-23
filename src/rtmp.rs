@@ -40,7 +40,7 @@ pub struct RtmpUrl {
 /// token u otra cadena en su lugar (pasó con una clave importada de OBS).
 pub fn twitch_key_warning(name: &str, url: &str, key: &str) -> Option<String> {
     let key = key.trim();
-    (url.contains("twitch.tv") && !key.is_empty() && !key.starts_with("live_"))
+    (is_twitch(url) && !key.is_empty() && !key.starts_with("live_"))
         .then(|| format!("La clave de «{name}» no empieza por live_, como las claves de emisión de Twitch. Cópiala de dashboard.twitch.tv → Ajustes → Emisión."))
 }
 
@@ -55,6 +55,70 @@ pub fn plain_warning(name: &str, url: &str) -> Option<String> {
     };
     (!u.tls && !local)
         .then(|| format!("«{name}» usa rtmp://: la clave de emisión viaja sin cifrar y podría leerla alguien de tu misma red. Si el servicio da una dirección rtmps://, usa esa."))
+}
+
+/// El servidor de una dirección RTMP, en minúsculas y sin usuario, contraseña ni puerto.
+/// None si no es una dirección RTMP válida.
+pub fn host_of(url: &str) -> Option<String> {
+    let host = parse_url(url).ok()?.host;
+    let host = host.rsplit('@').next()?.trim_end_matches('.').to_ascii_lowercase();
+    (!host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:[]".contains(c))).then_some(host)
+}
+
+fn in_domain(host: &str, domain: &str) -> bool {
+    host.strip_suffix(domain).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+}
+
+/// De quién es la clave que se manda a esta dirección: el dominio en Twitch y YouTube (tienen
+/// varios servidores y la clave es la misma) y el servidor exacto en los demás.
+pub fn key_owner(url: &str) -> Option<String> {
+    let host = host_of(url)?;
+    Some(["twitch.tv", "youtube.com"].into_iter().find(|d| in_domain(&host, d)).map_or(host, str::to_owned))
+}
+
+/// Si la dirección es de Twitch de verdad (no basta con que lleve «twitch.tv» en algún sitio).
+pub fn is_twitch(url: &str) -> bool {
+    key_owner(url).is_some_and(|o| o == "twitch.tv")
+}
+
+/// El servidor de entrada de Kick. Exacto: los demás «*.global-contribute.live-video.net» son
+/// canales de otros clientes de Amazon.
+const KICK_INGEST: &str = "fa723fc1b171.global-contribute.live-video.net";
+
+/// Los servidores de entrada de Twitch: el general y los de cada región.
+fn is_twitch_ingest(url: &str) -> bool {
+    is_twitch(url) || host_of(url).is_some_and(|h| in_domain(&h, "contribute.live-video.net") || h == "ingest.global-contribute.live-video.net")
+}
+
+/// Si el nombre dice un servicio conocido y la dirección no es suya («Twitch» en otro servidor).
+pub fn misleading_name(name: &str, url: &str) -> bool {
+    let name = name.to_lowercase();
+    let owner = key_owner(url).unwrap_or_default();
+    (name.contains("twitch") && !is_twitch_ingest(url)) || (name.contains("youtube") && owner != "youtube.com") || (name.contains("kick") && owner != KICK_INGEST)
+}
+
+/// Si es una clave de Twitch (`live_…`) y la dirección no es de Twitch.
+pub fn twitch_key_elsewhere(url: &str, key: &str) -> bool {
+    key.trim().starts_with("live_") && !is_twitch_ingest(url)
+}
+
+/// La misma dirección con cifrado (`rtmps://`), si es de un servicio que se sabe que lo admite
+/// (Twitch, YouTube y los servidores de Amazon que usan Twitch y Kick). Las demás no cambian.
+pub fn secure_url(url: &str) -> String {
+    let url = url.trim();
+    let (Some(rest), Ok(u), Some(host)) = (url.strip_prefix("rtmp://"), parse_url(url), host_of(url)) else { return url.to_owned() };
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    if u.port != 1935 || authority.contains('@') {
+        return url.to_owned();
+    }
+    let secure = if let Some(server) = host.strip_suffix(".rtmp.youtube.com") {
+        format!("{server}.rtmps.youtube.com")
+    } else if host == "live.twitch.tv" || host.ends_with(".contribute.live-video.net") || host.ends_with(".global-contribute.live-video.net") {
+        host
+    } else {
+        return url.to_owned();
+    };
+    format!("rtmps://{secure}/{path}")
 }
 
 pub fn parse_url(server: &str) -> Result<RtmpUrl> {
@@ -515,6 +579,60 @@ fn describe(values: &[Amf]) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn de_quien_es_cada_servidor() {
+        assert_eq!(key_owner("rtmps://live.twitch.tv/app").as_deref(), Some("twitch.tv"));
+        assert_eq!(key_owner("rtmp://b.rtmp.youtube.com/live2?backup=1"), key_owner("rtmps://a.rtmps.youtube.com:443/live2"));
+        assert_eq!(key_owner("rtmp://u:p@Mi.Servidor:1936/live").as_deref(), Some("mi.servidor"));
+        for bad in [
+            "rtmp://live.twitch.tv.malo.example/app",
+            "rtmp://malotwitch.tv/app",
+            "rtmp://malo.example/twitch.tv",
+            "rtmp://live.twitch.tv@malo.example/app",
+            "rtmp://malo.example?x=.twitch.tv/app",
+            "rtmp://malo.example#.twitch.tv/app",
+            "https://live.twitch.tv/app",
+        ] {
+            assert!(!is_twitch(bad) && twitch_key_elsewhere(bad, "live_1_x"), "{bad}");
+            assert!(misleading_name("Mi Twitch", bad), "{bad}");
+        }
+        assert!(!misleading_name("Twitch", "rtmps://mad01.contribute.live-video.net/app") && !misleading_name("Propio", "rtmp://mi.servidor/live"));
+        assert!(misleading_name("Kick", "rtmps://aaaaaaaaaaaa.global-contribute.live-video.net/app"));
+        assert!(misleading_name("YouTube", "rtmp://malo.example/live2") && misleading_name("Kick", "rtmp://malo.example/app"));
+        for p in &crate::wizard::PLATFORMS {
+            assert!(!misleading_name(p.name, p.url) && p.url.starts_with("rtmps://"), "{}", p.name);
+        }
+    }
+
+    /// Con una clave inventada y sin mandar vídeo: solo que las direcciones de serie contestan a
+    /// RTMP dentro de TLS. `cargo test direcciones_de_serie -- --ignored --nocapture`
+    #[test]
+    #[ignore = "necesita red"]
+    fn las_direcciones_de_serie_contestan_cifradas() {
+        for p in &crate::wizard::PLATFORMS {
+            let r = RtmpClient::publish(p.url, "clave-inventada-de-prueba");
+            let text = r.as_ref().map_or_else(|e| format!("{e:#}"), |_| "publicación aceptada".into());
+            println!("{}: {text}", p.name);
+        }
+    }
+
+    #[test]
+    fn las_direcciones_conocidas_pasan_a_ir_cifradas() {
+        for (old, new) in [
+            ("rtmp://live.twitch.tv/app", "rtmps://live.twitch.tv/app"),
+            (" rtmp://live.twitch.tv:1935/app ", "rtmps://live.twitch.tv/app"),
+            ("rtmp://mad01.contribute.live-video.net/app", "rtmps://mad01.contribute.live-video.net/app"),
+            ("rtmp://a.rtmp.youtube.com/live2", "rtmps://a.rtmps.youtube.com/live2"),
+            ("rtmp://b.rtmp.youtube.com/live2?backup=1", "rtmps://b.rtmps.youtube.com/live2?backup=1"),
+        ] {
+            assert_eq!(secure_url(old), new);
+            assert_eq!(key_owner(old), key_owner(new), "la clave guardada tiene que seguir valiendo");
+        }
+        for same in ["rtmps://live.twitch.tv/app", "rtmp://192.168.1.10/live", "rtmp://live.twitch.tv:1936/app", "rtmp://live.twitch.tv.malo.example/app", "nada"] {
+            assert_eq!(secure_url(same), same);
+        }
+    }
 
     #[test]
     fn urls() {

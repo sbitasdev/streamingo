@@ -185,6 +185,14 @@ impl VideoCodec {
     }
 }
 
+/// Pasa a `rtmps://` las direcciones de los servicios que lo admiten (hasta la 1.9.0 las de
+/// Twitch y YouTube iban sin cifrar).
+pub fn secure_destinations(list: &mut [DestinationConfig]) {
+    for d in list {
+        d.url = crate::rtmp::secure_url(&d.url);
+    }
+}
+
 /// Twitch y Kick no aceptan HEVC ni AV1 en su servidor normal.
 pub fn h264_only(url: &str) -> bool {
     let u = url.to_ascii_lowercase();
@@ -542,7 +550,7 @@ impl Default for Config {
             }],
             current_scene: "Escena".into(),
             destinations: vec![
-                DestinationConfig { name: "Twitch".into(), url: "rtmp://live.twitch.tv/app".into(), enabled: true, vertical: false },
+                DestinationConfig { name: "Twitch".into(), url: "rtmps://live.twitch.tv/app".into(), enabled: true, vertical: false },
                 DestinationConfig { name: "Kick".into(), url: "rtmps://fa723fc1b171.global-contribute.live-video.net/app".into(), enabled: false, vertical: false },
             ],
             recording: RecordingSettings::default(),
@@ -572,7 +580,8 @@ impl Config {
         let text = std::fs::read_to_string(path).with_context(|| format!("no se pudo leer {}", path.display()))?;
         // Un editor que guarda con BOM (marca UTF-8 al principio) no debe romperla.
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-        let cfg: Config = serde_json::from_str(text).with_context(|| format!("{} no es válido", path.display()))?;
+        let mut cfg: Config = serde_json::from_str(text).with_context(|| format!("{} no es válido", path.display()))?;
+        secure_destinations(&mut cfg.destinations);
         cfg.validate()?;
         Ok(cfg)
     }

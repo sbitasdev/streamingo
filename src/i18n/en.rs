@@ -131,6 +131,7 @@ pub static EN: &[(&str, &str)] = &[
     ("Quitar", "Remove"),
     ("Clave guardada ✓", "Key saved ✓"),
     ("Sin clave", "No key"),
+    ("De otro servidor", "For another server"),
     ("escribe otra clave para cambiarla", "type another key to change it"),
     ("pega aquí la clave de emisión", "paste the stream key here"),
     ("Añadir destino…", "Add destination…"),
@@ -250,8 +251,8 @@ pub static EN: &[(&str, &str)] = &[
     ("No se pudo importar de OBS: {e:#}", "Couldn’t import from OBS: {e:#}"),
     ("Importado: {} escenas, {} fuentes, {} entradas de audio y {} atajos.", "Imported: {} scenes, {} sources, {} audio inputs and {} shortcuts."),
     (
-        "OBS tiene {} clave(s) de emisión. ¿Copiarlas a Streamingo? Se guardan cifradas con tu usuario de Windows y nunca se muestran.",
-        "OBS has {} stream key(s). Copy them to Streamingo? They are stored encrypted with your Windows user and never shown.",
+        "OBS tiene estas claves de emisión:\n\n{}\n\n¿Copiarlas a Streamingo? Se guardan cifradas con tu usuario de Windows y nunca se muestran. Las marcadas con * sustituyen a la que ya tienes.",
+        "OBS has these stream keys:\n\n{}\n\nCopy them to Streamingo? They are stored encrypted with your Windows user and never shown. The ones marked with * replace the one you already have.",
     ),
     ("No se pudieron guardar las claves: {e:#}", "Couldn’t save the keys: {e:#}"),
     ("El lienzo de OBS tiene otra resolución. ¿Reiniciar Streamingo para usarla?", "The OBS canvas has another resolution. Restart Streamingo to use it?"),
@@ -617,6 +618,26 @@ pub static EN: &[(&str, &str)] = &[
     ("no existe la entrada de audio «{input}»", "there is no audio input “{input}”"),
     ("no se está grabando", "not recording"),
     ("falta la clave de {} (Claves y destinos)", "the key for {} is missing (Destinations)"),
+    ("la clave guardada de «{}» no es para {}: escríbela otra vez en Claves y destinos", "the saved key for “{}” is not for {}: type it again in Keys and destinations"),
+    ("la dirección de «{}» no es válida", "the address of “{}” is not valid"),
+    ("un destino no se puede llamar «{}»", "a destination can’t be called “{}”"),
+    (
+        "Los destinos han cambiado desde que abriste esta ventana. Ciérrala y vuelve a abrirla.",
+        "The destinations have changed since you opened this window. Close it and open it again.",
+    ),
+    (
+        "Esa clave parece de Twitch, pero «{}» emite a {}, que no es de Twitch. Quien lleve ese servidor podría emitir en tu canal. ¿Guardarla igualmente?",
+        "That looks like a Twitch key, but “{}” streams to {}, which isn’t Twitch. Whoever runs that server could stream on your channel. Save it anyway?",
+    ),
+    ("No se ha guardado nada. Revisa la dirección de «{}».", "Nothing was saved. Check the address of “{}”."),
+    (
+        "La clave de «{}» era para otro servidor: escríbela otra vez para emitir a esta dirección.",
+        "The key for “{}” was for another server: type it again to stream to this address.",
+    ),
+    (
+        "El perfil trae estos atajos de teclado, que funcionan en todo Windows:\n\n{}\n\n¿Usarlos? Si dices que no, sigues con los tuyos.",
+        "The profile brings these keyboard shortcuts, which work across all of Windows:\n\n{}\n\nUse them? If you say no, you keep yours.",
+    ),
     (
         "{} solo acepta H.264 y la emisión va en {}: cámbialo en Ajustes → Códec de la emisión (la grabación puede seguir en {})",
         "{} only accepts H.264 and the stream is in {}: change it in Settings → Stream codec (the recording can stay in {})",

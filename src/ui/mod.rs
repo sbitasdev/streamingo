@@ -109,6 +109,9 @@ struct App {
     audio_rows: usize,
     last_status: Instant,
     keys_hwnd: Option<HWND>,
+    /// Los destinos que enseña la ventana de claves (nombre y dirección), para no guardar lo
+    /// escrito en otros si la lista cambia con ella abierta.
+    keys_shown: Vec<(String, String)>,
     settings_hwnd: Option<HWND>,
     /// Ventana de las alertas, el borrador que se edita en ella y el tipo elegido.
     alerts_hwnd: Option<HWND>,
@@ -1022,6 +1025,9 @@ pub fn run() -> Result<()> {
         wizard_done = outcome == asistente::Outcome::Done;
     }
     let (config, recovered) = Config::load_or_recover()?;
+    if let Err(e) = Secrets::migrate(&config) {
+        log::warn!("claves guardadas: {e:#}");
+    }
     crate::i18n::init(config.language.as_deref());
     let engine = Engine::start(config)?;
     let ws_cfg = crate::obsws::obs_config();
@@ -1073,6 +1079,7 @@ pub fn run() -> Result<()> {
         audio_rows: 0,
         last_status: Instant::now(),
         keys_hwnd: None,
+        keys_shown: Vec::new(),
         settings_hwnd: None,
         alerts_hwnd: None,
         alerts_draft: crate::alerts::AlertsConfig::default(),

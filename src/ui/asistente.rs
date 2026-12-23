@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::wizard::{Choices, PLATFORMS, PRESETS, Target};
+use anyhow::Context;
 
 const ID_WZ_PLATFORM: i32 = 2000;
 const ID_WZ_URL: i32 = 2001;
@@ -270,7 +271,8 @@ fn finish(dlg: HWND, st: &WizState) -> anyhow::Result<()> {
     let key = get_text(item(dlg, ID_WZ_KEY));
     if !key.trim().is_empty() {
         let mut secrets = Secrets::load().unwrap_or_default();
-        secrets.set(&choices.destination_name(), &key)?;
+        let d = cfg.destinations.first().context("falta el destino")?;
+        secrets.set_stream_key(&d.name, &d.url, &key)?;
         secrets.save()?;
     }
     cfg.save()?;

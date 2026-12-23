@@ -431,8 +431,15 @@ impl App {
             done.push_str(&format!("\n• {w}"));
         }
         message_box(self.hwnd, &done);
+        // Con el servidor de cada una a la vista, y diciendo cuáles sustituyen a una guardada.
+        let saved = crate::secrets::Secrets::load().unwrap_or_default();
+        let list: Vec<String> =
+            imported.keys.iter().map(|(n, url, _)| format!("• {n} ({}){}", crate::rtmp::host_of(url).unwrap_or_default(), if saved.has(n) { " *" } else { "" })).collect();
         if !imported.keys.is_empty()
-            && ask(&format!("OBS tiene {} clave(s) de emisión. ¿Copiarlas a Streamingo? Se guardan cifradas con tu usuario de Windows y nunca se muestran.", imported.keys.len()))
+            && ask(&format!(
+                "OBS tiene estas claves de emisión:\n\n{}\n\n¿Copiarlas a Streamingo? Se guardan cifradas con tu usuario de Windows y nunca se muestran. Las marcadas con * sustituyen a la que ya tienes.",
+                list.join("\n")
+            ))
             && let Err(e) = crate::obs_import::save_keys(&imported)
         {
             message_box(self.hwnd, &format!("No se pudieron guardar las claves: {e:#}"));

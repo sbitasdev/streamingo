@@ -94,7 +94,10 @@ impl Profile {
     /// Un perfil que viene de fuera, listo para usarlo con la configuración `c`:
     /// - Las claves se guardan por nombre de destino, así que un perfil ajeno con un destino
     ///   «Twitch» en otra dirección se llevaría la tuya. Si el nombre ya tiene clave (`has_key`)
-    ///   y no es el mismo destino que ya tienes, se le cambia el nombre: pedirá la suya.
+    ///   y no es el mismo destino que ya tienes, se le cambia el nombre: pedirá la suya. También
+    ///   si el nombre es el de un servicio conocido y la dirección no es de ese servicio.
+    /// - Los atajos no se traen: funcionan en todo Windows y uno como Ctrl+C podría empezar un
+    ///   directo. Quien importa los ve antes y decide (`shown_hotkeys`).
     /// - Nada de rutas de red (`\\servidor\…`): solo con abrirlas, Windows manda allí la
     ///   identificación del usuario. La carpeta de grabación pasa a ser la de ahora.
     pub fn sanitized_for(mut self, c: &Config, has_key: impl Fn(&str) -> bool) -> Self {
@@ -104,13 +107,14 @@ impl Profile {
             let mine = c.destinations.iter().any(|m| m.name == d.name && m.url == d.url);
             // «chat.…» son las sesiones del chat, en el mismo almacén que las claves.
             let session = d.name.starts_with("chat.");
-            if session || (has_key(&d.name) && !mine) {
+            if session || (!mine && (has_key(&d.name) || crate::rtmp::misleading_name(&d.name, &d.url))) {
                 let base = format!("{} (importado)", d.name.trim_start_matches("chat."));
                 let name = std::iter::once(base.clone()).chain((2..).map(|n| format!("{base} {n}"))).find(|n| !has_key(n) && !names.contains(n) && !n.starts_with("chat."));
                 names[i] = name.expect("siempre queda un nombre libre");
                 self.destinations[i].name = names[i].clone();
             }
         }
+        self.hotkeys = c.hotkeys.clone();
         if !is_local_path(&self.recording.folder) {
             self.recording.folder = c.recording.folder.clone();
         }
@@ -123,6 +127,21 @@ impl Profile {
         self
     }
 }
+
+/// Los atajos que trae un perfil de fuera, para enseñarlos antes de aceptarlos: los que valen y
+/// una línea por cada uno. Con más de `MAX_SHOWN_HOTKEYS` no se ofrece ninguno: no se leerían.
+pub fn shown_hotkeys(hotkeys: &[Hotkey]) -> Option<(Vec<Hotkey>, String)> {
+    let ok: Vec<Hotkey> = hotkeys.iter().filter(|h| crate::hotkeys::parse(&h.keys).is_ok()).cloned().collect();
+    if ok.is_empty() || ok.len() > MAX_SHOWN_HOTKEYS {
+        return None;
+    }
+    // Los nombres de escena los escribe quien hizo el perfil: en una línea y cortos.
+    let short = |s: &str| s.chars().filter(|c| !c.is_control()).take(60).collect::<String>();
+    let lines: Vec<String> = ok.iter().map(|h| format!("• {}: {}", short(&h.keys), short(&h.action.describe()))).collect();
+    Some((ok, lines.join("\n")))
+}
+
+const MAX_SHOWN_HOTKEYS: usize = 25;
 
 /// Una ruta completa en un disco de este PC (`C:\…`): ni de red, ni de dispositivo, ni dirección.
 fn is_local_path(p: &str) -> bool {
@@ -194,7 +213,9 @@ pub fn load_in(dir: &Path, name: &str) -> Result<Profile> {
     let path = dir.join(format!("{}.json", check_name(name)?));
     let text = std::fs::read_to_string(&path).with_context(|| format!("no se pudo leer {}", path.display()))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    serde_json::from_str(text).with_context(|| format!("{} no es válido", path.display()))
+    let mut p: Profile = serde_json::from_str(text).with_context(|| format!("{} no es válido", path.display()))?;
+    crate::config::secure_destinations(&mut p.destinations);
+    Ok(p)
 }
 
 /// Cambia al perfil `to`: guarda el actual con su nombre y carga el otro. Devuelve la
@@ -234,7 +255,8 @@ pub fn export_text(name: &str, cfg: &Config) -> Result<String> {
 /// Lee un perfil exportado: (nombre que traía, perfil).
 pub fn import_text(text: &str) -> Result<(String, Profile)> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let e: Exported = serde_json::from_str(text).context("no es un perfil de Streamingo")?;
+    let mut e: Exported = serde_json::from_str(text).context("no es un perfil de Streamingo")?;
+    crate::config::secure_destinations(&mut e.profile.destinations);
     if e.format != FORMAT {
         bail!("no es un perfil de Streamingo");
     }
@@ -358,6 +380,32 @@ mod tests {
         assert_eq!(names[5], "Nuevo");
         let unique: std::collections::HashSet<_> = names.iter().collect();
         assert_eq!(unique.len(), names.len());
+    }
+
+    #[test]
+    fn un_perfil_ajeno_no_se_hace_pasar_por_un_servicio() {
+        let dest = |name: &str, url: &str| DestinationConfig { name: name.into(), url: url.into(), enabled: true, vertical: false };
+        let p =
+            Profile { destinations: vec![dest("Twitch", "rtmp://live.twitch.tv.malo.example/app"), dest("YouTube", "rtmps://a.rtmps.youtube.com/live2")], ..Profile::default() };
+        // Sin ninguna clave guardada todavía: antes conservaba el nombre y se llevaba la que pusieras.
+        let p = p.sanitized_for(&Config { destinations: vec![], ..Config::default() }, |_| false);
+        let names: Vec<_> = p.destinations.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["Twitch (importado)", "YouTube"]);
+    }
+
+    #[test]
+    fn un_perfil_ajeno_no_trae_atajos_sin_preguntar() {
+        use crate::hotkeys::HotkeyAction;
+        let hk = |keys: &str, action: HotkeyAction| Hotkey { keys: keys.into(), action };
+        let mine = Config { hotkeys: vec![hk("Ctrl+F9", HotkeyAction::ToggleRecord)], ..Config::default() };
+        let theirs = vec![hk("Ctrl+C", HotkeyAction::ToggleStream), hk("nada", HotkeyAction::ToggleRecord), hk("Alt+1", HotkeyAction::Scene { scene: "a\nb".into() })];
+        let p = Profile { hotkeys: theirs.clone(), ..Profile::default() }.sanitized_for(&mine, |_| false);
+        assert_eq!(p.hotkeys, mine.hotkeys);
+        let (ok, text) = shown_hotkeys(&theirs).unwrap();
+        assert_eq!(ok.len(), 2);
+        assert_eq!(text.lines().count(), 2, "{text}");
+        assert!(text.contains("Ctrl+C: emitir / terminar"), "{text}");
+        assert!(shown_hotkeys(&[]).is_none() && shown_hotkeys(&vec![theirs[0].clone(); MAX_SHOWN_HOTKEYS + 1]).is_none());
     }
 
     #[test]
