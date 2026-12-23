@@ -713,7 +713,7 @@ fn obs_hotkeys(all: &[Value], cfg: &Config, ini: &str, warnings: &mut Vec<String
 
 /// Atajos tras importar: los de OBS, más los que ya tenía Streamingo que no sean de escenas
 /// que desaparecen, de una escena que ya trae atajo ni de una tecla que ahora usa OBS.
-pub fn merge_hotkeys(old: &[Hotkey], imported: &Config) -> Vec<Hotkey> {
+fn merge_hotkeys(old: &[Hotkey], imported: &Config) -> Vec<Hotkey> {
     let mut out = imported.hotkeys.clone();
     for h in old {
         let keep = match &h.action {
@@ -726,6 +726,27 @@ pub fn merge_hotkeys(old: &[Hotkey], imported: &Config) -> Vec<Hotkey> {
         }
     }
     out
+}
+
+/// Pasa a la configuración importada lo que OBS no trae: idioma, alertas, chat, grabación,
+/// colección y perfil activos… Lo que apunta a escenas solo se queda si la escena existe.
+pub fn keep_own(old: &Config, imported: &mut Config) {
+    imported.hotkeys = merge_hotkeys(&old.hotkeys, imported);
+    imported.language = old.language.clone();
+    imported.alerts = old.alerts.clone();
+    imported.chat = old.chat.clone();
+    imported.obs_websocket = old.obs_websocket;
+    imported.recording = old.recording.clone();
+    imported.collection = old.collection.clone();
+    imported.profile = old.profile.clone();
+    imported.stream_delay_secs = old.stream_delay_secs;
+    imported.vertical = old.vertical.clone();
+    imported.vertical.scene = old.vertical.scene.clone().filter(|s| imported.scene(s).is_some());
+    let mut auto = old.auto_scenes.clone();
+    auto.rules.retain(|r| imported.scene(&r.scene).is_some());
+    auto.fallback = auto.fallback.filter(|s| imported.scene(s).is_some());
+    auto.enabled &= !auto.rules.is_empty();
+    imported.auto_scenes = auto;
 }
 
 pub struct Imported {
@@ -972,6 +993,28 @@ pub fn run(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn importing_keeps_what_obs_does_not_have() {
+        use crate::config::{AutoSceneRule, AutoScenes};
+        let scene = |n: &str| Scene { name: n.into(), items: Vec::new(), vertical: false, pair: None, group: false };
+        let rule = |s: &str| AutoSceneRule { exe: "juego.exe".into(), scene: s.into() };
+        let mut old = Config { language: Some("en".into()), collection: "Mía".into(), profile: "Noche".into(), stream_delay_secs: 7, obs_websocket: false, ..Config::default() };
+        old.alerts.gap_ms = 1234;
+        old.chat.twitch = Some("mi_canal".into());
+        old.vertical.kbps = 6000;
+        old.vertical.scene = Some("Vertical".into());
+        old.auto_scenes = AutoScenes { enabled: true, rules: vec![rule("Juego"), rule("Ya no está")], fallback: Some("Ya no está".into()) };
+        let mut cfg = Config { scenes: vec![scene("Juego")], ..Config::default() };
+        keep_own(&old, &mut cfg);
+        assert_eq!((cfg.language.as_deref(), cfg.collection.as_str(), cfg.profile.as_str()), (Some("en"), "Mía", "Noche"));
+        assert_eq!((&cfg.alerts, &cfg.chat, &cfg.recording), (&old.alerts, &old.chat, &old.recording));
+        assert_eq!((cfg.stream_delay_secs, cfg.obs_websocket, cfg.vertical.kbps), (7, false, 6000));
+        // Las escenas son las de OBS: nada queda apuntando a una que ya no existe.
+        assert_eq!(cfg.vertical.scene, None);
+        assert_eq!(cfg.auto_scenes, AutoScenes { enabled: true, rules: vec![rule("Juego")], fallback: None });
+        assert_eq!(cfg.scenes.len(), 1);
+    }
 
     #[test]
     fn servidor_de_kick() {

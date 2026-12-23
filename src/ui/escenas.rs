@@ -419,12 +419,7 @@ impl App {
         }
         let old = self.engine.config().clone();
         let mut cfg = imported.config.clone();
-        // Lo que no viene de OBS se conserva: canales del chat, grabación y los atajos
-        // que no choquen con los de las escenas de OBS.
-        cfg.chat = old.chat.clone();
-        cfg.obs_websocket = old.obs_websocket;
-        cfg.hotkeys = crate::obs_import::merge_hotkeys(&old.hotkeys, &cfg);
-        cfg.recording = old.recording.clone();
+        crate::obs_import::keep_own(&old, &mut cfg);
         self.history.borrow_mut().record(editor::Layout::of(&old));
         if let Err(e) = self.engine.update_config(|c| *c = cfg.clone()) {
             return message_box(self.hwnd, &format!("{e:#}"));
