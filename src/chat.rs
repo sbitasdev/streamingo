@@ -108,7 +108,12 @@ fn supervise(platform: Platform, stop: Arc<AtomicBool>, tx: Sender<ChatEvent>, r
     std::thread::spawn(move || {
         let mut wait = 2u64;
         while !stop.load(Ordering::Relaxed) {
+            let started = std::time::Instant::now();
             if let Err(e) = run(&tx, &stop) {
+                // Si llevaba un rato conectado, no es que el servicio falle: se vuelve enseguida.
+                if started.elapsed() > Duration::from_secs(60) {
+                    wait = 2;
+                }
                 let _ = tx.send(ChatEvent::Status { platform, text: format!("desconectado ({e:#}); reintento en {wait} s") });
                 for _ in 0..wait * 10 {
                     if stop.load(Ordering::Relaxed) {
@@ -146,6 +151,14 @@ pub fn start(cfg: &ChatSettings) -> Option<Chat> {
 }
 
 // ------------------------------------------------------------------ Twitch
+
+/// El comando de una línea IRC (`PRIVMSG`, `RECONNECT`…), sin etiquetas ni remitente. Buscarlo en
+/// la línea entera dejaba que un espectador lo pusiera en su mensaje y cortara el chat.
+fn irc_command(line: &str) -> &str {
+    let rest = if line.starts_with('@') { line.split_once(' ').map_or("", |(_, r)| r) } else { line };
+    let rest = if rest.starts_with(':') { rest.split_once(' ').map_or("", |(_, r)| r) } else { rest };
+    rest.split(' ').next().unwrap_or("")
+}
 
 /// Una línea IRC de Twitch con etiquetas → mensaje (si es un PRIVMSG).
 pub fn parse_twitch(line: &str) -> Option<ChatEvent> {
@@ -235,25 +248,29 @@ fn twitch(channel: &str, tx: &Sender<ChatEvent>, stop: &AtomicBool, extra: &Extr
     s.flush()?;
     s.sock.set_read_timeout(Some(Duration::from_millis(500)))?;
     let mut reader = BufReader::new(s);
-    let mut line = String::new();
+    let mut line = Vec::new();
     loop {
         if stop.load(Ordering::Relaxed) {
             return Ok(());
         }
-        line.clear();
-        match reader.read_line(&mut line) {
+        // Si se agota la espera a media línea, lo leído se queda en `line` y se sigue: tirarlo
+        // haría pasar el final de un mensaje por una línea del servidor.
+        match reader.read_until(b'\n', &mut line) {
             Ok(0) => bail!("Twitch cerró la conexión"),
             Ok(_) => {}
             Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
             Err(e) => return Err(e.into()),
         }
-        let l = line.trim_end();
+        let text = String::from_utf8_lossy(&line).into_owned();
+        line.clear();
+        let l = text.trim_end();
+        let command = irc_command(l);
         if let Some(p) = l.strip_prefix("PING ") {
             write!(reader.get_mut(), "PONG {p}\r\n")?;
             reader.get_mut().flush()?;
-        } else if l.contains(" RECONNECT") {
+        } else if command == "RECONNECT" {
             bail!("Twitch pidió reconectar");
-        } else if l.contains(" ROOMSTATE ") {
+        } else if command == "ROOMSTATE" {
             let _ = tx.send(ChatEvent::Status { platform: Platform::Twitch, text: format!("conectado a #{channel}") });
             // El id numérico del canal llega aquí; con él se piden los emotes de 7TV/BTTV (una vez).
             let room = l.split([';', ' ']).find_map(|t| t.strip_prefix("@room-id=").or_else(|| t.strip_prefix("room-id=")));
@@ -432,6 +449,14 @@ pub(crate) fn dechunk(mut data: &[u8]) -> Result<Vec<u8>> {
     }
 }
 
+/// Suceso y canal de un mensaje de Pusher. Se leen del JSON, no se buscan en el texto: dentro va lo
+/// que escriben los espectadores.
+fn pusher_event(raw: &str) -> (String, String) {
+    let v: Value = serde_json::from_str(raw).unwrap_or_default();
+    let field = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
+    (field("event"), field("channel"))
+}
+
 fn kick(slug: &str, id: Option<u64>, key: &str, tx: &Sender<ChatEvent>, stop: &AtomicBool, extra: &ExtraEmotes) -> Result<()> {
     // Con el id puesto a mano se intenta igualmente sacar el del canal (para los seguidores).
     let (id, channel_id) = match id {
@@ -460,11 +485,12 @@ fn kick(slug: &str, id: Option<u64>, key: &str, tx: &Sender<ChatEvent>, stop: &A
             crate::ws::Frame::Close => bail!("Kick cerró la conexión"),
             crate::ws::Frame::Binary(_) => continue,
         };
-        if text.contains("\"pusher:ping\"") {
+        let (event, on) = pusher_event(&text);
+        if event == "pusher:ping" {
             crate::ws::write_client_text(&mut s, r#"{"event":"pusher:pong","data":{}}"#)?;
-        } else if text.contains("\"pusher:error\"") {
+        } else if event == "pusher:error" {
             bail!("Pusher: {text}");
-        } else if text.contains("pusher_internal:subscription_succeeded") && text.contains(".v2") {
+        } else if event == "pusher_internal:subscription_succeeded" && on.ends_with(".v2") {
             let _ = tx.send(ChatEvent::Status { platform: Platform::Kick, text: format!("conectado a {slug}") });
         } else if let Some(a) = parse_kick_alert(&text) {
             let _ = tx.send(a);
@@ -480,6 +506,32 @@ fn kick(slug: &str, id: Option<u64>, key: &str, tx: &Sender<ChatEvent>, stop: &A
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn un_mensaje_no_se_hace_pasar_por_una_orden_del_servidor() {
+        assert_eq!(irc_command(":tmi.twitch.tv RECONNECT"), "RECONNECT");
+        assert_eq!(irc_command("@emote-only=0;room-id=123 :tmi.twitch.tv ROOMSTATE #canal"), "ROOMSTATE");
+        assert_eq!(irc_command("PING :tmi.twitch.tv"), "PING");
+        for text in ["hola RECONNECT", "RECONNECT", " RECONNECT ", ":tmi.twitch.tv RECONNECT", "x ROOMSTATE #canal"] {
+            let l = format!("@display-name=Ana :ana!ana@ana.tmi.twitch.tv PRIVMSG #canal :{text}");
+            assert_eq!(irc_command(&l), "PRIVMSG", "{text}");
+            assert!(parse_twitch(&l).is_some(), "{text}");
+        }
+        for bad in ["", "@", ":", "@a :b", " "] {
+            irc_command(bad);
+        }
+        let real = r#"{"event":"pusher_internal:subscription_succeeded","data":"{}","channel":"chatrooms.1.v2"}"#;
+        assert_eq!(pusher_event(real), ("pusher_internal:subscription_succeeded".into(), "chatrooms.1.v2".into()));
+        for text in ["pusher_internal:subscription_succeeded", "\"pusher:error\"", "\"pusher:ping\""] {
+            let data = serde_json::json!({ "content": text, "sender": { "username": "ana" } });
+            for data in [data.clone(), data.to_string().into()] {
+                let raw = serde_json::json!({ "event": "App\\Events\\ChatMessageEvent", "data": data, "channel": "chatrooms.1.v2" }).to_string();
+                assert_eq!(pusher_event(&raw).0, "App\\Events\\ChatMessageEvent");
+                assert!(parse_kick(&raw).is_some(), "{raw}");
+            }
+        }
+        assert_eq!(pusher_event("no es json"), Default::default());
+    }
 
     #[test]
     fn mensaje_de_twitch() {
