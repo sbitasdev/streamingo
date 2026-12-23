@@ -105,13 +105,35 @@ impl SourceBuffer {
     pub fn push(&self, s: &[f32]) {
         let peak = s.iter().fold(0f32, |m, v| m.max(v.abs()));
         let mut q = self.samples.lock();
-        q.extend(s);
-        self.feed_monitor(s.iter().copied());
+        self.store(&mut q, s);
         let keep = MAX_BUFFERED_FRAMES + self.delay_frames.load(Ordering::Relaxed) as usize;
         let excess = q.len().saturating_sub(keep * CHANNELS);
         q.drain(..excess);
         drop(q);
         self.peak.store(peak.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Guarda lo capturado en la cola (y en la de los cascos). En silencio se guarda silencio: con
+    /// retraso, lo dicho mientras tanto saldría al quitarlo.
+    fn store(&self, q: &mut VecDeque<f32>, s: &[f32]) {
+        if self.muted.load(Ordering::Relaxed) {
+            q.extend(std::iter::repeat_n(0.0, s.len()));
+            self.feed_monitor(std::iter::repeat_n(0.0, s.len()));
+        } else {
+            q.extend(s);
+            self.feed_monitor(s.iter().copied());
+        }
+    }
+
+    /// Pone o quita el silencio. Al ponerlo se borra lo que quedaba por sonar (la cola mide lo
+    /// mismo, así que el retraso no cambia).
+    pub fn set_muted(&self, muted: bool) {
+        // Con la cola cogida: la captura no puede colar un bloque a medio cambiar.
+        let mut q = self.samples.lock();
+        if !self.muted.swap(muted, Ordering::Relaxed) && muted {
+            q.iter_mut().for_each(|v| *v = 0.0);
+            self.monitor_samples.lock().clear();
+        }
     }
 
     /// Copia para el monitor (solo si se está escuchando esta entrada).
@@ -677,8 +699,7 @@ fn capture_loop(input: &Input, buf: &SourceBuffer, stop: &AtomicBool, on_open: &
                         for &v in s {
                             peak = peak.max(v.abs());
                         }
-                        q.extend(s);
-                        buf.feed_monitor(s.iter().copied());
+                        buf.store(&mut q, s);
                     }
                     let keep = MAX_BUFFERED_FRAMES + buf.delay_frames.load(Ordering::Relaxed) as usize;
                     let excess = q.len().saturating_sub(keep * CHANNELS);
@@ -1130,6 +1151,33 @@ mod tests {
         a.samples.lock().extend(std::iter::repeat_n(0.1, 2 * DRIFT_FRAMES * CHANNELS));
         m.mix();
         assert!(a.samples.lock().len() > DRIFT_FRAMES * CHANNELS);
+    }
+
+    #[test]
+    fn lo_dicho_en_silencio_no_sale_al_quitarlo() {
+        const FRAMES: usize = 480;
+        let mic = Arc::new(SourceBuffer::new());
+        mic.delay_frames.store(delay_frames(500), Ordering::Relaxed);
+        mic.monitor.store(true, Ordering::Relaxed);
+        let mut m = Mixer::new(list(vec![mic.clone()]), FRAMES);
+        // Se habla (a 0,5) sin parar; en silencio, `n` bloques; el máximo de lo que sale.
+        let mut run = |n: usize, voice: f32| {
+            (0..n)
+                .map(|_| {
+                    mic.push(&[voice; FRAMES * CHANNELS]);
+                    m.mix().into_iter().map(i16::unsigned_abs).max().unwrap()
+                })
+                .max()
+                .unwrap()
+        };
+        assert!(run(100, 0.5) > 10_000, "con el micro abierto se oye");
+        mic.set_muted(true);
+        assert_eq!(run(80, 0.5), 0);
+        assert!(mic.monitor_samples.lock().iter().all(|v| *v == 0.0));
+        mic.set_muted(false);
+        // Lo que sale en el medio segundo siguiente es lo de mientras estaba en silencio: nada.
+        assert_eq!(run(45, 0.5), 0);
+        assert!(run(30, 0.5) > 10_000, "y después vuelve a oírse");
     }
 
     #[test]

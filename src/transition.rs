@@ -155,17 +155,32 @@ pub fn stinger_layer(p: f32, cut: f32) -> Layer {
     Layer { new: p >= cut, x: 0.0, y: 0.0, opacity: 1.0 }
 }
 
-/// Fundido de un elemento al mostrarlo u ocultarlo: cuánto se ve (0–1). `state` recuerda si
-/// estaba visible y desde cuándo; la primera vez se toma como ya asentado (sin fundido al abrir).
-pub fn item_fade(state: &mut Option<(bool, Instant)>, visible: bool, fade_ms: u32, now: Instant) -> f32 {
-    let (was, since) = *state.get_or_insert((visible, now.checked_sub(Duration::from_secs(3600)).unwrap_or(now)));
-    let since = if was != visible {
-        *state = Some((visible, now));
-        now
-    } else {
-        since
+/// Si un elemento lleva este rato sin mirarse, es que su escena no se estaba dibujando. Se mira en
+/// cada frame: a 10 fps, el mínimo, son 100 ms.
+pub const NOT_DRAWN: Duration = Duration::from_millis(250);
+
+/// El fundido de un elemento: si estaba visible, desde cuándo y cuándo se miró por última vez.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FadeState(Option<(bool, Option<Instant>, Instant)>);
+
+/// Cuánto se ve un elemento (0–1) mientras aparece o desaparece con su fundido. Lo que cambió con
+/// la escena sin dibujar no se funde: un elemento ocultado entonces saldría entero al volver.
+pub fn item_fade(state: &mut FadeState, visible: bool, fade_ms: u32, now: Instant) -> f32 {
+    let since = match state.0 {
+        Some((was, since, seen)) if now.saturating_duration_since(seen) <= NOT_DRAWN => {
+            if was == visible {
+                since
+            } else {
+                Some(now)
+            }
+        }
+        _ => None,
     };
-    let t = if fade_ms == 0 { 1.0 } else { (now.duration_since(since).as_secs_f32() * 1000.0 / fade_ms as f32).min(1.0) };
+    state.0 = Some((visible, since, now));
+    let t = match since {
+        Some(t0) if fade_ms > 0 => (now.saturating_duration_since(t0).as_secs_f32() * 1000.0 / fade_ms as f32).min(1.0),
+        _ => 1.0,
+    };
     if visible { t } else { 1.0 - t }
 }
 
@@ -210,19 +225,27 @@ mod tests {
     fn fundido_al_mostrar_y_ocultar() {
         let t0 = Instant::now();
         let ms = |n: u64| t0 + Duration::from_millis(n);
-        let mut st = None;
+        let mut st = FadeState::default();
+        // Como el motor: se mira en cada frame. Devuelve lo que se ve en `to`.
+        let run = |st: &mut FadeState, visible: bool, from: u64, to: u64| (from..=to).step_by(20).map(|t| item_fade(st, visible, 400, ms(t))).last().unwrap();
         // La primera vez, sin fundido.
-        assert_eq!(item_fade(&mut st, true, 400, ms(0)), 1.0);
+        assert_eq!(run(&mut st, true, 0, 980), 1.0);
         // Se oculta: baja en 400 ms y se queda en 0.
         assert_eq!(item_fade(&mut st, false, 400, ms(1000)), 1.0);
-        assert!((item_fade(&mut st, false, 400, ms(1200)) - 0.5).abs() < 0.01);
-        assert_eq!(item_fade(&mut st, false, 400, ms(1500)), 0.0);
+        assert!((run(&mut st, false, 1020, 1200) - 0.5).abs() < 0.01);
+        assert_eq!(run(&mut st, false, 1220, 1980), 0.0);
         // Se muestra: sube igual.
         assert_eq!(item_fade(&mut st, true, 400, ms(2000)), 0.0);
-        assert!((item_fade(&mut st, true, 400, ms(2100)) - 0.25).abs() < 0.01);
-        assert_eq!(item_fade(&mut st, true, 400, ms(2600)), 1.0);
+        assert!((run(&mut st, true, 2020, 2100) - 0.25).abs() < 0.01);
+        assert_eq!(run(&mut st, true, 2120, 2600), 1.0);
+        // Se oculta con la escena sin dibujar: al volver no sale ni un instante.
+        assert_eq!(item_fade(&mut st, false, 400, ms(9000)), 0.0);
+        assert_eq!(run(&mut st, false, 9020, 9400), 0.0);
+        // Y si la escena se fue a medio fundido, al volver ya ha terminado.
+        assert_eq!(run(&mut st, true, 9420, 9600), 0.45);
+        assert_eq!(item_fade(&mut st, true, 400, ms(12_000)), 1.0);
         // Sin fundido: de golpe.
-        let mut st = None;
+        let mut st = FadeState::default();
         assert_eq!(item_fade(&mut st, true, 0, ms(0)), 1.0);
         assert_eq!(item_fade(&mut st, false, 0, ms(1)), 0.0);
     }

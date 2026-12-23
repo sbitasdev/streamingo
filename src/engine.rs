@@ -314,8 +314,8 @@ struct Inner {
     opened_kinds: Mutex<HashMap<String, SourceKind>>,
     /// Retardo de la imagen aplicado a cada fuente abierta (ver `sources::Delayed`).
     video_delays: Mutex<HashMap<String, u32>>,
-    /// Fundido al mostrar u ocultar: si estaba visible y desde cuándo, por (escena, fuente, posición).
-    item_fades: Mutex<HashMap<ItemKey, (bool, Instant)>>,
+    /// Fundido al mostrar u ocultar, por (escena, fuente, posición).
+    item_fades: Mutex<HashMap<ItemKey, crate::transition::FadeState>>,
     /// El vídeo de la transición «stinger» mientras suena.
     stinger: Mutex<Option<StingerPlay>>,
     /// Multiview: con un proyector de multiview abierto, cada escena en miniatura.
@@ -1543,11 +1543,8 @@ impl Inner {
             // Visible, oculto o a medio fundido (sigue dibujándose mientras se apaga).
             let shown = {
                 let mut fades = self.item_fades.lock();
-                let st = fades.entry((scene.to_owned(), it.source.clone(), idx)).or_insert((it.visible, now.checked_sub(Duration::from_secs(3600)).unwrap_or(now)));
-                let mut state = Some(*st);
-                let f = crate::transition::item_fade(&mut state, it.visible, it.fade_ms, now);
-                *st = state.unwrap_or(*st);
-                f
+                let st = fades.entry((scene.to_owned(), it.source.clone(), idx)).or_default();
+                crate::transition::item_fade(st, it.visible, it.fade_ms, now)
             };
             if shown <= 0.0 {
                 continue;
@@ -2377,7 +2374,7 @@ impl Inner {
 /// Volumen, silencio, retraso, filtros y escucha de una entrada, en su búfer.
 fn apply_input(buf: &audio::SourceBuffer, input: &crate::config::AudioInputConfig, monitor_separate: bool) {
     *buf.gain.lock() = db_to_gain(input.gain_db);
-    buf.muted.store(input.muted, Ordering::Relaxed);
+    buf.set_muted(input.muted);
     buf.delay_frames.store(audio::delay_frames(input.delay_ms), Ordering::Relaxed);
     buf.live_only.store(input.live_only, Ordering::Relaxed);
     *buf.label.lock() = input.name.clone();

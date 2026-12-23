@@ -66,6 +66,8 @@ pub struct Delayed {
 #[derive(Default)]
 struct DelayState {
     last_id: Option<u64>,
+    /// La última vez que se pidió un frame (se pide en cada dibujo, solo si se ve).
+    last_asked: Option<Instant>,
     /// Copias de los frames, la más vieja primero, con cuándo llegaron.
     queue: std::collections::VecDeque<(Instant, ID3D11Texture2D, u64)>,
     /// Texturas ya enseñadas, para reutilizarlas.
@@ -73,6 +75,19 @@ struct DelayState {
 }
 
 unsafe impl Send for DelayState {}
+
+impl DelayState {
+    /// Si llevaba un rato sin dibujarse, lo guardado es de antes de ocultarla (o de mientras):
+    /// se tira, para que no salga al volver a mostrarla.
+    fn forget_if_hidden(&mut self, now: Instant) {
+        if self.last_asked.is_some_and(|t| now.saturating_duration_since(t) > crate::transition::NOT_DRAWN) {
+            let old: Vec<_> = self.queue.drain(..).map(|(_, t, _)| t).collect();
+            self.pool.extend(old);
+            self.last_id = None;
+        }
+        self.last_asked = Some(now);
+    }
+}
 
 impl Delayed {
     pub fn new(inner: Arc<dyn VideoSource>, gpu: &Gpu, delay_ms: u32) -> Self {
@@ -113,6 +128,7 @@ impl VideoSource for Delayed {
     fn frame(&self) -> Option<(ID3D11Texture2D, u64)> {
         let mut st = self.state.lock();
         let now = Instant::now();
+        st.forget_if_hidden(now);
         if let Some((tex, id)) = self.inner.frame()
             && st.last_id != Some(id)
         {
@@ -1016,6 +1032,22 @@ pub fn save_png(path: &str, w: u32, h: u32, bgra: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn una_fuente_con_retardo_olvida_lo_de_antes_de_ocultarla() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut st = DelayState::default();
+        st.forget_if_hidden(at(0));
+        st.last_id = Some(7);
+        for t in [16, 33, 133, 233] {
+            st.forget_if_hidden(at(t));
+            assert_eq!(st.last_id, Some(7), "dibujándose no se tira nada");
+        }
+        st.forget_if_hidden(at(5000));
+        assert_eq!(st.last_id, None);
+        assert!(st.queue.is_empty());
+    }
 
     #[test]
     fn los_tamanos_enormes_dan_error_y_no_se_desbordan() {
