@@ -249,6 +249,16 @@ fn media_target(hub: &Hub, rest: &str) -> Option<String> {
     }
 }
 
+/// Cabeceras de un archivo de alerta. Un SVG puede llevar código: en un `<img>` no se ejecuta,
+/// pero abierto como página sería una de `127.0.0.1` y podría leer el chat. `sandbox` se lo impide
+/// (sin código y sin origen), y `nosniff`, que otro archivo se tome por una página.
+fn media_headers(path: &str, len: usize) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {len}\r\nContent-Security-Policy: sandbox\r\nX-Content-Type-Options: nosniff\r\nCache-Control: max-age=3600\r\nConnection: close\r\n\r\n",
+        media_type(path)
+    )
+}
+
 fn serve_media(out: &mut TcpStream, target: Option<String>) -> Result<()> {
     let Some(t) = target else {
         write!(out, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
@@ -265,7 +275,7 @@ fn serve_media(out: &mut TcpStream, target: Option<String>) -> Result<()> {
     match std::fs::metadata(&path) {
         Ok(m) if m.is_file() && m.len() <= crate::alerts::MEDIA_MAX => {
             let body = std::fs::read(&path)?;
-            write!(out, "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: max-age=3600\r\nConnection: close\r\n\r\n", media_type(&path), body.len())?;
+            out.write_all(media_headers(&path, body.len()).as_bytes())?;
             out.write_all(&body)?;
         }
         _ => {
@@ -771,6 +781,9 @@ mod tests {
 
     #[test]
     fn tipos_de_archivo() {
+        let h = media_headers("a.svg", 7);
+        assert!(h.contains("Content-Type: image/svg+xml\r\n") && h.contains("Content-Length: 7\r\n") && h.ends_with("\r\n\r\n"), "{h}");
+        assert!(h.contains("Content-Security-Policy: sandbox\r\n") && h.contains("X-Content-Type-Options: nosniff\r\n"), "{h}");
         assert_eq!((media_type("a.GIF"), media_type("b.mp3"), media_type("c")), ("image/gif", "audio/mpeg", "application/octet-stream"));
     }
 }
