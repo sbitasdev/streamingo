@@ -58,8 +58,8 @@ las abre para ese usuario) y cambiar el exe sin ayuda de Streamingo.
   mandan (comprobado con Node 24, el del deck) y siguen igual. Con contraseña decide la
   contraseña, para no romper los mandos web. **Cambia una cosa:** un mando web alojado en internet
   ya no entra si no hay contraseña.
-- **Propuesto además:** crear una contraseña al azar en el primer arranque, como OBS, y un
-  interruptor en Ajustes para apagar el servidor.
+- **Después de la 1.9.0:** siempre hay contraseña, y un interruptor en Ajustes (E en «Segunda
+  revisión»).
 
 ### 2. Las actualizaciones no iban firmadas — ARREGLADO (`3030fdb`)
 
@@ -137,8 +137,8 @@ B en «Segunda revisión».
 
 ## Segunda revisión: escaneo independiente de la 1.9.0
 
-Diciembre de 2026, sobre `3693d67`. Leyó todo el código sin ejecutarlo: nada crítico ni alto. Los
-cuatro temas más importantes están arreglados después de la 1.9.0:
+Diciembre de 2026, sobre `3693d67`. Leyó todo el código sin ejecutarlo: nada crítico ni alto. Estos
+diez temas están arreglados después de la 1.9.0:
 
 | | Qué pasaba | Arreglo |
 |---|---|---|
@@ -146,10 +146,19 @@ cuatro temas más importantes están arreglados después de la 1.9.0:
 | B | Twitch y YouTube iban por `rtmp://` de serie, con la clave sin cifrar | Van por `rtmps://`, también los destinos ya guardados, los de los perfiles y los que vienen de OBS |
 | C | Un espectador podía cortar el chat y las alertas escribiendo una orden del servidor en su mensaje | Se mira el comando, no el texto del mensaje, en Twitch y en Kick |
 | D | Un perfil ajeno traía atajos globales sin avisar: Ctrl+C podía empezar un directo | Se enseñan y se pregunta. Por defecto se quedan los tuyos |
+| E | Sin una contraseña en OBS, obs-websocket escuchaba sin ella y aceptaba páginas abiertas desde un archivo. Y quien entraba podía hacer que Windows se identificara ante otro equipo | Siempre hay contraseña: la de OBS o una al azar, cifrada, que se ve y se cambia en Ajustes, donde también se apaga el servidor. No entran páginas de un archivo, los intentos fallidos se frenan y solo valen rutas de los discos de este PC |
+| F | Una colección de OBS ajena podía hacer que Windows se identificara ante otro equipo, y un disco de red que no contesta congelaba el vídeo | Las rutas de red se quitan antes de abrir nada y se pregunta, con el nombre de los equipos. Los archivos se abren en hilos aparte |
+| G | Con retardo, lo dicho en silencio o lo que mostraba una fuente ya oculta podía salir después. Y un elemento ocultado sin su escena en pantalla aparecía un instante al volver a ella | Se borra lo guardado, y no hay fundido de lo que cambió con la escena sin dibujar |
+| H | La captura de «juego.exe» también se buscaba en los títulos: podía salir en directo una web con ese texto en el título | Un nombre acabado en `.exe` es ese programa, entero |
+| I | Un SVG de alerta, abierto como página, podía ejecutar código en el origen del chat | Se sirve con `Content-Security-Policy: sandbox` y `nosniff` |
+| J | Tamaños enormes en una imagen, un texto o una colección desbordaban las cuentas: cierre del programa o lectura fuera de la memoria | Cuentas en 64 bits y un máximo común de 16384 por lado y 128 megapíxeles |
 
 - **Claves de antes:** la primera vez que se abre la versión nueva, cada clave queda atada al servidor
   que tiene su destino en ese momento. Si se cambia un destino de servidor, hay que volver a escribirla.
-- **Sin probar:** una emisión real por `rtmps://` a Twitch y a YouTube.
+- **Carpetas de red propias (E y F):** quien tenga sus archivos en un NAS dice que sí al importar la
+  colección, o los pone a mano o en una unidad con letra. Desde obs-websocket, solo con letra.
+- **Sin probar:** una emisión real por `rtmps://` a Twitch y a YouTube, el deck del móvil con la
+  contraseña obligatoria y un NAS de verdad que deje de contestar (se ha simulado).
 - **Pendiente:** quedan otros hallazgos de gravedad media y baja. Se describirán aquí al arreglarlos.
 
 ## Lo que está bien
@@ -164,7 +173,7 @@ cuatro temas más importantes están arreglados después de la 1.9.0:
 - **Archivos de alertas:** se piden por número, nunca por ruta, y al copiarlos se limpia el nombre.
 - **AMF0:** límites de longitud y de anidamiento.
 - **Importar de OBS:** lee la configuración de OBS del propio usuario. Una colección hecha por otra
-  persona sí puede traer rutas de red y fuentes web, igual que en OBS.
+  persona sí puede traer fuentes web, igual que en OBS; las rutas de red, solo si se acepta (F).
 - **CSS de las fuentes web:** se inserta como texto escapado, no como código.
 - **Instalador:** sin permisos de administrador. Al desinstalar pregunta (por defecto, No) y solo
   borra las dos carpetas de Streamingo.

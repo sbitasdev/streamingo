@@ -88,7 +88,9 @@ Diseño en [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md); lo hecho y lo que queda
 - **A prueba de despistes**: abrirlo dos veces trae la ventana que ya estaba (nunca dos emisiones), copia diaria de la
   configuración en `%APPDATA%\Streamingo\copias` (si `config.json` se estropea, se recupera solo) y los fallos inesperados
   quedan en el registro con su traza.
-- **Compatible con obs-websocket v5**: el deck del móvil, `server.js` y `herramientas/obs.js` del kit funcionan sin cambios.
+- **Compatible con obs-websocket v5**: el deck del móvil, `server.js` y `herramientas/obs.js` del kit funcionan sin cambios. Siempre pide
+  contraseña: la que tenga OBS o, si no hay, una que crea Streamingo. Se ve, se copia, se cambia y se apaga en
+  **Ajustes → Mando externo**. Si OBS tiene la autenticación desactivada, actívala: el deck solo manda la contraseña así.
 - **Importa tu colección de OBS** con escenas, fuentes (también texto y multimedia), giros y volteos, filtros de audio y
   de vídeo (supresión de ruido, puerta, compresor, ganancia, croma, corrección de color, máscara, desplazamiento,
   nitidez y LUT), audio, supervisión de audio,
@@ -172,7 +174,8 @@ quieta; con overlays animados el compositor redibuja más, aunque cada dibujo cu
 1. Compila: `cargo build --release` (el ejecutable queda en `target\release\streamingo.exe`).
 2. **Cierra OBS** (comparten el puerto de obs-websocket) y abre `streamingo.exe`.
 3. La primera vez pregunta si traer tu montaje de OBS y, aparte, si copiar las claves de emisión (cifradas con tu
-   usuario de Windows, nunca se muestran). También desde la consola: `streamingo import-obs [--claves]`.
+   usuario de Windows, nunca se muestran). También desde la consola: `streamingo import-obs [--claves]`. Si
+   la colección usa archivos de otros equipos de la red, pregunta antes de abrirlos (en la consola, `--carpetas-de-red`).
 4. Revisa las escenas en la vista previa. El importador trae el mismo micro que usaba OBS.
 5. Prueba en Twitch sin publicar: en **Claves y destinos** añade `?bandwidthtest=true` al final de la clave de Twitch,
    desactiva Kick y emite un minuto. Míralo en Twitch Inspector y quita el `?bandwidthtest=true` después.
@@ -221,7 +224,7 @@ Cada versión sale de dos formas, en `dist\` y en la release de GitHub:
 
 ```powershell
 streamingo                                         # la aplicación
-streamingo import-obs [--coleccion X] [--perfil Y] [--salida archivo] [--claves]
+streamingo import-obs [--coleccion X] [--perfil Y] [--salida archivo] [--claves] [--carpetas-de-red]
 streamingo run --config escena.json --secs 10 --snapshot lienzo.png --record [--rtmp url] [--ws] [--switch escena] [--replay] [--chat-demo] [--alertas-demo]
 streamingo selftest --secs 10 --flv prueba.flv --mic --app Discord.exe
 streamingo sink --port 1935 --dir carpeta [--kbps 3000]   # receptor RTMP local (con subida lenta simulada)
