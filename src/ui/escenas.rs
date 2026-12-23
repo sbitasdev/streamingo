@@ -422,6 +422,7 @@ impl App {
         // Lo que no viene de OBS se conserva: canales del chat, grabación y los atajos
         // que no choquen con los de las escenas de OBS.
         cfg.chat = old.chat.clone();
+        cfg.obs_websocket = old.obs_websocket;
         cfg.hotkeys = crate::obs_import::merge_hotkeys(&old.hotkeys, &cfg);
         cfg.recording = old.recording.clone();
         self.history.borrow_mut().record(editor::Layout::of(&old));

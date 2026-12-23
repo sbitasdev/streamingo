@@ -36,14 +36,21 @@ pub fn is_local_origin(origin: &str) -> bool {
     origin == "file://" || origin.strip_prefix("http://").or_else(|| origin.strip_prefix("https://")).is_some_and(is_local_host)
 }
 
-/// Lee la petición HTTP de upgrade y responde. Devuelve el subprotocolo pedido. Con
-/// `only_local` se rechazan las páginas web de fuera (los navegadores dejan que cualquier
-/// página abra un WebSocket a 127.0.0.1).
-pub fn handshake(stream: &mut TcpStream, only_local: bool) -> Result<Option<String>> {
+/// Si una cabecera `Origin` dice de qué web viene. Un archivo abierto a mano («file://») y un
+/// iframe aislado («null») no lo dicen: puede ser cualquier página descargada.
+pub fn is_web_origin(origin: &str) -> bool {
+    let origin = origin.trim();
+    !(origin.is_empty() || origin.eq_ignore_ascii_case("null") || origin.to_ascii_lowercase().starts_with("file:"))
+}
+
+/// Lee la petición HTTP de upgrade y responde. Devuelve de qué página web viene, o None si es un
+/// programa. Los navegadores dejan que cualquier página abra un WebSocket a 127.0.0.1: las que no
+/// dicen de dónde vienen se rechazan aquí y las demás tienen que saber la contraseña.
+pub fn handshake(stream: &mut TcpStream) -> Result<Option<String>> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut key = None;
     let mut protocol = None;
-    let mut foreign = None;
+    let mut origin = None;
     let mut first = true;
     loop {
         let mut line = String::new();
@@ -63,7 +70,7 @@ pub fn handshake(stream: &mut TcpStream, only_local: bool) -> Result<Option<Stri
         }
         if let Some((name, value)) = line.split_once(':') {
             match name.trim().to_ascii_lowercase().as_str() {
-                "origin" if only_local && !is_local_origin(value) => foreign = Some(value.trim().to_owned()),
+                "origin" => origin = Some(value.trim().to_owned()),
                 "sec-websocket-key" => key = Some(value.trim().to_owned()),
                 "sec-websocket-protocol" => protocol = value.split(',').map(str::trim).find(|p| p.starts_with("obswebsocket")).map(str::to_owned),
                 _ => {}
@@ -73,9 +80,9 @@ pub fn handshake(stream: &mut TcpStream, only_local: bool) -> Result<Option<Stri
     if !reader.buffer().is_empty() {
         bail!("datos inesperados tras el handshake");
     }
-    if let Some(origin) = foreign {
+    if let Some(origin) = origin.as_deref().filter(|o| !is_web_origin(o)) {
         stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
-        log::warn!("obs-websocket: se rechaza una página web de {origin:?} (sin contraseña solo se aceptan programas y páginas de este PC)");
+        log::warn!("obs-websocket: se rechaza una página abierta desde un archivo o que no dice de dónde es ({origin:?})");
         bail!("origen no permitido");
     }
     let Some(key) = key else {
@@ -88,7 +95,7 @@ pub fn handshake(stream: &mut TcpStream, only_local: bool) -> Result<Option<Stri
     }
     resp.push_str("\r\n");
     stream.write_all(resp.as_bytes())?;
-    Ok(protocol)
+    Ok(origin)
 }
 
 pub enum Frame {
@@ -305,13 +312,13 @@ mod tests {
     }
 
     /// Lo que contesta el servidor a un navegador (con `Origin`) o a un programa (sin él).
-    fn answer(origin: Option<&str>, only_local: bool) -> String {
+    fn answer(origin: Option<&str>) -> String {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let mut c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
         let (mut s, _) = l.accept().unwrap();
         let origin = origin.map(|o| format!("Origin: {o}\r\n")).unwrap_or_default();
         write!(c, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n{origin}Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").unwrap();
-        let ok = handshake(&mut s, only_local).is_ok();
+        let ok = handshake(&mut s).is_ok();
         drop(s);
         let mut got = String::new();
         c.read_to_string(&mut got).unwrap();
@@ -320,13 +327,14 @@ mod tests {
     }
 
     #[test]
-    fn una_web_de_fuera_no_entra_sin_contrasena() {
-        assert!(answer(Some("https://malo.com"), true).contains("403"));
-        assert!(answer(Some("null"), true).contains("403"));
-        assert!(answer(Some("http://127.0.0.1:8080"), true).contains("101"));
-        assert!(answer(None, true).contains("101"));
-        // Con contraseña decide la contraseña.
-        assert!(answer(Some("https://mando.example"), false).contains("101"));
+    fn un_archivo_abierto_a_mano_no_entra() {
+        for bad in ["null", "file://", "FILE://", "file:///C:/x.html", ""] {
+            assert!(answer(Some(bad)).contains("403"), "{bad}");
+        }
+        // Un programa, y una web que diga cuál es: a esas les toca la contraseña.
+        assert!(answer(None).contains("101"));
+        assert!(answer(Some("https://mando.example")).contains("101"));
+        assert!(answer(Some("http://127.0.0.1:8080")).contains("101"));
     }
 
     #[test]

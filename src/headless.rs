@@ -129,8 +129,9 @@ pub fn run(args: &[String]) -> Result<()> {
         println!("Chat en pantalla de ejemplo en {}", o.url());
     }
     let engine = Engine::start(cfg)?;
+    let remote = crate::obsws::Remote::new(engine.clone());
     if ws {
-        crate::obsws::start(engine.clone(), crate::obsws::obs_config())?;
+        remote.start(&crate::obsws::access(false)?)?;
     }
     if !rtmp.is_empty() || !rtmp_vertical.is_empty() {
         let key = std::env::var("STREAMINGO_STREAM_KEY").unwrap_or_else(|_| "prueba".into());
@@ -258,6 +259,7 @@ pub fn run(args: &[String]) -> Result<()> {
     for a in engine.audio_input_status() {
         log::info!("final audio «{}»: {} reaperturas, {}", a.name, a.reopens, a.failure.as_deref().unwrap_or("capturando"));
     }
+    remote.stop();
     engine.shutdown();
     for (name, p) in &peaks {
         let db = if *p > 0.0 { 20.0 * p.log10() } else { f32::NEG_INFINITY };

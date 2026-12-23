@@ -98,6 +98,10 @@ fn loword(v: usize) -> u16 {
 
 struct App {
     engine: Engine,
+    /// Mando externo (obs-websocket).
+    remote: crate::obsws::Remote,
+    /// Cuándo se avisó de que un mando no pudo entrar.
+    remote_warned: Option<Instant>,
     events: Receiver<Event>,
     hwnd: HWND,
     preview: Option<Preview>,
@@ -611,6 +615,7 @@ impl App {
         {
             log::warn!("vista previa: {e:#}");
         }
+        self.watch_remote();
         // Los proyectores cerrados (Esc, clic derecho) ya no son ventanas.
         self.projectors.retain(|p| unsafe { IsWindow(Some(p.hwnd)) }.as_bool());
         // Las miniaturas del multiview solo se dibujan con uno abierto.
@@ -1030,8 +1035,15 @@ pub fn run() -> Result<()> {
     }
     crate::i18n::init(config.language.as_deref());
     let engine = Engine::start(config)?;
-    let ws_cfg = crate::obsws::obs_config();
-    let ws_error = crate::obsws::start(engine.clone(), ws_cfg).err();
+    let remote = crate::obsws::Remote::new(engine.clone());
+    let (mut ws_error, mut ws_explain) = (None, None);
+    if engine.config().obs_websocket {
+        match crate::obsws::access(false).and_then(|a| remote.start(&a).map(|()| a)) {
+            // La primera vez no hay nada que explicar: aún no hay mandos.
+            Ok(a) => ws_explain = Some(a.from).filter(|from| crate::obsws::needs_explaining(*from) && !first_run),
+            Err(e) => ws_error = Some(e),
+        }
+    }
 
     register(w!("StreamingoMain"), Some(main_proc), theme::brush(theme::BG))?;
     register(w!("StreamingoPreview"), Some(preview_proc), HBRUSH::default())?;
@@ -1069,6 +1081,8 @@ pub fn run() -> Result<()> {
     let events = engine.subscribe();
     let app_box = Box::new(App {
         engine: engine.clone(),
+        remote,
+        remote_warned: None,
         events,
         hwnd,
         preview: None,
@@ -1182,6 +1196,9 @@ pub fn run() -> Result<()> {
             hwnd,
             &format!("El control remoto (obs-websocket) no arrancó: {e:#}\n\nEl deck del móvil no podrá controlar Streamingo hasta que cierres OBS y reinicies Streamingo."),
         );
+    }
+    if let Some(from) = ws_explain {
+        message_box(hwnd, emision::remote_explanation(from));
     }
     let mut msg = MSG::default();
     unsafe {

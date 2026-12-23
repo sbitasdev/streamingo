@@ -836,6 +836,7 @@ impl App {
                 cfg.collection = crate::profiles::free_name("Primeros pasos", &collections);
                 cfg.profile = crate::profiles::free_name("Primeros pasos", &crate::profiles::list_in(&crate::profiles::dir(), &old.profile));
                 cfg.language = old.language.clone();
+                cfg.obs_websocket = old.obs_websocket;
                 let restart = (cfg.video.width, cfg.video.height) != (old.video.width, old.video.height);
                 self.history.borrow_mut().record(editor::Layout::of(&old));
                 self.engine.update_config(|c| *c = cfg.clone())?;

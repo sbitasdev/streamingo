@@ -3,7 +3,9 @@
 //!
 //! Puerto y contraseña salen del mismo archivo que usa OBS
 //! (`%APPDATA%\obs-studio\plugin_config\obs-websocket\config.json`), que es de donde
-//! los leen esas herramientas. Si no existe, puerto 4455 sin contraseña.
+//! los leen esas herramientas. Si ahí no hay contraseña, Streamingo crea una al azar y la guarda
+//! cifrada: nunca escucha sin contraseña, porque cualquier página web abierta en el navegador
+//! puede llamar a este puerto.
 
 use crate::config::{AudioKind, SourceKind};
 use crate::engine::{Engine, Event};
@@ -15,7 +17,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 // Intents de eventos (EventSubscription).
 const SUB_SCENES: u32 = 1 << 2;
@@ -36,19 +39,76 @@ const NOT_FOUND: u32 = 600;
 const INVALID_STATE: u32 = 501;
 const FAILED: u32 = 702;
 
-#[derive(Clone)]
-pub struct WsConfig {
-    pub port: u16,
-    pub password: Option<String>,
+/// De dónde sale la contraseña.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasswordFrom {
+    /// Del archivo de obs-websocket de OBS, el que leen el deck y las herramientas.
+    Obs,
+    /// De ahí también, pero OBS tiene la autenticación apagada: hay mandos que entonces no la mandan.
+    ObsAuthOff,
+    /// Creada por Streamingo y guardada cifrada.
+    Own,
+    /// Creada por Streamingo, pero no se pudo guardar: vale hasta cerrar.
+    Temporary,
 }
 
-pub fn obs_config() -> WsConfig {
+#[derive(Clone, Debug)]
+pub struct Access {
+    pub port: u16,
+    pub password: String,
+    pub from: PasswordFrom,
+}
+
+/// Nombres reservados en el almacén de claves (ver `secrets.rs`).
+const OWN_PASSWORD: &str = "\u{1}obs-websocket";
+const EXPLAINED: &str = "\u{1}obs-websocket-avisado";
+
+/// Puerto y contraseña de la configuración de obs-websocket de OBS, y si pide autenticación.
+fn obs_file(text: Option<&str>) -> (u16, Option<String>, bool) {
+    let v: Value = text.and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok()).unwrap_or(Value::Null);
+    let port = v["server_port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0).unwrap_or(4455);
+    let password = v["server_password"].as_str().filter(|p| !p.is_empty()).map(str::to_owned);
+    (port, password, v["auth_required"].as_bool().unwrap_or(false))
+}
+
+/// Con qué puerto y contraseña se escucha. Manda la de OBS; si no hay, la propia, que se crea la
+/// primera vez (o siempre, con `renew`).
+pub fn access(renew: bool) -> Result<Access> {
     let path = std::env::var_os("APPDATA").map(|a| std::path::Path::new(&a).join("obs-studio/plugin_config/obs-websocket/config.json"));
-    let parsed: Option<Value> = path.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok());
-    let port = parsed.as_ref().and_then(|v| v["server_port"].as_u64()).unwrap_or(4455) as u16;
-    let auth = parsed.as_ref().and_then(|v| v["auth_required"].as_bool()).unwrap_or(false);
-    let password = parsed.as_ref().and_then(|v| v["server_password"].as_str()).filter(|p| auth && !p.is_empty()).map(str::to_owned);
-    WsConfig { port, password }
+    let (port, password, auth) = obs_file(path.and_then(|p| std::fs::read_to_string(p).ok()).as_deref());
+    if let Some(password) = password {
+        return Ok(Access { port, password, from: if auth { PasswordFrom::Obs } else { PasswordFrom::ObsAuthOff } });
+    }
+    // Si el almacén no se puede leer no se toca: guardar encima borraría las claves de emisión.
+    let mut secrets = match crate::secrets::Secrets::load() {
+        Ok(s) => s,
+        Err(e) => {
+            log::warn!("contraseña de obs-websocket: {e:#}");
+            return Ok(Access { port, password: random_password()?, from: PasswordFrom::Temporary });
+        }
+    };
+    if let Some(p) = secrets.get(OWN_PASSWORD).filter(|_| !renew) {
+        return Ok(Access { port, password: p.to_owned(), from: PasswordFrom::Own });
+    }
+    let password = random_password()?;
+    let saved = secrets.set(OWN_PASSWORD, &password).and_then(|()| secrets.save());
+    if let Err(e) = &saved {
+        log::warn!("no se pudo guardar la contraseña de obs-websocket: {e:#}");
+    }
+    Ok(Access { port, password, from: if saved.is_ok() { PasswordFrom::Own } else { PasswordFrom::Temporary } })
+}
+
+/// Si hay que explicar que ahora hace falta contraseña. Una sola vez, y solo a quien puede tener
+/// un mando que no la mande.
+pub fn needs_explaining(from: PasswordFrom) -> bool {
+    if from == PasswordFrom::Obs {
+        return false;
+    }
+    let Ok(mut s) = crate::secrets::Secrets::load() else { return false };
+    if s.has(EXPLAINED) {
+        return false;
+    }
+    s.set(EXPLAINED, "1").and_then(|()| s.save()).is_ok()
 }
 
 fn b64(data: &[u8]) -> String {
@@ -67,26 +127,187 @@ pub fn expected_auth(password: &str, salt: &str, challenge: &str) -> String {
     sha256_b64(&sha256_b64(password, salt), challenge)
 }
 
-fn random_b64() -> String {
-    let mut b = [0u8; 32];
-    let _ = getrandom::fill(&mut b);
-    b64(&b)
+fn random<const N: usize>() -> Result<[u8; N]> {
+    let mut b = [0u8; N];
+    getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("Windows no da números al azar: {e}"))?;
+    Ok(b)
 }
 
-pub fn start(engine: Engine, cfg: WsConfig) -> Result<()> {
-    let listener = TcpListener::bind(("127.0.0.1", cfg.port)).with_context(|| format!("el puerto {} está ocupado (¿OBS abierto?)", cfg.port))?;
-    log::info!("obs-websocket en ws://127.0.0.1:{}{}", cfg.port, if cfg.password.is_some() { " (con contraseña)" } else { "" });
-    std::thread::Builder::new().name("obs-websocket".into()).spawn(move || {
-        for conn in listener.incoming().flatten() {
-            let (e, c) = (engine.clone(), cfg.clone());
-            let _ = std::thread::Builder::new().name("obs-websocket cliente".into()).spawn(move || {
-                if let Err(err) = serve(conn, e, c) {
+/// Contraseña al azar de 24 letras y números (120 bits), sin los que se confunden al copiarla.
+fn random_password() -> Result<String> {
+    const LETTERS: &[u8; 32] = b"abcdefghijkmnpqrstuvwxyz23456789";
+    Ok(random::<24>()?.iter().map(|b| LETTERS[(b % 32) as usize] as char).collect())
+}
+
+/// Lo que se espera a que alguien se identifique.
+const IDENTIFY_TIME: Duration = Duration::from_secs(10);
+const MAX_CLIENTS: usize = 128;
+const MAX_WEB_CLIENTS: usize = 16;
+
+/// Freno a quien prueba contraseñas. Los intentos van de uno en uno y cada fallo cuesta un
+/// segundo. A las páginas web, además, se les cierra la puerta un rato tras varios fallos. Los
+/// programas van aparte y sin cierre: ni una web ni un mando mal configurado dejan fuera al deck.
+struct Gate {
+    turn: Mutex<(u32, Option<Instant>)>,
+    pause: Duration,
+    /// Tras cuántos fallos se cierra, y cuánto.
+    lock: Option<(u32, Duration)>,
+    open: AtomicUsize,
+}
+
+struct Slot<'a>(&'a AtomicUsize);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl Gate {
+    fn new(pause: Duration, lock: Option<(u32, Duration)>) -> Self {
+        Self { turn: Mutex::new((0, None)), pause, lock, open: AtomicUsize::new(0) }
+    }
+
+    /// Un sitio para una conexión, si no hay ya `max`.
+    fn slot(&self, max: usize) -> Option<Slot<'_>> {
+        let slot = Slot(&self.open);
+        (self.open.fetch_add(1, Ordering::Relaxed) < max).then_some(slot)
+    }
+
+    /// Si entra quien acaba de mandar su contraseña (`right`: es la buena).
+    fn pass(&self, right: bool) -> bool {
+        let mut turn = self.turn.lock();
+        if turn.1.is_some_and(|until| Instant::now() < until) {
+            return false;
+        }
+        if right {
+            *turn = (0, None);
+            return true;
+        }
+        turn.0 += 1;
+        if let Some((max, time)) = self.lock
+            && turn.0 >= max
+        {
+            log::warn!("obs-websocket: {max} contraseñas incorrectas desde páginas web; no se admite ninguna en {} s", time.as_secs());
+            *turn = (0, Some(Instant::now() + time));
+        }
+        // Con el turno cogido: quien abra cien conexiones a la vez espera igual.
+        std::thread::sleep(self.pause);
+        false
+    }
+}
+
+/// El servidor en marcha. Al soltarlo deja de escuchar y echa a los que estén conectados.
+struct Server {
+    port: u16,
+    password: String,
+    stop: AtomicBool,
+    rejected: AtomicBool,
+    programs: Gate,
+    web: Gate,
+    clients: Mutex<std::collections::HashMap<u64, TcpStream>>,
+}
+
+impl Server {
+    fn start(engine: &Engine, access: &Access) -> Result<(Arc<Self>, std::thread::JoinHandle<()>)> {
+        let listener = TcpListener::bind(("127.0.0.1", access.port)).with_context(|| format!("el puerto {} está ocupado (¿OBS abierto?)", access.port))?;
+        let server = Arc::new(Self {
+            port: listener.local_addr()?.port(),
+            password: access.password.clone(),
+            stop: AtomicBool::new(false),
+            rejected: AtomicBool::new(false),
+            programs: Gate::new(Duration::from_secs(1), None),
+            web: Gate::new(Duration::from_secs(1), Some((5, Duration::from_secs(30)))),
+            clients: Mutex::default(),
+        });
+        log::info!("obs-websocket en ws://127.0.0.1:{} (contraseña: {:?})", server.port, access.from);
+        let (s, e) = (server.clone(), engine.clone());
+        let thread = std::thread::Builder::new().name("obs-websocket".into()).spawn(move || s.listen(&listener, &e))?;
+        Ok((server, thread))
+    }
+
+    fn listen(self: &Arc<Self>, listener: &TcpListener, engine: &Engine) {
+        for (id, conn) in (0u64..).zip(listener.incoming()) {
+            if self.stop.load(Ordering::SeqCst) {
+                return;
+            }
+            let Ok(conn) = conn else { continue };
+            {
+                let mut clients = self.clients.lock();
+                let Ok(copy) = conn.try_clone() else { continue };
+                if clients.len() >= MAX_CLIENTS {
+                    log::warn!("obs-websocket: demasiadas conexiones");
+                    continue;
+                }
+                clients.insert(id, copy);
+            }
+            let (s, e) = (self.clone(), engine.clone());
+            let spawned = std::thread::Builder::new().name("obs-websocket cliente".into()).spawn(move || {
+                if let Err(err) = serve(conn, e, &s) {
                     log::debug!("obs-websocket: {err:#}");
                 }
+                s.clients.lock().remove(&id);
             });
+            if spawned.is_err() {
+                self.clients.lock().remove(&id);
+            }
         }
-    })?;
-    Ok(())
+    }
+
+    fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // Despierta al que espera conexiones para que vea que tiene que acabar.
+        let _ = TcpStream::connect_timeout(&([127, 0, 0, 1], self.port).into(), Duration::from_secs(1));
+        for c in self.clients.lock().values() {
+            let _ = c.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+type RunningServer = (Arc<Server>, std::thread::JoinHandle<()>, Access);
+
+/// El mando externo de la app: se enciende, se apaga y cambia de contraseña sin reiniciar.
+pub struct Remote {
+    engine: Engine,
+    running: Mutex<Option<RunningServer>>,
+}
+
+impl Remote {
+    pub fn new(engine: Engine) -> Self {
+        Self { engine, running: Mutex::new(None) }
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.running.lock().is_some()
+    }
+
+    pub fn start(&self, access: &Access) -> Result<()> {
+        self.stop();
+        let (server, thread) = Server::start(&self.engine, access)?;
+        *self.running.lock() = Some((server, thread, access.clone()));
+        Ok(())
+    }
+
+    pub fn stop(&self) {
+        if let Some((server, thread, _)) = self.running.lock().take() {
+            server.stop();
+            crate::threads::join_timeout(thread, Duration::from_secs(2), "obs-websocket");
+            log::info!("obs-websocket apagado");
+        }
+    }
+
+    /// Puerto y contraseña con los que escucha, o con los que escucharía.
+    pub fn access(&self) -> Result<Access> {
+        match self.running.lock().as_ref() {
+            Some((.., a)) => Ok(a.clone()),
+            None => access(false),
+        }
+    }
+
+    /// Si desde la última vez que se preguntó se ha rechazado a alguien por la contraseña.
+    pub fn take_rejected(&self) -> bool {
+        self.running.lock().as_ref().is_some_and(|(s, ..)| s.rejected.swap(false, Ordering::Relaxed))
+    }
 }
 
 struct Client {
@@ -102,16 +323,16 @@ impl Client {
     }
 }
 
-fn serve(mut stream: TcpStream, engine: Engine, cfg: WsConfig) -> Result<()> {
+fn serve(mut stream: TcpStream, engine: Engine, server: &Server) -> Result<()> {
     stream.set_nodelay(true)?;
-    // Con contraseña manda la contraseña (hay mandos web legítimos); sin ella, nada de fuera.
-    ws::handshake(&mut stream, cfg.password.is_none())?;
+    // Quien no se identifica pronto, fuera: una conexión olvidada ocupa un hilo.
+    stream.set_read_timeout(Some(IDENTIFY_TIME))?;
+    let web = ws::handshake(&mut stream)?.is_some();
+    let _web_slot = if web { Some(server.web.slot(MAX_WEB_CLIENTS).context("demasiadas páginas web conectadas")?) } else { None };
     let client = Arc::new(Client { out: Mutex::new(stream.try_clone()?), identified: AtomicBool::new(false), subs: AtomicU32::new(SUB_ALL) });
-    let (salt, challenge) = (random_b64(), random_b64());
-    let mut hello = json!({ "obsWebSocketVersion": "5.5.0", "rpcVersion": 1, "obsStudioVersion": concat!("Streamingo ", env!("CARGO_PKG_VERSION")) });
-    if cfg.password.is_some() {
-        hello["authentication"] = json!({ "challenge": challenge, "salt": salt });
-    }
+    let (salt, challenge) = (b64(&random::<32>()?), b64(&random::<32>()?));
+    let hello = json!({ "obsWebSocketVersion": "5.5.0", "rpcVersion": 1, "obsStudioVersion": concat!("Streamingo ", env!("CARGO_PKG_VERSION")),
+        "authentication": { "challenge": challenge, "salt": salt } });
     client.send(0, hello);
 
     // Eventos del motor → este cliente (si se identificó y está suscrito).
@@ -144,13 +365,14 @@ fn serve(mut stream: TcpStream, engine: Engine, cfg: WsConfig) -> Result<()> {
             let d = &msg["d"];
             match msg["op"].as_u64() {
                 Some(1) => {
-                    if let Some(pw) = &cfg.password {
-                        let got = d["authentication"].as_str().unwrap_or("");
-                        if got != expected_auth(pw, &salt, &challenge) {
-                            let _ = ws::write_frame(&mut *client.out.lock(), 0x8, &[0x0F, 0xAA]); // 4010: autenticación fallida
-                            anyhow::bail!("contraseña incorrecta");
-                        }
+                    let right = d["authentication"].as_str() == Some(expected_auth(&server.password, &salt, &challenge).as_str());
+                    let gate = if web { &server.web } else { &server.programs };
+                    if !gate.pass(right) {
+                        server.rejected.store(true, Ordering::Relaxed);
+                        let _ = ws::write_frame(&mut *client.out.lock(), 0x8, &[0x0F, 0xAA]); // 4010: autenticación fallida
+                        anyhow::bail!("contraseña incorrecta o demasiados intentos");
                     }
+                    stream.set_read_timeout(None)?;
                     if let Some(s) = d["eventSubscriptions"].as_u64() {
                         client.subs.store(s as u32, Ordering::Relaxed);
                     }
@@ -219,6 +441,28 @@ fn str_field<'a>(data: &'a Value, name: &str) -> std::result::Result<&'a str, (u
 /// Fuente cambiada y su tamaño antes y después (un texto más largo crece).
 type Changed = (SourceKind, (u32, u32), (u32, u32));
 
+/// Una ruta que manda un programa: solo de un disco de este PC (abrir una de otro equipo le da las
+/// credenciales de Windows), o la que la fuente ya tenía, que la puso el usuario.
+fn local(path: Option<String>, current: Option<&str>) -> anyhow::Result<Option<String>> {
+    let Some(p) = path.map(|p| p.replace('/', "\\")) else { return Ok(None) };
+    if !p.trim().is_empty() && current != Some(p.as_str()) && !crate::profiles::is_local_path(&p) {
+        anyhow::bail!("Streamingo solo usa desde obs-websocket archivos de los discos de este PC, no {p}");
+    }
+    Ok(Some(p))
+}
+
+/// Dónde se puede guardar una captura: una imagen, en un disco de este PC. Así un programa con la
+/// contraseña no puede pisar otro tipo de archivo.
+fn screenshot_path(path: &str) -> std::result::Result<&str, (u32, String)> {
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    let image = ["png", "jpg", "jpeg", "bmp", "webp", "tif", "tiff"].contains(&ext.as_str());
+    // Unos dos puntos más allá de la unidad serían un flujo oculto de otro archivo.
+    if !image || !crate::profiles::is_local_path(path) || path.matches(':').count() != 1 {
+        return Err((INVALID_FIELD, "imageFilePath tiene que ser una imagen en un disco de este PC (C:\\…\\captura.png)".into()));
+    }
+    Ok(path)
+}
+
 /// SetInputSettings con los nombres de ajustes de OBS (texto, archivo, URL, color…).
 fn apply_input_settings(kind: &SourceKind, st: &Value) -> anyhow::Result<Changed> {
     let s = |k: &str| st[k].as_str().map(str::to_owned);
@@ -228,7 +472,7 @@ fn apply_input_settings(kind: &SourceKind, st: &Value) -> anyhow::Result<Changed
                 text = t;
             }
             match st["read_from_file"].as_bool().or(st["from_file"].as_bool()) {
-                Some(true) => file = s("file").or_else(|| s("text_file")).or(file),
+                Some(true) => file = local(s("file").or_else(|| s("text_file")), file.as_deref())?.or(file),
                 Some(false) => file = None,
                 None => {}
             }
@@ -239,16 +483,22 @@ fn apply_input_settings(kind: &SourceKind, st: &Value) -> anyhow::Result<Changed
         SourceKind::Web { url, width, height, css, shutdown } => {
             let w = st["width"].as_u64().map_or(width, |v| v as u32);
             let h = st["height"].as_u64().map_or(height, |v| v as u32);
+            if let Some(u) = s("url").filter(|u| *u != url && !crate::obs_import::is_own_url(u)) {
+                anyhow::bail!("Streamingo no abre {u} desde obs-websocket: solo direcciones web y archivos de este PC");
+            }
             (SourceKind::Web { url: s("url").unwrap_or(url), width: w, height: h, css: s("css").map(Some).unwrap_or(css), shutdown }, (width, height), (w, h))
         }
-        SourceKind::Image { path } => (SourceKind::Image { path: s("file").map(|f| f.replace('/', "\\")).unwrap_or(path) }, (1, 1), (1, 1)),
+        SourceKind::Image { path } => (SourceKind::Image { path: local(s("file"), Some(&path))?.unwrap_or(path) }, (1, 1), (1, 1)),
         SourceKind::Color { bgra } => {
             let c = st["color"].as_u64().map(|c| c as u32);
             (SourceKind::Color { bgra: c.map_or(bgra, |c| [(c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8]) }, (1, 1), (1, 1))
         }
-        SourceKind::Window { matches } => (SourceKind::Window { matches: s("window").unwrap_or(matches) }, (1, 1), (1, 1)),
+        SourceKind::Window { matches } => (SourceKind::Window { matches: s("window").map(|w| crate::obs_import::exe_of(&w).unwrap_or(w)).unwrap_or(matches) }, (1, 1), (1, 1)),
         SourceKind::Media { path, looping } => {
-            let path = s("local_file").or_else(|| s("input")).map(|f| f.replace('/', "\\")).unwrap_or(path);
+            let path = match (s("local_file"), s("input").filter(|i| i.contains("://"))) {
+                (None, Some(input)) if input == path || crate::obs_import::is_own_file(&input) => input,
+                (file, input) => local(file.or(input).or_else(|| s("input")), Some(&path))?.unwrap_or(path),
+            };
             (SourceKind::Media { path, looping: st["looping"].as_bool().unwrap_or(looping) }, (1, 1), (1, 1))
         }
         other => anyhow::bail!("Streamingo no cambia ajustes de {} desde obs-websocket", input_kind(&other)),
@@ -593,7 +843,7 @@ fn request(engine: &Engine, kind: &str, data: &Value) -> ReqResult {
                 return Err((FAILED, "Streamingo solo captura la escena que está en programa".into()));
             }
             if kind == "SaveSourceScreenshot" {
-                let path = str_field(data, "imageFilePath")?;
+                let path = screenshot_path(str_field(data, "imageFilePath")?)?;
                 engine.snapshot(path).map_err(fail)?;
                 return Ok(Value::Null);
             }
@@ -652,5 +902,135 @@ mod tests {
         let auth = sha256_b64(&secret, "+IxH4CnCiqpX1rM9scsNynZzbOe4KhDeYcTNS3PDaeY=");
         assert_eq!(auth, expected_auth("supersecretpassword", "lM1GncleQOaCu9lT1yeUZhFYnqhsLLP1G5lAGo3ixaI=", "+IxH4CnCiqpX1rM9scsNynZzbOe4KhDeYcTNS3PDaeY="));
         assert_eq!(timecode(3_723_004), "01:02:03.004");
+    }
+
+    #[test]
+    fn siempre_hay_contrasena() {
+        let file = |j: &str| obs_file(Some(j));
+        assert_eq!(file(r#"{"server_port":4460,"auth_required":true,"server_password":"abc"}"#), (4460, Some("abc".into()), true));
+        assert_eq!(file(r#"{"auth_required":false,"server_password":"abc"}"#), (4455, Some("abc".into()), false));
+        for none in ["", "{", r#"{"auth_required":true,"server_password":""}"#, r#"{"server_port":70000}"#, "[]"] {
+            assert_eq!((file(none).0, file(none).1), (4455, None), "{none}");
+        }
+        assert_eq!(obs_file(None), (4455, None, false));
+        let (a, b) = (random_password().unwrap(), random_password().unwrap());
+        assert!(a.len() == 24 && a != b && a.chars().all(|c| c.is_ascii_alphanumeric()), "{a}");
+    }
+
+    #[test]
+    fn freno_a_los_intentos() {
+        let g = Gate::new(Duration::from_millis(40), Some((3, Duration::from_millis(400))));
+        assert!(g.pass(true));
+        // De uno en uno, aunque lleguen a la vez.
+        let t = Instant::now();
+        std::thread::scope(|s| {
+            for _ in 0..3 {
+                s.spawn(|| assert!(!g.pass(false)));
+            }
+        });
+        assert!(t.elapsed() >= Duration::from_millis(110), "{:?}", t.elapsed());
+        assert!(!g.pass(true), "cerrado: ni con la buena");
+        std::thread::sleep(Duration::from_millis(420));
+        assert!(g.pass(true));
+        // Los programas no se quedan fuera por muchos fallos que haya.
+        let g = Gate::new(Duration::ZERO, None);
+        assert!((0..50).all(|_| !g.pass(false)) && g.pass(true));
+        let two = (g.slot(2), g.slot(2));
+        assert!(two.0.is_some() && two.1.is_some() && g.slot(2).is_none());
+        drop(two);
+        assert!(g.slot(2).is_some());
+    }
+
+    #[test]
+    fn solo_archivos_de_este_pc() {
+        let set = |k: SourceKind, st: Value| apply_input_settings(&k, &st).map(|c| c.0);
+        let image = || SourceKind::Image { path: r"\\nas\mia.png".into() };
+        assert_eq!(set(image(), json!({"file": "C:/a.png"})).unwrap(), SourceKind::Image { path: r"C:\a.png".into() });
+        assert_eq!(set(image(), json!({"file": "//nas/mia.png"})).unwrap(), image(), "la que ya tenía");
+        for bad in ["//malo/a.png", r"\\?\UNC\malo\a.png", "a.png", "file://malo/a.png"] {
+            assert!(set(image(), json!({"file": bad})).is_err(), "{bad}");
+            assert!(set(SourceKind::Media { path: "C:\\v.mp4".into(), looping: false }, json!({"local_file": bad})).is_err(), "{bad}");
+            assert!(set(SourceKind::Media { path: "C:\\v.mp4".into(), looping: false }, json!({"input": bad})).is_err(), "{bad}");
+            let text = SourceKind::Text { text: "x".into(), file: None, style: Default::default(), width: 10, height: 10 };
+            assert!(set(text, json!({"read_from_file": true, "file": bad})).is_err(), "{bad}");
+        }
+        let media = set(SourceKind::Media { path: String::new(), looping: false }, json!({"input": "https://x.es/a.m3u8"})).unwrap();
+        assert_eq!(media, SourceKind::Media { path: "https://x.es/a.m3u8".into(), looping: false });
+        let web = || SourceKind::Web { url: "https://a.es".into(), width: 10, height: 10, css: None, shutdown: false };
+        assert!(set(web(), json!({"url": "http://127.0.0.1:3000/x"})).is_ok() && set(web(), json!({"url": "file:///C:/x.html"})).is_ok());
+        assert!(set(web(), json!({"url": "file://malo/x.html"})).is_err() && set(web(), json!({"url": r"\\malo\x.html"})).is_err());
+        assert_eq!(set(SourceKind::Window { matches: String::new() }, json!({"window": "Título:Clase:juego.exe"})).unwrap(), SourceKind::Window { matches: "juego.exe".into() });
+        assert!(screenshot_path(r"C:\capturas\a.PNG").is_ok() && screenshot_path("D:/a.jpg").is_ok());
+        for bad in [r"C:\Users\yo\inicio.bat", r"\\malo\a.png", "a.png", r"C:\x.txt:a.png", r"C:\config.json", ""] {
+            assert!(screenshot_path(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// Un cliente de verdad contra el servidor: contraseña, orígenes y apagado.
+    #[test]
+    fn solo_entra_quien_sabe_la_contrasena() {
+        use std::io::{Read, Write};
+        let mut cfg = crate::config::Config { sources: vec![], ..Default::default() };
+        cfg.scenes[0].items.clear();
+        cfg.audio.inputs.clear();
+        (cfg.video.width, cfg.video.height, cfg.video.fps) = (64, 64, 10);
+        let remote = Remote::new(Engine::start(cfg).unwrap());
+        // Puerto 0: uno libre, sin chocar con OBS ni con Streamingo.
+        let access = Access { port: 0, password: "secreta".into(), from: PasswordFrom::Own };
+        remote.start(&access).unwrap();
+        let port = remote.running.lock().as_ref().unwrap().0.port;
+        let connect = |origin: Option<&str>| {
+            let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let origin = origin.map(|o| format!("Origin: {o}\r\n")).unwrap_or_default();
+            write!(c, "GET / HTTP/1.1\r\nHost: x\r\n{origin}Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").unwrap();
+            let mut head = Vec::new();
+            let mut b = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && c.read(&mut b).unwrap() == 1 {
+                head.push(b[0]);
+            }
+            (c, String::from_utf8(head).unwrap())
+        };
+        let read = |c: &mut TcpStream| match ws::read_message(c) {
+            Ok(ws::Frame::Text(t)) => serde_json::from_str::<Value>(&t).ok(),
+            _ => None,
+        };
+        let identify = |c: &mut TcpStream, password: Option<&str>| {
+            let hello = read(c).unwrap();
+            let a = &hello["d"]["authentication"];
+            let auth = password.map(|p| expected_auth(p, a["salt"].as_str().unwrap(), a["challenge"].as_str().unwrap()));
+            ws::write_text(c, &json!({"op": 1, "d": {"rpcVersion": 1, "authentication": auth}}).to_string()).unwrap();
+            read(c)
+        };
+        for bad in ["file://", "null"] {
+            assert!(connect(Some(bad)).1.contains("403"), "{bad}");
+        }
+        // Sin identificarse no se contesta a nada.
+        let (mut c, _) = connect(None);
+        read(&mut c).unwrap();
+        ws::write_text(&mut c, &json!({"op": 6, "d": {"requestType": "GetVersion", "requestId": "1"}}).to_string()).unwrap();
+        c.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        assert!(read(&mut c).is_none());
+        for wrong in [None, Some("otra")] {
+            assert!(!remote.take_rejected());
+            assert!(identify(&mut connect(None).0, wrong).is_none(), "{wrong:?}");
+            assert!(remote.take_rejected());
+        }
+        for origin in [None, Some("https://mando.example")] {
+            let (mut c, _) = connect(origin);
+            assert_eq!(identify(&mut c, Some("secreta")).unwrap()["op"], 2);
+            ws::write_text(&mut c, &json!({"op": 6, "d": {"requestType": "GetVersion", "requestId": "1"}}).to_string()).unwrap();
+            assert_eq!(read(&mut c).unwrap()["d"]["requestStatus"]["result"], true);
+        }
+        // Al apagarlo se echa a los conectados y el puerto queda libre para volver a encenderlo.
+        let (mut c, _) = connect(None);
+        assert!(identify(&mut c, Some("secreta")).is_some());
+        remote.stop();
+        assert!(!remote.is_on() && read(&mut c).is_none());
+        assert!(TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(500)).is_err());
+        remote.start(&Access { port, password: "nueva".into(), from: PasswordFrom::Own }).unwrap();
+        assert!(identify(&mut connect(None).0, Some("nueva")).is_some());
+        remote.stop();
+        remote.engine.shutdown();
     }
 }

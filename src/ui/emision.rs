@@ -2,6 +2,7 @@
 //! destinos, y ventana de Ajustes.
 
 use super::*;
+use crate::obsws::PasswordFrom;
 
 const ID_KEY_EDIT: i32 = 500;
 const ID_KEY_URL: i32 = 600;
@@ -22,6 +23,7 @@ const ID_SET_CODEC: i32 = 1124;
 const ID_SET_REC_CODEC: i32 = 1125;
 const ID_SET_REC_KBPS: i32 = 1126;
 const ID_SET_LANG: i32 = 1127;
+const ID_SET_REMOTE: i32 = 1128;
 const ID_SET_FPS: i32 = 1101;
 const ID_SET_VKBPS: i32 = 1102;
 const ID_SET_ADAPTIVE: i32 = 1103;
@@ -36,6 +38,34 @@ const ID_SET_SAVE: i32 = 1111;
 const ID_SET_CANCEL: i32 = 1112;
 const ID_SET_VRES: i32 = 1113;
 const ID_SET_VKBPS2: i32 = 1114;
+
+fn remote_label(on: bool) -> &'static str {
+    if on { "Encendido" } else { "Apagado" }
+}
+
+/// Copia un texto con la ayuda de un cuadro de texto que no se ve.
+fn copy_text(owner: HWND, text: &str) {
+    unsafe {
+        let e = child(owner, w!("EDIT"), "", WINDOW_STYLE(ES_AUTOHSCROLL as u32), 0);
+        let _ = ShowWindow(e, SW_HIDE);
+        let _ = SetWindowTextW(e, &HSTRING::from(text));
+        SendMessageW(e, windows::Win32::UI::Controls::EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+        SendMessageW(e, WM_COPY, None, None);
+        let _ = DestroyWindow(e);
+    }
+}
+
+/// Por qué de pronto hace falta contraseña, y qué hacer con un mando que no la manda.
+pub(super) fn remote_explanation(from: PasswordFrom) -> &'static str {
+    match from {
+        PasswordFrom::Obs | PasswordFrom::ObsAuthOff => {
+            "Streamingo pide ahora la contraseña de OBS a los mandos externos (el deck del móvil y otros programas), aunque en OBS esté desactivada: sin ella, una página web abierta en tu navegador podía controlar tu directo.\n\nSi tu mando deja de conectar: abre OBS, ve a Herramientas → Ajustes del servidor WebSocket, marca «Habilitar autenticación» y guarda. Después cierra OBS y vuelve a abrir Streamingo y el mando.\n\nSi no usas ninguno, puedes apagarlo en Ajustes → Mando externo."
+        }
+        PasswordFrom::Own | PasswordFrom::Temporary => {
+            "Streamingo pide ahora una contraseña a los mandos externos (el deck del móvil y otros programas): sin ella, una página web abierta en tu navegador podía controlar tu directo. Como en OBS no había ninguna, se ha creado una.\n\nSi usas un mando, escríbele esa contraseña: puedes verla y copiarla en Ajustes → Mando externo. Si tu mando la lee de OBS, ponle una en OBS (Herramientas → Ajustes del servidor WebSocket, con «Habilitar autenticación») y vuelve a abrir Streamingo: usará esa.\n\nSi no usas ninguno, puedes apagarlo ahí mismo."
+        }
+    }
+}
 
 /// Lo que la barra de estado tiene que decir de los fallos del motor. Los graves (imagen
 /// congelada, destino caído, grabación parada) van primero y con `theme::ALERT`, para que se
@@ -339,6 +369,7 @@ impl App {
         let rows = [
             Row::Section("GENERAL"),
             Row::Choice("Idioma", ID_SET_LANG, language.to_owned()),
+            Row::Choice("Mando externo (obs-websocket)", ID_SET_REMOTE, remote_label(self.engine.config().obs_websocket).to_owned()),
             Row::Section("VÍDEO"),
             Row::Field("Resolución del lienzo", ID_SET_RES, &form.resolution, "1920x1080, 1280x720…"),
             Row::Field("Fotogramas por segundo", ID_SET_FPS, &form.fps, "30 o 60"),
@@ -475,6 +506,93 @@ impl App {
         }
     }
 
+    /// Menú del mando externo: encenderlo o apagarlo (cuenta al guardar) y su contraseña.
+    fn pick_remote(&mut self, dlg: HWND) {
+        const ON: u32 = 1;
+        const OFF: u32 = 2;
+        const SHOW: u32 = 3;
+        const COPY: u32 = 4;
+        const RENEW: u32 = 5;
+        let button = item(dlg, ID_SET_REMOTE);
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(button, &mut r);
+        }
+        let access = match self.remote.access() {
+            Ok(a) => a,
+            Err(e) => return message_box(dlg, &format!("{e:#}")),
+        };
+        let own = matches!(access.from, PasswordFrom::Own | PasswordFrom::Temporary);
+        let on = get_text(button) == crate::i18n::t(remote_label(true));
+        let menu = unsafe { CreatePopupMenu() }.unwrap_or_default();
+        menu_add(menu, ON, remote_label(true), true);
+        menu_add(menu, OFF, remote_label(false), true);
+        unsafe {
+            let _ = CheckMenuItem(menu, if on { ON } else { OFF }, MF_CHECKED.0);
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        }
+        menu_add(menu, SHOW, "Ver la contraseña…", true);
+        menu_add(menu, COPY, "Copiar la contraseña", true);
+        menu_add(menu, RENEW, if own { "Crear otra contraseña…" } else { "La contraseña es la de OBS: se cambia en OBS" }, own);
+        match popup(dlg, menu, (r.left, r.bottom)) as u32 {
+            c @ (ON | OFF) => {
+                set_text(button, remote_label(c == ON));
+                unsafe {
+                    let _ = InvalidateRect(Some(button), None, false);
+                }
+            }
+            SHOW => {
+                let from = match access.from {
+                    PasswordFrom::Obs => "Es la misma que tiene OBS: los mandos que la leen de OBS ya la saben.",
+                    PasswordFrom::ObsAuthOff => {
+                        "Es la que tiene OBS, pero OBS tiene la autenticación desactivada y hay mandos que entonces no la mandan. Actívala en OBS: Herramientas → Ajustes del servidor WebSocket."
+                    }
+                    PasswordFrom::Own => "La ha creado Streamingo y está guardada cifrada. Escríbela en tu mando.",
+                    PasswordFrom::Temporary => "No se ha podido guardar: cambiará la próxima vez que abras Streamingo.",
+                };
+                message_box(dlg, &format!("Dirección: 127.0.0.1\nPuerto: {}\nContraseña: {}\n\n{}", access.port, access.password, from));
+            }
+            COPY => copy_text(dlg, &access.password),
+            RENEW => {
+                let sure = "¿Crear otra contraseña? Los mandos que usen la de ahora dejarán de conectar hasta que les pongas la nueva.";
+                if unsafe { MessageBoxW(Some(dlg), &tw(sure), w!("Streamingo"), MB_YESNO | MB_ICONQUESTION) } != IDYES {
+                    return;
+                }
+                let renewed = crate::obsws::access(true).and_then(|a| {
+                    copy_text(dlg, &a.password);
+                    if self.remote.is_on() { self.remote.start(&a) } else { Ok(()) }
+                });
+                match renewed {
+                    Ok(()) => message_box(dlg, "Contraseña nueva creada y copiada: pégala en tu mando."),
+                    Err(e) => message_box(dlg, &format!("{e:#}")),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Enciende o apaga el mando externo según la configuración.
+    fn apply_remote(&mut self) {
+        if !self.engine.config().obs_websocket {
+            return self.remote.stop();
+        }
+        if self.remote.is_on() {
+            return;
+        }
+        if let Err(e) = crate::obsws::access(false).and_then(|a| self.remote.start(&a)) {
+            message_box(self.hwnd, &format!("El mando externo no se ha podido encender: {e:#}"));
+        }
+    }
+
+    /// Avisa en la barra de estado si un mando no pudo entrar (como mucho cada medio minuto: los
+    /// mandos vuelven a probar solos).
+    pub(super) fn watch_remote(&mut self) {
+        if self.remote.take_rejected() && self.remote_warned.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(30)) {
+            self.remote_warned = Some(Instant::now());
+            self.flash("Un mando externo no ha podido entrar: contraseña incorrecta (está en Ajustes → Mando externo)");
+        }
+    }
+
     /// Menú de códecs bajo su botón de Ajustes: solo los que la gráfica sabe codificar.
     fn pick_codec(&self, dlg: HWND, id: i32) {
         let button = item(dlg, id);
@@ -547,9 +665,11 @@ impl App {
             cfg.language = language;
             restart = true;
         }
+        cfg.obs_websocket = text(ID_SET_REMOTE) == crate::i18n::t(remote_label(true));
         if let Err(e) = self.engine.update_config(|c| *c = cfg) {
             return message_box(dlg, &format!("{e:#}"));
         }
+        self.apply_remote();
         unsafe {
             let _ = DestroyWindow(dlg);
         }
@@ -787,6 +907,7 @@ pub(super) unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam:
                         let _ = DestroyWindow(hwnd);
                     }
                     ID_SET_LANG => (*p).pick_language(hwnd),
+                    ID_SET_REMOTE => (*p).pick_remote(hwnd),
                     ID_SET_CODEC | ID_SET_REC_CODEC => {
                         let id = (wparam.0 & 0xFFFF) as i32;
                         (*p).pick_codec(hwnd, id);

@@ -30,7 +30,7 @@ fn ini_value(text: &str, key: &str) -> Option<String> {
 }
 
 /// Ejecutable de la cadena "Título:Clase:programa.exe" que guarda OBS.
-fn exe_of(window: &str) -> Option<String> {
+pub fn exe_of(window: &str) -> Option<String> {
     let exe = window.rsplit(':').next()?.trim();
     exe.to_lowercase().ends_with(".exe").then(|| exe.to_owned())
 }
@@ -82,6 +82,16 @@ fn place_of_url(value: &str) -> Place {
     let low = v.to_lowercase();
     let page = ["about:", "data:"].iter().any(|s| low.starts_with(s)) || (!low.starts_with("file:") && !v.contains('\\') && !v.starts_with('/'));
     if page && !low.contains("://") { Place::Fine } else { place_of(v) }
+}
+
+/// Un archivo de este PC o una dirección web, no uno de otro equipo de la red.
+pub fn is_own_file(value: &str) -> bool {
+    place_of(value) == Place::Fine
+}
+
+/// Lo mismo, para la dirección de una página.
+pub fn is_own_url(value: &str) -> bool {
+    place_of_url(value) == Place::Fine
 }
 
 /// Quita de una colección ajena los archivos de otros equipos y las rutas raras, antes de abrir

@@ -36,9 +36,16 @@ pub struct Config {
     /// Idioma de la interfaz: "es", "en" o ninguno (el de Windows). Cuenta al abrir Streamingo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// Mando externo: el servidor obs-websocket para el deck y las herramientas de OBS.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub obs_websocket: bool,
     /// Alertas en pantalla (seguidores, subs, bits, raids, Kicks…): ver `alerts.rs`.
     #[serde(default, skip_serializing_if = "crate::alerts::AlertsConfig::is_default")]
     pub alerts: crate::alerts::AlertsConfig,
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
 }
 
 fn default_collection() -> String {
@@ -560,6 +567,7 @@ impl Default for Config {
             auto_scenes: AutoScenes::default(),
             stream_delay_secs: 0,
             language: None,
+            obs_websocket: true,
             collection: default_collection(),
             profile: default_profile(),
             alerts: crate::alerts::AlertsConfig::default(),
