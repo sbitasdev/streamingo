@@ -845,7 +845,7 @@ impl App {
                 SourceKind::Web { url, width, height, css, shutdown }
             }
             SourceKind::Window { matches } => {
-                let Some(m) = self.ask("Ventana", "Texto del ejecutable o del título de la ventana (ej. league of legends.exe):", &matches) else { return Ok(()) };
+                let Some(m) = self.ask("Ventana", "El programa entero (ej. league of legends.exe) o parte del título de la ventana:", &matches) else { return Ok(()) };
                 SourceKind::Window { matches: m }
             }
             SourceKind::Image { .. } => {

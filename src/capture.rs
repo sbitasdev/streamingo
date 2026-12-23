@@ -180,8 +180,50 @@ pub fn list_windows() -> Vec<(HWND, String, String)> {
     out
 }
 
-/// Ventana visible cuyo ejecutable o título contiene `matches` (sin distinguir mayúsculas).
+/// La ventana que se eligió con `matches` (ver `pick_window`).
 pub fn find_window(matches: &str) -> Option<HWND> {
-    let needle = matches.to_lowercase();
-    list_windows().into_iter().find(|(_, exe, title)| exe.contains(&needle) || title.to_lowercase().contains(&needle)).map(|(h, _, _)| h)
+    let list = list_windows();
+    pick_window(matches, list.iter().map(|(_, exe, title)| (exe.as_str(), title.as_str()))).map(|i| list[i].0)
+}
+
+/// Cuál de las ventanas (programa, título) corresponde a `matches`, sin distinguir mayúsculas:
+/// - «algo.exe» es un programa: tiene que ser ese, entero. El título no cuenta: lo pone la página
+///   que haya en un navegador, y se colaría en el directo al cerrar la ventana de verdad.
+/// - Otro texto (escrito a mano, o el título de un programa que Windows no deja ver): el programa
+///   con ese nombre, el título exacto, un programa que lo contenga o un título que lo contenga.
+fn pick_window<'a>(matches: &str, windows: impl Iterator<Item = (&'a str, &'a str)>) -> Option<usize> {
+    let needle = matches.trim().to_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    let list: Vec<(String, String)> = windows.map(|(e, t)| (e.to_lowercase(), t.to_lowercase())).collect();
+    if needle.ends_with(".exe") {
+        return list.iter().position(|(exe, _)| *exe == needle);
+    }
+    let program = format!("{needle}.exe");
+    let find = |rule: &dyn Fn(&str, &str) -> bool| list.iter().position(|(e, t)| rule(e, t));
+    find(&|e, _| e == program).or_else(|| find(&|_, t| t.trim() == needle)).or_else(|| find(&|e, _| e.contains(&needle))).or_else(|| find(&|_, t| t.contains(&needle)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn la_ventana_de_un_programa_no_se_busca_en_los_titulos() {
+        let web = ("chrome.exe", "Mira esto: league of legends.exe - Google Chrome");
+        let game = ("league of legends.exe", "League of Legends (TM) Client");
+        let other = ("not league of legends.exe", "Otra cosa");
+        let pick = |m: &str, l: &[(&'static str, &'static str)]| pick_window(m, l.iter().copied()).map(|i| l[i].0);
+        assert_eq!(pick("League of Legends.exe", &[web, other, game]), Some("league of legends.exe"));
+        // Cerrado el juego, no se coge ni la web ni un programa parecido.
+        assert_eq!(pick("league of legends.exe", &[web, other]), None);
+        // Textos escritos a mano en versiones anteriores: siguen valiendo, y el programa manda.
+        assert_eq!(pick("league", &[web, game]), Some("league of legends.exe"));
+        assert_eq!(pick("chrome", &[("x.exe", "chrome"), web]), Some("chrome.exe"));
+        assert_eq!(pick("(TM) Client", &[web, game]), Some("league of legends.exe"));
+        // Un programa que Windows no deja ver se guarda por su título.
+        assert_eq!(pick("Mi juego", &[("web.exe", "Mi juego - trucos"), ("", "Mi juego")]), Some(""));
+        assert_eq!(pick("  ", &[web]), None);
+    }
 }

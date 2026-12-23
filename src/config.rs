@@ -277,7 +277,7 @@ pub enum SourceKind {
     Monitor {
         index: usize,
     },
-    /// Ventana cuyo ejecutable (o título) contiene el texto.
+    /// Ventana de un programa («algo.exe», entero) o con ese texto en el título.
     Window {
         matches: String,
     },

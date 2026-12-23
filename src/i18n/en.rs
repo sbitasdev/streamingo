@@ -407,7 +407,7 @@ pub static EN: &[(&str, &str)] = &[
     ("tamaño no válido: «{s}» (ejemplo: 800x120)", "invalid size: “{s}” (example: 800x120)"),
     ("Dirección de la página:", "Page address:"),
     ("Tamaño de la página (ancho×alto):", "Page size (width×height):"),
-    ("Texto del ejecutable o del título de la ventana (ej. league of legends.exe):", "Text of the executable or window title (e.g. league of legends.exe):"),
+    ("El programa entero (ej. league of legends.exe) o parte del título de la ventana:", "The whole program name (e.g. league of legends.exe) or part of the window title:"),
     ("la fuente ya no existe", "the source no longer exists"),
     ("Predeterminado de Windows", "Windows default"),
     ("Micrófono", "Microphone"),
