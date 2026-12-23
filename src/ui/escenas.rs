@@ -399,7 +399,17 @@ impl App {
         {
             return;
         }
-        let imported = match crate::obs_import::import(&collection, &profile) {
+        let mut result = crate::obs_import::import(&collection, &profile, false);
+        if let Some(hosts) = result.as_ref().ok().filter(|i| !i.network_hosts.is_empty()).map(|i| i.network_hosts.join(", ")) {
+            let text = format!(
+                "Esta colección usa archivos de otros equipos de la red: {hosts}\n\nAl abrirlos, Windows se identifica con tu usuario ante ese equipo. Di que sí solo si es tuyo (tu NAS u otro PC de casa); si la colección te la ha pasado alguien, di que no.\n\n¿Usar esos archivos?"
+            );
+            // Por defecto, que no.
+            if unsafe { MessageBoxW(Some(owner), &tw(&text), w!("Streamingo"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) } == IDYES {
+                result = crate::obs_import::import(&collection, &profile, true);
+            }
+        }
+        let imported = match result {
             Ok(i) => i,
             Err(e) => return message_box(self.hwnd, &format!("No se pudo importar de OBS: {e:#}")),
         };

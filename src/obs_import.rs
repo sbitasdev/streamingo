@@ -35,6 +35,95 @@ fn exe_of(window: &str) -> Option<String> {
     exe.to_lowercase().ends_with(".exe").then(|| exe.to_owned())
 }
 
+/// Dónde está lo que nombra una colección.
+#[derive(Debug, PartialEq)]
+enum Place {
+    /// Un disco de este PC, una dirección web o nada.
+    Fine,
+    /// Otro equipo de la red: Windows le mandaría tu usuario y tu contraseña cifrada al abrirlo.
+    Network(String),
+    /// Una ruta de dispositivo o a medias.
+    Odd,
+}
+
+/// Direcciones que se abren sin pasar por las carpetas compartidas de Windows.
+const WEB_SCHEMES: [&str; 8] = ["http", "https", "rtsp", "rtmp", "rtmps", "srt", "udp", "rtp"];
+
+fn place_of(value: &str) -> Place {
+    let v = value.trim().trim_matches('"').trim();
+    if v.is_empty() || crate::profiles::is_local_path(v) {
+        return Place::Fine;
+    }
+    let low = v.to_lowercase();
+    if low.split_once("://").is_some_and(|(scheme, _)| WEB_SCHEMES.contains(&scheme)) {
+        return Place::Fine;
+    }
+    // «file:///C:/…» es de este PC; «file://servidor/…», de otro.
+    let (path, url) = match low.strip_prefix("file:") {
+        Some(_) => (&v[5..], true),
+        None => (v, false),
+    };
+    let slashes = path.replace('/', "\\");
+    let rest = slashes.trim_start_matches('\\');
+    if url && crate::profiles::is_local_path(rest) {
+        return Place::Fine;
+    }
+    let start = slashes.len() - rest.len();
+    let host = rest.split('\\').next().unwrap_or("");
+    if start < 2 || host.is_empty() || host.starts_with(['?', '.']) || host.contains(':') {
+        return Place::Odd;
+    }
+    Place::Network(host.to_owned())
+}
+
+/// La dirección de una página: como un archivo, pero además vale «ejemplo.com» sin nada delante.
+fn place_of_url(value: &str) -> Place {
+    let v = value.trim();
+    let low = v.to_lowercase();
+    let page = ["about:", "data:"].iter().any(|s| low.starts_with(s)) || (!low.starts_with("file:") && !v.contains('\\') && !v.starts_with('/'));
+    if page && !low.contains("://") { Place::Fine } else { place_of(v) }
+}
+
+/// Quita de una colección ajena los archivos de otros equipos y las rutas raras, antes de abrir
+/// nada. Devuelve los equipos que nombraba; con `allow_network` se dejan (el usuario dijo que sí).
+fn drop_foreign_paths(collection: &mut Value, allow_network: bool, warnings: &mut Vec<String>) -> Vec<String> {
+    let mut hosts = Vec::new();
+    let mut refuse = |owner: &str, value: &str, url: bool| -> bool {
+        let place = if url { place_of_url(value) } else { place_of(value) };
+        match place {
+            Place::Fine => return false,
+            Place::Network(host) => {
+                if !hosts.contains(&host) {
+                    hosts.push(host.clone());
+                }
+                if allow_network {
+                    return false;
+                }
+                warn_once(warnings, format!("«{owner}»: usa un archivo de otro equipo de la red ({host}); no se ha abierto ni importado"));
+            }
+            Place::Odd => warn_once(warnings, format!("«{owner}»: usa un archivo que no está en un disco de este PC; no se ha importado")),
+        }
+        true
+    };
+    for key in ["sources", "groups", "transitions"] {
+        for src in collection.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
+            let owner = src["name"].as_str().unwrap_or("").to_owned();
+            for (field, url) in [("file", false), ("text_file", false), ("local_file", false), ("input", false), ("path", false), ("url", true)] {
+                if src["settings"][field].as_str().is_some_and(|v| refuse(&owner, v, url)) {
+                    src["settings"][field] = Value::String(String::new());
+                }
+            }
+            if let Some(files) = src.pointer_mut("/settings/files").and_then(Value::as_array_mut) {
+                files.retain(|f| !f["value"].as_str().is_some_and(|v| refuse(&owner, v, false)));
+            }
+            if let Some(filters) = src.get_mut("filters").and_then(Value::as_array_mut) {
+                filters.retain(|f| !f["settings"]["image_path"].as_str().is_some_and(|v| refuse(&owner, v, false)));
+            }
+        }
+    }
+    hosts
+}
+
 struct Obs<'a> {
     sources: HashMap<&'a str, &'a Value>,
     canvas: (f32, f32),
@@ -337,7 +426,7 @@ fn obs_text(id: &str, st: &Value) -> (String, Option<String>, crate::text::TextS
         align: TextAlign::from_obs(st["align"].as_str().unwrap_or("left")),
     };
     let (from_file, file_key) = if gdi { ("read_from_file", "file") } else { ("from_file", "text_file") };
-    let file = (st[from_file].as_bool() == Some(true)).then(|| st[file_key].as_str().map(|f| f.replace('/', "\\"))).flatten();
+    let file = (st[from_file].as_bool() == Some(true)).then(|| st[file_key].as_str().filter(|f| !f.is_empty()).map(|f| f.replace('/', "\\"))).flatten();
     let extents = (gdi && st["extents"].as_bool() == Some(true))
         .then(|| Some((st["extents_cx"].as_u64()? as u32, st["extents_cy"].as_u64()? as u32)))
         .flatten()
@@ -633,13 +722,19 @@ pub struct Imported {
     pub config: Config,
     pub warnings: Vec<String>,
     pub keys: Vec<(String, String, String)>,
+    /// Equipos de la red de los que la colección usa archivos.
+    pub network_hosts: Vec<String>,
 }
 
-pub fn import(collection: &str, profile: &str) -> Result<Imported> {
+/// Convierte la colección. Lo que use de otros equipos de la red solo se abre con `allow_network`:
+/// las colecciones se comparten, y abrir un archivo de un equipo ajeno le da tus credenciales.
+pub fn import(collection: &str, profile: &str, allow_network: bool) -> Result<Imported> {
     let dir = obs_dir();
     let path = dir.join("basic/scenes").join(format!("{collection}.json"));
     let text = std::fs::read_to_string(&path).with_context(|| format!("no se pudo leer {}", path.display()))?;
-    let j: Value = serde_json::from_str(&text)?;
+    let mut j: Value = serde_json::from_str(&text)?;
+    let mut warnings = Vec::new();
+    let network_hosts = drop_foreign_paths(&mut j, allow_network, &mut warnings);
     let profile_dir = dir.join("basic/profiles").join(profile);
     let ini = std::fs::read_to_string(profile_dir.join("basic.ini")).unwrap_or_default();
     let canvas = (ini_value(&ini, "BaseCX").and_then(|v| v.parse().ok()).unwrap_or(1920.0), ini_value(&ini, "BaseCY").and_then(|v| v.parse().ok()).unwrap_or(1080.0));
@@ -648,7 +743,7 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
     let kbps = encoder["bitrate"].as_u64().unwrap_or(6000) as u32;
 
     let all = j["sources"].as_array().ok_or_else(|| anyhow!("la colección no tiene fuentes"))?;
-    let mut obs = Obs { sources: all.iter().filter_map(|s| Some((s["name"].as_str()?, s))).collect(), canvas, image_sizes: HashMap::new(), warnings: Vec::new() };
+    let mut obs = Obs { sources: all.iter().filter_map(|s| Some((s["name"].as_str()?, s))).collect(), canvas, image_sizes: HashMap::new(), warnings };
 
     // Escenas "de verdad": las del orden de escenas de OBS (las anidadas también salen, como en OBS).
     let order: Vec<String> = j["scene_order"].as_array().map(|a| a.iter().filter_map(|s| s["name"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
@@ -778,7 +873,7 @@ pub fn import(collection: &str, profile: &str) -> Result<Imported> {
         }
     }
     cfg.validate()?;
-    Ok(Imported { config: cfg, warnings: obs.warnings, keys })
+    Ok(Imported { config: cfg, warnings: obs.warnings, keys, network_hosts })
 }
 
 /// Colección de escenas y perfil que OBS tiene abiertos (si OBS está instalado y se ha usado).
@@ -810,7 +905,7 @@ pub fn run(args: &[String]) -> Result<()> {
         None => (None, None),
     };
     let mut out: Option<PathBuf> = None;
-    let mut with_keys = false;
+    let (mut with_keys, mut allow_network) = (false, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -818,12 +913,13 @@ pub fn run(args: &[String]) -> Result<()> {
             "--perfil" => profile = it.next().cloned(),
             "--salida" => out = it.next().map(PathBuf::from),
             "--claves" => with_keys = true,
+            "--carpetas-de-red" => allow_network = true,
             other => bail!("opción desconocida: {other}"),
         }
     }
     let collection = collection.ok_or_else(|| anyhow!("no encuentro la colección de escenas de OBS; usa --coleccion"))?;
     let profile = profile.ok_or_else(|| anyhow!("no encuentro el perfil de OBS; usa --perfil"))?;
-    let imported = import(&collection, &profile)?;
+    let imported = import(&collection, &profile, allow_network)?;
     let cfg = &imported.config;
     let path = out.unwrap_or_else(|| crate::config::config_dir().join("config.json"));
     if path.exists() {
@@ -851,6 +947,9 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     for w in &imported.warnings {
         println!("  aviso: {w}");
+    }
+    if !allow_network && !imported.network_hosts.is_empty() {
+        println!("  usa archivos de otros equipos ({}); si son tuyos, repite con --carpetas-de-red", imported.network_hosts.join(", "));
     }
     if with_keys {
         println!("  {} claves copiadas al almacén cifrado de Streamingo", save_keys(&imported)?);
@@ -1108,7 +1207,7 @@ mod tests {
         std::fs::write(obs.join("basic/profiles/Directo/service.json"), r#"{"settings":{"service":"Twitch","server":"auto","key":"live_123"}}"#).unwrap();
         // SAFETY: solo este test lee APPDATA.
         unsafe { std::env::set_var("APPDATA", &dir) };
-        let imp = import("Mi colección", "Directo").unwrap();
+        let imp = import("Mi colección", "Directo", false).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         let c = &imp.config;
         assert_eq!(c.scenes.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Juego", "Pausa"]);
@@ -1128,6 +1227,64 @@ mod tests {
         assert_eq!(c.destinations.len(), 1);
         assert_eq!(imp.keys.len(), 1);
         assert!(imp.warnings.is_empty(), "{:?}", imp.warnings);
+    }
+
+    #[test]
+    fn de_donde_es_cada_archivo() {
+        let net = |h: &str| Place::Network(h.into());
+        for ok in ["", "C:/fotos/a.png", r"D:\a.png", "file:///C:/web/i.html", "file:/C:/web/i.html", "https://x.es/a.m3u8", "RTSP://camara/1"] {
+            assert_eq!(place_of(ok), Place::Fine, "{ok}");
+        }
+        for (v, host) in [
+            (r"\\nas\fotos\a.png", "nas"),
+            ("//192.168.1.5/x/a.png", "192.168.1.5"),
+            (r"/\nas/a.png", "nas"),
+            (r"  \\nas\a.png", "nas"),
+            (r"\\malo@80\x\a.png", "malo@80"),
+            ("file://nas/a.html", "nas"),
+            ("FILE:////nas/a.html", "nas"),
+            (r"file:\\nas\a.html", "nas"),
+        ] {
+            assert_eq!(place_of(v), net(host), "{v}");
+            assert_eq!(place_of_url(v), net(host), "{v}");
+        }
+        for odd in [r"\\?\UNC\nas\a.png", r"\\.\pipe\x", r"\??\UNC\nas\a", "a.png", r"C:a.png", r"\a.png", "smb://nas/a", "file:a.png"] {
+            assert_eq!(place_of(odd), Place::Odd, "{odd}");
+        }
+        assert_eq!(place_of_url("ejemplo.com/overlay"), Place::Fine);
+        assert_eq!(place_of_url("about:blank"), Place::Fine);
+        assert_eq!(place_of_url("https://ejemplo.com"), Place::Fine);
+    }
+
+    #[test]
+    fn una_coleccion_ajena_no_abre_otros_equipos() {
+        let evil = r"\\malo\x\a.png";
+        let make = || {
+            serde_json::json!({
+                "sources": [
+                    {"id": "image_source", "name": "Foto", "settings": {"file": evil},
+                     "filters": [{"id": "mask_filter_v2", "settings": {"image_path": "//malo/m.png"}}, {"id": "clut_filter", "settings": {"image_path": "C:/l.cube"}}]},
+                    {"id": "text_gdiplus_v3", "name": "Texto", "settings": {"read_from_file": true, "file": evil, "text": "x"}},
+                    {"id": "text_ft2_source_v2", "name": "Texto 2", "settings": {"from_file": true, "text_file": evil}},
+                    {"id": "ffmpeg_source", "name": "Vídeo", "settings": {"local_file": evil}},
+                    {"id": "ffmpeg_source", "name": "Red", "settings": {"is_local_file": false, "input": "file://nas/v.mp4"}},
+                    {"id": "browser_source", "name": "Web", "settings": {"url": "file://malo/i.html"}},
+                    {"id": "slideshow", "name": "Fotos", "settings": {"files": [{"value": "C:/fotos"}, {"value": "//malo/fotos"}]}}
+                ],
+                "transitions": [{"name": "Logo", "id": "obs_stinger_transition", "settings": {"path": evil}}]
+            })
+        };
+        let (mut j, mut w) = (make(), Vec::new());
+        assert_eq!(drop_foreign_paths(&mut j, false, &mut w), ["malo", "nas"]);
+        let left = j.to_string();
+        assert!(!left.contains("malo") && !left.contains("nas/"), "{left}");
+        assert!(left.contains("C:/fotos") && left.contains("C:/l.cube"), "lo de este PC se queda");
+        assert_eq!(w.len(), 8, "un aviso por fuente: {w:?}");
+        assert_eq!(obs_text("text_gdiplus_v3", &j["sources"][1]["settings"]).1, None);
+        // El usuario dice que son suyos: se quedan como estaban.
+        let (mut j, mut w) = (make(), Vec::new());
+        assert_eq!(drop_foreign_paths(&mut j, true, &mut w).len(), 2);
+        assert_eq!((j, w.len()), (make(), 0));
     }
 
     #[test]

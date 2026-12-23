@@ -42,6 +42,11 @@ pub trait VideoSource: Send + Sync {
     fn ended(&self) -> bool {
         false
     }
+    /// Si cerrarla puede esperar a un disco: avisa a su hilo de que pare (deja de sonar ya) y
+    /// devuelve true, para soltarla fuera del hilo de vídeo.
+    fn close_later(&self) -> bool {
+        false
+    }
     /// La fuente de debajo si esta la envuelve (el retardo de la imagen).
     fn inner_source(&self) -> Option<Arc<dyn VideoSource>> {
         None
@@ -153,6 +158,10 @@ impl VideoSource for Delayed {
 
     fn ended(&self) -> bool {
         self.inner.ended()
+    }
+
+    fn close_later(&self) -> bool {
+        self.inner.close_later()
     }
 
     fn inner_source(&self) -> Option<Arc<dyn VideoSource>> {
@@ -268,6 +277,11 @@ impl VideoSource for SlideshowSource {
     fn frame(&self) -> Option<(ID3D11Texture2D, u64)> {
         let l = self.latest.lock();
         l.texture.clone().map(|t| (t, l.frame_id))
+    }
+
+    fn close_later(&self) -> bool {
+        self.stop.store(true, Ordering::Relaxed);
+        true
     }
 }
 
@@ -454,6 +468,11 @@ impl VideoSource for TextSource {
         let l = self.latest.lock();
         l.texture.clone().map(|t| (t, l.frame_id))
     }
+
+    fn close_later(&self) -> bool {
+        self.stop.store(true, Ordering::Relaxed);
+        true
+    }
 }
 
 impl Drop for TextSource {
@@ -526,6 +545,11 @@ impl VideoSource for MediaSource {
     fn frame(&self) -> Option<(ID3D11Texture2D, u64)> {
         let l = self.latest.lock();
         l.texture.clone().map(|t| (t, l.frame_id))
+    }
+
+    fn close_later(&self) -> bool {
+        self.stop.store(true, Ordering::Relaxed);
+        true
     }
 }
 

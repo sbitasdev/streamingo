@@ -713,6 +713,15 @@ pub static EN: &[(&str, &str)] = &[
     ("el mensaje tiene {} caracteres; el máximo es 500", "the message has {} characters; the maximum is 500"),
     ("«{name}»: captura sin ventana elegida; se omite", "“{name}”: capture without a chosen window; skipped"),
     ("«{name}»: presentación sin imágenes; se omite", "“{name}”: slideshow without images; skipped"),
+    (
+        "«{owner}»: usa un archivo de otro equipo de la red ({host}); no se ha abierto ni importado",
+        "“{owner}”: uses a file from another computer on the network ({host}); not opened or imported",
+    ),
+    ("«{owner}»: usa un archivo que no está en un disco de este PC; no se ha importado", "“{owner}”: uses a file that isn’t on a disk of this PC; not imported"),
+    (
+        "Esta colección usa archivos de otros equipos de la red: {hosts}\n\nAl abrirlos, Windows se identifica con tu usuario ante ese equipo. Di que sí solo si es tuyo (tu NAS u otro PC de casa); si la colección te la ha pasado alguien, di que no.\n\n¿Usar esos archivos?",
+        "This collection uses files from other computers on the network: {hosts}\n\nWhen they are opened, Windows signs in to that computer with your user. Say yes only if it is yours (your NAS or another PC at home); if someone gave you the collection, say no.\n\nUse those files?",
+    ),
     ("«{name}»: multimedia sin archivo; se omite", "“{name}”: media without a file; skipped"),
     ("«{name}»: tipo «{other}» aún no soportado; se omite", "“{name}”: type “{other}” not supported yet; skipped"),
     ("«{name}»: el giro de tono de «{fname}» aún no está en Streamingo", "“{name}”: the hue shift of “{fname}” is not in Streamingo yet"),

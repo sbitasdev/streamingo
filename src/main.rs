@@ -68,7 +68,7 @@ const HELP: &str = "Uso:
   streamingo selftest --secs 10 --flv prueba.flv [--mic] [--desktop] [--app programa.exe] [--rtmp url]
   streamingo sink --port 1935 --dir carpeta        receptor RTMP local para pruebas
   streamingo devices                               cámaras y monitores
-  streamingo import-obs [--coleccion X] [--perfil Y] [--salida archivo] [--claves]
+  streamingo import-obs [--coleccion X] [--perfil Y] [--salida archivo] [--claves] [--carpetas-de-red]
   streamingo update [--check]                      trae la última versión publicada y recompila";
 
 fn main() {

@@ -144,7 +144,7 @@ pub fn shown_hotkeys(hotkeys: &[Hotkey]) -> Option<(Vec<Hotkey>, String)> {
 const MAX_SHOWN_HOTKEYS: usize = 25;
 
 /// Una ruta completa en un disco de este PC (`C:\…`): ni de red, ni de dispositivo, ni dirección.
-fn is_local_path(p: &str) -> bool {
+pub fn is_local_path(p: &str) -> bool {
     let b = p.trim().trim_matches('"').as_bytes();
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')
 }

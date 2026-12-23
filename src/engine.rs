@@ -257,11 +257,40 @@ type ItemKey = (String, String, usize);
 /// reproduce y su sonido, que entra en la mezcla mientras dura.
 struct StingerPlay {
     started: Instant,
-    media: Arc<dyn VideoSource>,
+    /// None mientras se abre el archivo.
+    media: Option<Arc<dyn VideoSource>>,
+    /// No se pudo abrir: la transición sigue sin su vídeo.
+    failed: bool,
     audio: Arc<audio::SourceBuffer>,
     /// Punto de corte (0–1 de la transición).
     cut: f32,
 }
+
+/// Una fuente de archivo que se está abriendo en su hilo, o que no se pudo abrir.
+struct Opening {
+    kind: SourceKind,
+    id: u64,
+    /// Cuándo falló (None: sigue abriéndose).
+    failed: Option<Instant>,
+}
+
+/// Un archivo ya cargado, o que se está cargando en su hilo.
+enum Loaded<T> {
+    Loading,
+    Ready(Option<T>),
+}
+
+type LoadedFiles<T> = Mutex<HashMap<String, Loaded<T>>>;
+
+// SAFETY: las texturas de D3D11 se pueden usar y soltar desde cualquier hilo.
+unsafe impl<T> Send for Loaded<T> {}
+
+/// Un disco de red que no contesta puede tardar un minuto en dar error, así que los archivos se
+/// abren en hilos aparte y el vídeo no los espera nunca. La interfaz sí, un momento: con un disco
+/// normal, al volver ya está todo abierto.
+const UI_WAIT: Duration = Duration::from_millis(300);
+const START_WAIT: Duration = Duration::from_secs(2);
+const OPEN_RETRY: Duration = Duration::from_millis(1900);
 
 struct Inner {
     /// El dispositivo de la gráfica. Tras un TDR se cambia por uno nuevo (ver `recover_gpu`).
@@ -312,6 +341,9 @@ struct Inner {
     source_errors: Mutex<HashMap<String, String>>,
     /// Con qué ajustes se abrió cada fuente: si cambian (otra URL, otra ventana), se reabre.
     opened_kinds: Mutex<HashMap<String, SourceKind>>,
+    /// Fuentes de archivo que se están abriendo (o fallaron hace poco), por nombre.
+    opening: Mutex<HashMap<String, Opening>>,
+    next_opening: AtomicU64,
     /// Retardo de la imagen aplicado a cada fuente abierta (ver `sources::Delayed`).
     video_delays: Mutex<HashMap<String, u32>>,
     /// Fundido al mostrar u ocultar, por (escena, fuente, posición).
@@ -324,10 +356,10 @@ struct Inner {
     /// Búfer de audio de cada fuente multimedia (por nombre): lo llena la fuente y lo lee el
     /// mezclador como una entrada más. Existe aunque la fuente esté cerrada.
     media_audio: Mutex<HashMap<String, Arc<audio::SourceBuffer>>>,
-    /// Imágenes de las máscaras, por ruta (None si no se pudo cargar: no se reintenta).
-    masks: Mutex<HashMap<String, Option<ID3D11Texture2D>>>,
+    /// Imágenes de las máscaras, por ruta (sin textura si no se pudo cargar: no se reintenta).
+    masks: LoadedFiles<ID3D11Texture2D>,
     /// Tablas de color (filtro LUT) ya cargadas, por ruta.
-    luts: Mutex<HashMap<String, Option<ID3D11Texture3D>>>,
+    luts: LoadedFiles<ID3D11Texture3D>,
     /// Reloj de los filtros que se mueven (desplazamiento).
     epoch: Instant,
     /// La repetición la encendió el directo (y la apagará al terminar).
@@ -355,6 +387,33 @@ pub struct Engine {
 
 fn db_to_gain(db: f32) -> f32 {
     10f32.powf(db / 20.0)
+}
+
+/// Fuentes que leen de un archivo al abrirse (y pueden quedarse esperando al disco).
+fn from_file(kind: &SourceKind) -> bool {
+    matches!(kind, SourceKind::Image { .. } | SourceKind::Slideshow { .. } | SourceKind::Media { .. } | SourceKind::Text { file: Some(_), .. })
+}
+
+fn open_file_source(gpu: &Gpu, kind: &SourceKind, audio: Option<Arc<audio::SourceBuffer>>) -> Result<Arc<dyn VideoSource>> {
+    let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+    Ok(match kind {
+        SourceKind::Image { path } => Arc::from(sources::image_source(gpu, path)?),
+        SourceKind::Slideshow { files, interval_ms, looping, random, width, height } => {
+            let params = sources::SlideshowParams { files, interval_ms: *interval_ms, looping: *looping, random: *random, width: *width, height: *height };
+            Arc::new(sources::slideshow_source(gpu, params)?)
+        }
+        SourceKind::Media { path, looping } => Arc::new(sources::media_source(gpu, path, *looping, audio.unwrap_or_else(|| Arc::new(audio::SourceBuffer::new())))?),
+        SourceKind::Text { text, file, style, width, height } => Arc::new(sources::text_source(gpu, text, file.as_deref(), style, *width, *height)?),
+        _ => bail!("no es una fuente de archivo"),
+    })
+}
+
+/// Suelta fuentes. Las que pueden estar esperando a un disco, en otro hilo.
+fn close_sources(list: impl IntoIterator<Item = Arc<dyn VideoSource>>) {
+    let slow: Vec<_> = list.into_iter().filter(|s| s.close_later()).collect();
+    if !slow.is_empty() {
+        std::thread::spawn(move || drop(slow));
+    }
 }
 
 impl Engine {
@@ -392,6 +451,8 @@ impl Engine {
             record_pause: Mutex::new((None, Duration::ZERO)),
             source_errors: Mutex::new(HashMap::new()),
             opened_kinds: Mutex::new(HashMap::new()),
+            opening: Mutex::new(HashMap::new()),
+            next_opening: AtomicU64::new(0),
             video_delays: Mutex::new(HashMap::new()),
             item_fades: Mutex::new(HashMap::new()),
             stinger: Mutex::new(None),
@@ -406,7 +467,7 @@ impl Engine {
         });
         inner.open_audio();
         inner.update_monitor();
-        inner.open_missing_sources();
+        inner.open_missing_sources(START_WAIT);
         let i2 = inner.clone();
         let thread = std::thread::Builder::new().name("vídeo".into()).spawn(move || i2.video_loop())?;
         let engine = Self { inner, thread: Arc::new(Mutex::new(Some(thread))) };
@@ -520,7 +581,7 @@ impl Engine {
         if audio_changed {
             self.inner.apply_audio_settings();
         }
-        self.inner.open_missing_sources();
+        self.inner.open_missing_sources(UI_WAIT);
         Ok(())
     }
 
@@ -632,7 +693,7 @@ impl Engine {
             self.update_config(|c| c.vertical.scene = Some(v))?;
         }
         self.inner.revision.fetch_add(1, Ordering::Relaxed);
-        self.inner.open_missing_sources();
+        self.inner.open_missing_sources(UI_WAIT);
         self.emit(Event::SceneChanged(name.to_owned()));
         Ok(())
     }
@@ -658,7 +719,7 @@ impl Engine {
             }
         }
         self.inner.revision.fetch_add(1, Ordering::Relaxed);
-        self.inner.open_missing_sources();
+        self.inner.open_missing_sources(UI_WAIT);
         log::info!("modo estudio {}", if on { "activado" } else { "desactivado" });
         self.emit(Event::StudioMode(on));
         Ok(())
@@ -1159,17 +1220,22 @@ impl Engine {
 
     /// PNG del lienzo actual.
     pub fn snapshot(&self, path: &str) -> Result<()> {
-        let comp = self.inner.compositor.lock();
-        let px = comp.read_pixels()?;
-        sources::save_png(path, comp.width, comp.height, &px)
+        // Guardar puede tardar: sin el lienzo cogido, que el vídeo lo necesita.
+        let (w, h, px) = {
+            let comp = self.inner.compositor.lock();
+            (comp.width, comp.height, comp.read_pixels()?)
+        };
+        sources::save_png(path, w, h, &px)
     }
 
     /// Guarda el lienzo vertical como PNG (si se está dibujando).
     pub fn snapshot_vertical(&self, path: &str) -> Result<()> {
-        let vc = self.inner.vertical_comp.lock();
-        let comp = vc.as_ref().context("el lienzo vertical no se está dibujando")?;
-        let px = comp.read_pixels()?;
-        sources::save_png(path, comp.width, comp.height, &px)
+        let (w, h, px) = {
+            let vc = self.inner.vertical_comp.lock();
+            let comp = vc.as_ref().context("el lienzo vertical no se está dibujando")?;
+            (comp.width, comp.height, comp.read_pixels()?)
+        };
+        sources::save_png(path, w, h, &px)
     }
 
     pub fn shutdown(&self) {
@@ -1180,7 +1246,9 @@ impl Engine {
             crate::threads::join_timeout(t, Duration::from_secs(5), "vídeo");
         }
         self.inner.audio.lock().clear();
-        self.inner.sources.write().clear();
+        // En otro hilo y con un límite: una fuente puede estar esperando a un disco que no contesta.
+        let sources = std::mem::take(&mut *self.inner.sources.write());
+        crate::threads::join_timeout(std::thread::spawn(move || drop(sources)), Duration::from_secs(5), "las fuentes");
     }
 }
 
@@ -1266,7 +1334,7 @@ impl Inner {
     /// Tras perder la gráfica (TDR): crea un dispositivo nuevo y con él rehace lienzos,
     /// codificadores (que siguen mandando al mismo reparto, con el mismo reloj) y fuentes.
     /// El audio, los destinos y la grabación no se tocan. Si no se puede, se reintenta luego.
-    fn recover_gpu(&self) -> Result<()> {
+    fn recover_gpu(self: &Arc<Self>) -> Result<()> {
         let gpu = Gpu::new()?;
         if let Some(r) = gpu.removed_reason() {
             bail!("la gráfica nueva tampoco responde: {r}");
@@ -1318,20 +1386,23 @@ impl Inner {
         *self.compositor.lock() = compositor;
         *self.studio_comp.lock() = None;
         *self.vertical_comp.lock() = None;
+        *self.transition.lock() = TransitionState::default();
+        *self.gpu.write() = gpu;
+        self.gpu_generation.fetch_add(1, Ordering::SeqCst);
+        // Después de subir la generación: lo que se estuviera abriendo con la gráfica vieja, o ya
+        // está aquí y se va ahora, o al terminar ve que es de otra y se tira.
         self.masks.lock().clear();
         self.luts.lock().clear();
-        *self.transition.lock() = TransitionState::default();
+        self.opening.lock().clear();
         let old_sources = std::mem::take(&mut *self.sources.write());
         self.opened_kinds.lock().clear();
         self.source_errors.lock().clear();
-        *self.gpu.write() = gpu;
-        self.gpu_generation.fetch_add(1, Ordering::Relaxed);
         self.revision.fetch_add(1, Ordering::Relaxed);
-        drop(old_sources);
+        close_sources(old_sources.into_values());
         for e in old_encoders {
             e.stop();
         }
-        self.open_missing_sources();
+        self.open_missing_sources(Duration::ZERO);
         *self.gpu_lost.lock() = None;
         log::warn!("gráfica recuperada: dispositivo, lienzos, codificadores y fuentes nuevos; la emisión y la grabación siguen");
         Ok(())
@@ -1452,31 +1523,56 @@ impl Inner {
         *checked = Some(device);
     }
 
-    fn mask_texture(&self, path: &str) -> Option<ID3D11Texture2D> {
-        let mut masks = self.masks.lock();
-        masks
-            .entry(path.to_owned())
-            .or_insert_with(|| match sources::load_image(path).and_then(|(w, h, px)| crate::compositor::texture_from_pixels(&self.gpu(), w, h, &px)) {
-                Ok(t) => Some(t),
-                Err(e) => {
-                    log::warn!("máscara {path}: {e:#}");
-                    None
-                }
-            })
-            .clone()
+    /// La imagen de una máscara. None si aún se está cargando.
+    fn mask_texture(self: &Arc<Self>, path: &str, done: Option<&Sender<()>>) -> Option<Option<ID3D11Texture2D>> {
+        self.load_once(
+            |i| &i.masks,
+            "máscara",
+            path,
+            done,
+            |gpu, path| {
+                let (w, h, px) = sources::load_image(path)?;
+                crate::compositor::texture_from_pixels(gpu, w, h, &px)
+            },
+        )
     }
 
-    fn lut_texture(&self, path: &str) -> Option<ID3D11Texture3D> {
-        let mut luts = self.luts.lock();
-        luts.entry(path.to_owned())
-            .or_insert_with(|| match crate::lut::load(path).and_then(|l| crate::compositor::lut_texture(&self.gpu(), &l)) {
-                Ok(t) => Some(t),
-                Err(e) => {
-                    log::warn!("LUT {path}: {e:#}");
-                    None
-                }
-            })
-            .clone()
+    /// Una tabla de color. None si aún se está cargando.
+    fn lut_texture(self: &Arc<Self>, path: &str, done: Option<&Sender<()>>) -> Option<Option<ID3D11Texture3D>> {
+        self.load_once(|i| &i.luts, "LUT", path, done, |gpu, path| crate::compositor::lut_texture(gpu, &crate::lut::load(path)?))
+    }
+
+    /// Carga un archivo en su hilo la primera vez que se pide; mientras tanto devuelve None.
+    fn load_once<T: Clone + 'static>(
+        self: &Arc<Self>,
+        cache: fn(&Inner) -> &LoadedFiles<T>,
+        what: &'static str,
+        path: &str,
+        done: Option<&Sender<()>>,
+        load: fn(&Gpu, &str) -> Result<T>,
+    ) -> Option<Option<T>> {
+        let mut map = cache(self).lock();
+        match map.get(path) {
+            Some(Loaded::Ready(t)) => return Some(t.clone()),
+            Some(Loaded::Loading) => return None,
+            None => {}
+        }
+        map.insert(path.to_owned(), Loaded::Loading);
+        let generation = self.gpu_generation.load(Ordering::SeqCst);
+        let (me, gpu, path, done) = (self.clone(), self.gpu(), path.to_owned(), done.cloned());
+        let spawned = std::thread::Builder::new().name("cargar filtro".into()).spawn(move || {
+            let _done = done;
+            let loaded = load(&gpu, &path).map_err(|e| log::warn!("{what} {path}: {e:#}")).ok();
+            let mut map = cache(&me).lock();
+            if me.gpu_generation.load(Ordering::SeqCst) == generation {
+                map.insert(path, Loaded::Ready(loaded));
+                me.revision.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        if let Err(e) = spawned {
+            log::error!("cargar {what}: {e}");
+        }
+        None
     }
 
     /// La escena que sale: la de programa en modo estudio, si no la actual.
@@ -1504,7 +1600,7 @@ impl Inner {
     /// Lo que se dibuja de una escena: sus elementos visibles con imagen. Con `hasher`, se
     /// apunta lo que cambia de un frame a otro (para no redibujar si nada cambió).
     fn scene_items(
-        &self,
+        self: &Arc<Self>,
         cfg: &Config,
         scene: &str,
         sources: &HashMap<String, Arc<dyn VideoSource>>,
@@ -1523,8 +1619,9 @@ impl Inner {
                     time.to_bits().hash(h); // corre: se redibuja cada frame
                 }
             }
-            let mask = it.filters.mask.as_ref().and_then(|m| self.mask_texture(&m.path));
-            let lut = it.filters.lut.as_ref().and_then(|l| self.lut_texture(&l.path));
+            // Mientras se carga su máscara (o su tabla de color) no se dibuja: saldría sin recortar.
+            let Some(mask) = it.filters.mask.as_ref().map_or(Some(None), |m| self.mask_texture(&m.path, None)) else { continue };
+            let Some(lut) = it.filters.lut.as_ref().map_or(Some(None), |l| self.lut_texture(&l.path, None)) else { continue };
             let mut xform = it.xform();
             xform.time = time;
             items.push(DrawItem { texture, rect: it.rect(), crop: it.crop(), opacity: it.opacity, filters: it.filters.clone(), xform, mask, lut });
@@ -1577,13 +1674,18 @@ impl Inner {
     }
 
     /// Vuelve a abrir una fuente (una multimedia empieza desde el principio).
-    fn restart_source(&self, name: &str) {
+    fn restart_source(self: &Arc<Self>, name: &str) {
         let old = self.sources.write().remove(name);
-        drop(old);
-        self.open_missing_sources();
+        close_sources(old);
+        self.opening.lock().remove(name);
+        self.open_missing_sources(UI_WAIT);
     }
 
-    fn open_missing_sources(&self) {
+    /// Abre lo que falta y cierra lo que sobra. Las fuentes de archivo se abren en sus hilos y se
+    /// las espera `wait` como mucho.
+    fn open_missing_sources(self: &Arc<Self>, wait: Duration) {
+        // Cada hilo se lleva una copia de `done`: cuando no queda ninguna, han terminado todos.
+        let (done, finished) = crossbeam_channel::bounded::<()>(0);
         let cfg = self.config.read().clone();
         // Lo que se ve ahora mismo: las fuentes web con «shutdown» solo viven mientras tanto.
         // En modo estudio se ven dos escenas: la de programa y la de la vista previa.
@@ -1602,10 +1704,20 @@ impl Inner {
         let lazy = |s: &crate::config::SourceConfig| {
             matches!(s.kind, SourceKind::Web { shutdown: true, .. } | SourceKind::Media { .. } | SourceKind::Slideshow { .. }) && !on_screen.contains(&s.name.as_str())
         };
-        self.sources.write().retain(|name, _| !cfg.sources.iter().any(|s| &s.name == name && lazy(s)));
+        self.close_unless(|name| !cfg.sources.iter().any(|s| s.name == name && lazy(s)));
         {
-            let kinds = self.opened_kinds.lock();
-            self.sources.write().retain(|name, _| cfg.sources.iter().any(|s| &s.name == name && kinds.get(name) == Some(&s.kind)));
+            let kinds = self.opened_kinds.lock().clone();
+            self.close_unless(|name| cfg.sources.iter().any(|s| s.name == name && kinds.get(name) == Some(&s.kind)));
+        }
+        self.opening.lock().retain(|name, o| cfg.sources.iter().any(|s| &s.name == name && s.kind == o.kind && !lazy(s)));
+        // Las máscaras y tablas de color de todas las escenas, para que estén al mostrarlas.
+        for it in cfg.scenes.iter().flat_map(|s| &s.items) {
+            if let Some(m) = &it.filters.mask {
+                self.mask_texture(&m.path, Some(&done));
+            }
+            if let Some(l) = &it.filters.lut {
+                self.lut_texture(&l.path, Some(&done));
+            }
         }
         // Ventanas capturadas que se cerraron: fuera, y se buscan de nuevo justo abajo.
         self.sources.write().retain(|name, src| {
@@ -1620,6 +1732,10 @@ impl Inner {
             if self.sources.read().contains_key(&s.name) || lazy(s) || matches!(s.kind, SourceKind::Scene { .. }) {
                 continue;
             }
+            if from_file(&s.kind) {
+                self.open_in_background(s, &done);
+                continue;
+            }
             let opened: Result<Arc<dyn VideoSource>> = (|| {
                 Ok(match &s.kind {
                     SourceKind::Monitor { index } => {
@@ -1631,35 +1747,107 @@ impl Inner {
                         Arc::from(sources::capture_source(&self.gpu(), Target::Window(w))?)
                     }
                     SourceKind::Camera { device } => Arc::new(sources::camera_source(&self.gpu(), device.as_deref())?) as Arc<dyn VideoSource>,
-                    SourceKind::Image { path } => Arc::from(sources::image_source(&self.gpu(), path)?),
                     SourceKind::Color { bgra } => Arc::from(sources::color_source(&self.gpu(), *bgra)?),
                     SourceKind::Web { url, width, height, css, .. } => Arc::new(crate::web::WebSource::open(&self.gpu(), url, *width, *height, css.as_deref())?),
-                    SourceKind::Scene { .. } => unreachable!("las escenas no se abren"),
-                    SourceKind::Slideshow { files, interval_ms, looping, random, width, height } => Arc::new(sources::slideshow_source(
-                        &self.gpu(),
-                        sources::SlideshowParams { files, interval_ms: *interval_ms, looping: *looping, random: *random, width: *width, height: *height },
-                    )?),
-                    SourceKind::Media { path, looping } => Arc::new(sources::media_source(&self.gpu(), path, *looping, self.media_buffer(&s.name))?),
-                    SourceKind::Text { text, file, style, width, height } => Arc::new(sources::text_source(&self.gpu(), text, file.as_deref(), style, *width, *height)?),
+                    SourceKind::Text { text, style, width, height, .. } => Arc::new(sources::text_source(&self.gpu(), text, None, style, *width, *height)?),
+                    SourceKind::Scene { .. } | SourceKind::Image { .. } | SourceKind::Slideshow { .. } | SourceKind::Media { .. } => unreachable!("no se abren aquí"),
                 })
             })();
             match opened {
-                Ok(src) => {
-                    log::info!("fuente «{}» abierta", s.name);
-                    self.source_errors.lock().remove(&s.name);
-                    self.opened_kinds.lock().insert(s.name.clone(), s.kind.clone());
-                    self.sources.write().insert(s.name.clone(), src);
-                    self.video_delays.lock().insert(s.name.clone(), 0);
-                }
-                Err(e) => {
-                    let msg = format!("{e:#}");
-                    if self.source_errors.lock().insert(s.name.clone(), msg.clone()).as_deref() != Some(msg.as_str()) {
-                        log::info!("fuente «{}» no disponible: {msg} (se reintenta sola)", s.name);
-                    }
-                }
+                Ok(src) => self.source_opened(s, src),
+                Err(e) => self.source_failed(&s.name, &e),
             }
         }
-        // Retardo de la imagen: se pone o se quita sobre la fuente ya abierta, sin reabrirla.
+        drop(done);
+        if !wait.is_zero() {
+            let _ = finished.recv_timeout(wait);
+        }
+        self.apply_video_delays();
+        // Fuentes que ya no están en la configuración.
+        self.close_unless(|name| cfg.sources.iter().any(|s| s.name == name));
+    }
+
+    /// Cierra las fuentes abiertas que no cumplan `keep`.
+    fn close_unless(&self, keep: impl Fn(&str) -> bool) {
+        let mut out = Vec::new();
+        self.sources.write().retain(|name, src| {
+            let stays = keep(name);
+            if !stays {
+                out.push(src.clone());
+            }
+            stays
+        });
+        close_sources(out);
+    }
+
+    fn source_opened(&self, s: &crate::config::SourceConfig, src: Arc<dyn VideoSource>) {
+        log::info!("fuente «{}» abierta", s.name);
+        self.source_errors.lock().remove(&s.name);
+        self.opened_kinds.lock().insert(s.name.clone(), s.kind.clone());
+        self.video_delays.lock().insert(s.name.clone(), 0);
+        self.sources.write().insert(s.name.clone(), src);
+    }
+
+    fn source_failed(&self, name: &str, e: &anyhow::Error) {
+        let msg = format!("{e:#}");
+        if self.source_errors.lock().insert(name.to_owned(), msg.clone()).as_deref() != Some(msg.as_str()) {
+            log::info!("fuente «{name}» no disponible: {msg} (se reintenta sola)");
+        }
+    }
+
+    /// Abre una fuente de archivo en su propio hilo, si no se está abriendo ya.
+    fn open_in_background(self: &Arc<Self>, s: &crate::config::SourceConfig, done: &Sender<()>) {
+        let id = self.next_opening.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut opening = self.opening.lock();
+            if opening.get(&s.name).is_some_and(|o| o.kind == s.kind && o.failed.is_none_or(|t| t.elapsed() < OPEN_RETRY)) {
+                return;
+            }
+            opening.insert(s.name.clone(), Opening { kind: s.kind.clone(), id, failed: None });
+        }
+        // La generación antes que la gráfica: si cambia entre medias, lo abierto se tira.
+        let generation = self.gpu_generation.load(Ordering::SeqCst);
+        let (me, s, gpu, done) = (self.clone(), s.clone(), self.gpu(), done.clone());
+        let audio = matches!(s.kind, SourceKind::Media { .. }).then(|| self.media_buffer(&s.name));
+        let name = s.name.clone();
+        let spawned = std::thread::Builder::new().name("abrir fuente".into()).spawn(move || {
+            let _done = done;
+            let opened = open_file_source(&gpu, &s.kind, audio);
+            let discarded = {
+                let mut opening = me.opening.lock();
+                // Mientras tanto se quitó, se ocultó, cambió de archivo o de gráfica: ya no vale.
+                let current = opening.get(&s.name).is_some_and(|o| o.id == id) && me.gpu_generation.load(Ordering::SeqCst) == generation;
+                match opened {
+                    Ok(src) if current => {
+                        opening.remove(&s.name);
+                        me.source_opened(&s, src);
+                        None
+                    }
+                    Ok(src) => Some(src),
+                    Err(e) => {
+                        if current {
+                            me.source_failed(&s.name, &e);
+                            opening.insert(s.name.clone(), Opening { kind: s.kind.clone(), id, failed: Some(Instant::now()) });
+                        }
+                        None
+                    }
+                }
+            };
+            if let Some(src) = discarded {
+                src.close_later();
+            } else {
+                me.apply_video_delays();
+            }
+        });
+        if let Err(e) = spawned {
+            log::error!("abrir «{name}»: {e}");
+            self.opening.lock().remove(&name);
+        }
+    }
+
+    /// Retardo de la imagen: se pone o se quita sobre la fuente ya abierta, sin reabrirla.
+    fn apply_video_delays(&self) {
+        let cfg = self.config.read().clone();
         {
             let mut applied = self.video_delays.lock();
             let mut sources = self.sources.write();
@@ -1676,8 +1864,6 @@ impl Inner {
                 log::info!("fuente «{}»: imagen con {want} ms de retardo", s.name);
             }
         }
-        // Fuentes que ya no están en la configuración.
-        self.sources.write().retain(|name, _| cfg.sources.iter().any(|s| &s.name == name));
     }
 
     /// Una vez por segundo: ajusta el bitrate a lo que aguanta la conexión (ver `abr.rs`).
@@ -1748,7 +1934,7 @@ impl Inner {
                 {
                     recover_errors.report(&format!("recuperar la gráfica: {e:#}"));
                 }
-                self.open_missing_sources();
+                self.open_missing_sources(Duration::ZERO);
                 self.follow_default_output();
             }
             let t = Instant::now();
@@ -1788,7 +1974,7 @@ impl Inner {
         }
     }
 
-    fn tick(&self, last_sig: &mut u64) -> Result<()> {
+    fn tick(self: &Arc<Self>, last_sig: &mut u64) -> Result<()> {
         let cfg = self.config.read();
         let sources = self.sources.read();
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -1827,7 +2013,7 @@ impl Inner {
         let progress = self.transition_progress(&scene_name, fade)?;
         self.follow_stinger(progress.is_some(), stinger.as_ref(), ms);
         if let Some(st) = self.stinger.lock().as_ref()
-            && let Some((_, id)) = st.media.frame()
+            && let Some((_, id)) = st.media.as_ref().and_then(|m| m.frame())
         {
             id.hash(&mut hasher);
         }
@@ -2072,7 +2258,7 @@ impl Inner {
     }
 
     /// Arranca el vídeo del stinger al empezar su transición y lo quita al acabar.
-    fn follow_stinger(&self, running: bool, cfg: Option<&crate::config::Stinger>, total_ms: u32) {
+    fn follow_stinger(self: &Arc<Self>, running: bool, cfg: Option<&crate::config::Stinger>, total_ms: u32) {
         let started = self.transition.lock().started;
         let mut st = self.stinger.lock();
         let wanted = match (running, cfg, started) {
@@ -2085,16 +2271,36 @@ impl Inner {
         if let Some(old) = st.take() {
             let ptr = Arc::as_ptr(&old.audio);
             self.mix_list.lock().retain(|b| Arc::as_ptr(b) != ptr);
+            close_sources(old.media);
         }
         let Some((c, t0)) = wanted else { return };
         let audio = Arc::new(audio::SourceBuffer::new());
-        match sources::media_source(&self.gpu(), &c.path, false, audio.clone()) {
-            Ok(m) => {
-                self.mix_list.lock().push(audio.clone());
-                let cut = (c.cut_ms as f32 / total_ms.max(1) as f32).clamp(0.0, 1.0);
-                *st = Some(StingerPlay { started: t0, media: Arc::new(m), audio, cut });
+        self.mix_list.lock().push(audio.clone());
+        let cut = (c.cut_ms as f32 / total_ms.max(1) as f32).clamp(0.0, 1.0);
+        *st = Some(StingerPlay { started: t0, media: None, failed: false, audio: audio.clone(), cut });
+        drop(st);
+        let (me, gpu, path) = (self.clone(), self.gpu(), c.path.clone());
+        let spawned = std::thread::Builder::new().name("abrir stinger".into()).spawn(move || {
+            let opened = sources::media_source(&gpu, &path, false, audio.clone());
+            let mut st = me.stinger.lock();
+            let play = st.as_mut().filter(|s| Arc::ptr_eq(&s.audio, &audio));
+            match (opened, play) {
+                (Ok(m), Some(s)) => s.media = Some(Arc::new(m)),
+                // La transición ya acabó: se suelta sin el cerrojo cogido.
+                (Ok(m), None) => {
+                    drop(st);
+                    drop(m);
+                }
+                (Err(e), play) => {
+                    log::warn!("stinger {path}: {e:#}");
+                    if let Some(s) = play {
+                        s.failed = true;
+                    }
+                }
             }
-            Err(e) => log::warn!("stinger {}: {e:#}", c.path),
+        });
+        if let Err(e) = spawned {
+            log::error!("abrir el stinger: {e}");
         }
     }
 
@@ -2106,7 +2312,7 @@ impl Inner {
         let (Some(frozen), Some(next)) = (tr.frozen.clone(), tr.next.clone()) else { return Ok(()) };
         unsafe { self.gpu().context.CopyResource(&next, &comp.canvas) };
         let (w, h) = (comp.width as f32, comp.height as f32);
-        let stinger = self.stinger.lock().as_ref().map(|s| (s.cut, s.media.frame().map(|(t, _)| t)));
+        let stinger = self.stinger.lock().as_ref().filter(|s| !s.failed).map(|s| (s.cut, s.media.as_ref().and_then(|m| m.frame()).map(|(t, _)| t)));
         let geometry = match (kind, &stinger) {
             (crate::transition::TransitionKind::Stinger, Some((cut, _))) => vec![crate::transition::stinger_layer(p, *cut)],
             _ => crate::transition::layers(kind, dir, p, w, h),
@@ -2511,6 +2717,96 @@ mod tests {
     }
 
     /// Con un fallo apuntado, antes se bloqueaba para siempre (el test no terminaba).
+    /// Un «archivo» que se abre pero nunca contesta, como un disco de red colgado: una tubería sin
+    /// nadie que escriba. Al soltarla, las lecturas pendientes dan error.
+    struct StuckFile(windows::Win32::Foundation::HANDLE, String);
+
+    impl StuckFile {
+        fn new(name: &str) -> Self {
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn CreateNamedPipeW(name: *const u16, open: u32, mode: u32, max: u32, out: u32, inp: u32, timeout: u32, sec: *const std::ffi::c_void) -> isize;
+            }
+            let path = format!(r"\\.\pipe\streamingo-prueba-{name}-{}", std::process::id());
+            let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
+            // Solo de salida (2), de bytes, con sitio para varias conexiones.
+            let h = unsafe { CreateNamedPipeW(wide.as_ptr(), 2, 0, 4, 64, 64, 0, std::ptr::null()) };
+            assert_ne!(h, -1);
+            Self(windows::Win32::Foundation::HANDLE(h as *mut _), path)
+        }
+    }
+
+    impl Drop for StuckFile {
+        fn drop(&mut self) {
+            let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.0) };
+        }
+    }
+
+    #[test]
+    fn un_disco_que_no_contesta_no_para_el_video() {
+        let (text, lut) = (StuckFile::new("texto"), StuckFile::new("lut"));
+        let ok = std::env::temp_dir().join(format!("streamingo-texto-{}.txt", std::process::id()));
+        std::fs::write(&ok, "hola").unwrap();
+        let from_file = |name: &str, file: String| crate::config::SourceConfig {
+            name: name.into(),
+            kind: SourceKind::Text { text: String::new(), file: Some(file), style: Default::default(), width: 64, height: 32 },
+            delay_ms: 0,
+        };
+        let color = |name: &str| crate::config::SourceConfig { name: name.into(), kind: SourceKind::Color { bgra: [0, 0, 255, 255] }, delay_ms: 0 };
+        let item = |source: &str| -> SceneItem { serde_json::from_value(serde_json::json!({"source": source, "x": 0, "y": 0, "w": 32, "h": 32})).unwrap() };
+        let mut filtered = item("Con tabla");
+        filtered.filters.lut = Some(crate::compositor::Lut { path: lut.1.clone(), amount: 1.0 });
+        let mut cfg = Config {
+            sources: vec![from_file("Colgado", text.1.clone()), from_file("Bueno", ok.to_string_lossy().into_owned()), color("Fondo"), color("Con tabla")],
+            scenes: vec![crate::config::Scene {
+                name: "S".into(),
+                items: vec![item("Fondo"), filtered, item("Colgado"), item("Bueno")],
+                vertical: false,
+                pair: None,
+                group: false,
+            }],
+            current_scene: "S".into(),
+            ..Config::default()
+        };
+        cfg.audio.inputs.clear();
+        (cfg.video.width, cfg.video.height, cfg.video.fps) = (64, 64, 30);
+        let t = Instant::now();
+        let engine = Engine::start(cfg).unwrap();
+        // Espera un momento, no lo que tarde el disco. (La gráfica por programa de la CI va lenta.)
+        assert!(t.elapsed() < Duration::from_secs(12), "{:?}", t.elapsed());
+        let open = |n: &str| engine.inner.sources.read().contains_key(n);
+        assert!(open("Bueno") && open("Fondo") && !open("Colgado"));
+        // El vídeo sigue dibujando, sin lo que aún no tiene su tabla de color.
+        let drawn = |scene: &str| engine.inner.scene_items(&engine.config(), scene, &engine.inner.sources.read(), 0.0, None).len();
+        assert_eq!(drawn("S"), 2);
+        let before = engine.inner.gpu_generation.load(Ordering::Relaxed);
+        let t = Instant::now();
+        engine.inner.tick(&mut 0).unwrap();
+        engine.inner.open_missing_sources(Duration::ZERO);
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        assert_eq!(engine.inner.opening.lock().len(), 1, "no se abre dos veces lo que ya se está abriendo");
+        // Con el archivo cambiado, lo que llegue tarde del viejo se tira.
+        let good = ok.to_string_lossy().into_owned();
+        engine.update_config_with(|c| c.sources[0] = from_file("Colgado", good.clone()), false).unwrap();
+        let wait_for = |what: &str, f: &dyn Fn() -> bool| {
+            let t = Instant::now();
+            while !f() {
+                assert!(t.elapsed() < Duration::from_secs(10), "{what}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait_for("se abre el nuevo", &|| open("Colgado"));
+        // La tabla que no se pudo leer deja de esperarse: el elemento sale sin ella.
+        drop(lut);
+        wait_for("sale sin su tabla", &|| drawn("S") == 4);
+        drop(text);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(open("Colgado") && engine.source_error("Colgado").is_none());
+        assert_eq!(engine.inner.gpu_generation.load(Ordering::Relaxed), before);
+        engine.shutdown();
+        let _ = std::fs::remove_file(ok);
+    }
+
     #[test]
     fn la_grabacion_coge_el_audio_del_vod_si_se_pide() {
         let pkt = |kind, ts, header, data: &[u8]| MediaPacket { kind, timestamp_ms: ts, keyframe: false, is_header: header, data: bytes::Bytes::copy_from_slice(data) };
