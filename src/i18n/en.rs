@@ -617,6 +617,8 @@ pub static EN: &[(&str, &str)] = &[
     ("«{source}» no está en «{scene}»", "“{source}” is not in “{scene}”"),
     ("no existe la entrada de audio «{input}»", "there is no audio input “{input}”"),
     ("no se está grabando", "not recording"),
+    ("tamaño no admitido: {}x{} (como mucho {} por lado y 128 megapíxeles)", "unsupported size: {}x{} (at most {} per side and 128 megapixels)"),
+    ("el texto no cabe", "the text doesn’t fit"),
     ("falta la clave de {} (Claves y destinos)", "the key for {} is missing (Destinations)"),
     ("la clave guardada de «{}» no es para {}: escríbela otra vez en Claves y destinos", "the saved key for “{}” is not for {}: type it again in Keys and destinations"),
     ("la dirección de «{}» no es válida", "the address of “{}” is not valid"),

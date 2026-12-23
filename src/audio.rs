@@ -154,7 +154,7 @@ impl AudioSource {
         let label = input.label();
         let (b, s, l) = (buffer.clone(), stop.clone(), label.clone());
         let thread = std::thread::Builder::new()
-            .name(format!("audio {label}"))
+            .name(crate::threads::safe_name(&format!("audio {label}")))
             .spawn(move || {
                 let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
                 // Desde cuándo falta (para decir cuánto duró el silencio) y cuántos intentos van.

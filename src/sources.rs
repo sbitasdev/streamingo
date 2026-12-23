@@ -20,6 +20,20 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
 use windows::core::{HSTRING, Interface};
 
+/// Lo más grande que puede ser una imagen, un texto o una página: el lado máximo de una textura
+/// de Direct3D 11 y, en total, 128 millones de píxeles (512 MB).
+pub const MAX_SIDE: u32 = 16_384;
+const MAX_PIXELS: u64 = 128 * 1024 * 1024;
+
+/// Lo que ocupa una imagen BGRA de `w`×`h`, o un error si no cabe en los límites. Los tamaños
+/// vienen de archivos y de colecciones ajenas: multiplicarlos en 32 bits se desborda.
+pub fn pixel_bytes(w: u32, h: u32) -> Result<usize> {
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || w as u64 * h as u64 > MAX_PIXELS {
+        bail!("tamaño no admitido: {w}x{h} (como mucho {MAX_SIDE} por lado y 128 megapíxeles)");
+    }
+    Ok(w as usize * h as usize * 4)
+}
+
 pub trait VideoSource: Send + Sync {
     /// Último frame y su número de frame.
     fn frame(&self) -> Option<(ID3D11Texture2D, u64)>;
@@ -175,7 +189,7 @@ pub fn load_image(path: &str) -> Result<(u32, u32, Vec<u8>)> {
         let converted = WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA, &frame)?;
         let (mut w, mut h) = (0u32, 0u32);
         converted.GetSize(&mut w, &mut h)?;
-        let mut px = vec![0u8; (w * h * 4) as usize];
+        let mut px = vec![0u8; pixel_bytes(w, h).with_context(|| format!("no se pudo abrir la imagen {path}"))?];
         converted.CopyPixels(std::ptr::null(), w * 4, &mut px)?;
         Ok((w, h, px))
     }
@@ -198,6 +212,7 @@ pub fn color_source(gpu: &Gpu, bgra: [u8; 4]) -> Result<Box<dyn VideoSource>> {
 /// alrededor, en BGRA premultiplicado. WIC la escala con buena calidad (Fant).
 pub fn load_image_boxed(path: &str, bw: u32, bh: u32) -> Result<Vec<u8>> {
     let (bw, bh) = (bw.max(1), bh.max(1));
+    let box_bytes = pixel_bytes(bw, bh)?;
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
@@ -211,13 +226,13 @@ pub fn load_image_boxed(path: &str, bw: u32, bh: u32) -> Result<Vec<u8>> {
         let scaler = factory.CreateBitmapScaler()?;
         scaler.Initialize(&frame, w, h, WICBitmapInterpolationModeFant)?;
         let converted = WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA, &scaler)?;
-        let mut px = vec![0u8; (w * h * 4) as usize];
+        let mut px = vec![0u8; pixel_bytes(w, h)?];
         converted.CopyPixels(std::ptr::null(), w * 4, &mut px)?;
-        let mut out = vec![0u8; (bw * bh * 4) as usize];
-        for row in 0..h {
-            let dst = (((y + row) * bw + x) * 4) as usize;
-            let src = (row * w * 4) as usize;
-            out[dst..dst + (w * 4) as usize].copy_from_slice(&px[src..src + (w * 4) as usize]);
+        let mut out = vec![0u8; box_bytes];
+        let (line, stride) = (w as usize * 4, bw as usize * 4);
+        for row in 0..h as usize {
+            let dst = (y as usize + row) * stride + x as usize * 4;
+            out[dst..dst + line].copy_from_slice(&px[row * line..(row + 1) * line]);
         }
         Ok(out)
     }
@@ -296,7 +311,8 @@ pub fn slideshow_source(gpu: &Gpu, p: SlideshowParams) -> Result<SlideshowSource
 // ---------------------------------------------------------------- texto
 
 /// Dibuja `text` con GDI en blanco sobre negro dentro de una caja de `w`×`h` (con el
-/// margen del contorno) y devuelve la máscara: lo que tapa cada píxel (0–255).
+/// margen del contorno) y devuelve la máscara: lo que tapa cada píxel (0–255). Con `calc` solo
+/// mide lo que ocupa (la máscara sale vacía).
 fn text_mask(text: &str, style: &crate::text::TextStyle, w: u32, h: u32, calc: bool) -> Result<(Vec<u8>, u32, u32)> {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::*;
@@ -337,7 +353,8 @@ fn text_mask(text: &str, style: &crate::text::TextStyle, w: u32, h: u32, calc: b
         let (w, h) = if calc {
             let mut r = RECT { left: 0, top: 0, right: 1, bottom: 1 };
             DrawTextW(dc, &mut wide, &mut r, DT_CALCRECT | DT_NOPREFIX | DT_EXPANDTABS | align);
-            ((r.right - r.left + 2 * pad).max(1) as u32, (r.bottom - r.top + 2 * pad).max(1) as u32)
+            let unmeasured = r.right <= r.left && !text.trim().is_empty();
+            ((if unmeasured { i32::MAX } else { r.right - r.left + 2 * pad }).max(1) as u32, (r.bottom - r.top + 2 * pad).max(1) as u32)
         } else {
             (w.max(1), h.max(1))
         };
@@ -353,17 +370,20 @@ fn text_mask(text: &str, style: &crate::text::TextStyle, w: u32, h: u32, calc: b
             },
             ..Default::default()
         };
-        let mut bits = std::ptr::null_mut();
-        let bmp = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0);
         let result = (|| -> Result<Vec<u8>> {
-            let bmp = bmp.context("GDI no pudo crear el lienzo del texto")?;
+            let bytes = pixel_bytes(w, h).context("el texto no cabe")?;
+            if calc {
+                return Ok(Vec::new());
+            }
+            let mut bits = std::ptr::null_mut();
+            let bmp = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).context("GDI no pudo crear el lienzo del texto")?;
             let old_bmp = SelectObject(dc, bmp.into());
             SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, windows::Win32::Foundation::COLORREF(0x00FF_FFFF));
             let mut r = RECT { left: pad, top: pad, right: w as i32 - pad, bottom: h as i32 - pad };
             DrawTextW(dc, &mut wide, &mut r, DT_WORDBREAK | DT_NOPREFIX | DT_EXPANDTABS | align);
             let _ = GdiFlush();
-            let px = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
+            let px = std::slice::from_raw_parts(bits as *const u8, bytes);
             // Blanco sobre negro con suavizado en grises: cualquier canal sirve; el mayor.
             let mask = px.as_chunks::<4>().0.iter().map(|p| p[0].max(p[1]).max(p[2])).collect();
             SelectObject(dc, old_bmp);
@@ -392,7 +412,13 @@ pub fn render_text(text: &str, style: &crate::text::TextStyle, w: u32, h: u32) -
 /// Texto de la fuente: el escrito o, si hay archivo, lo que tenga el archivo.
 pub fn text_content(text: &str, file: Option<&str>) -> Result<String> {
     match file {
-        Some(f) => Ok(crate::text::decode_file(&std::fs::read(f).with_context(|| format!("no se pudo leer {f}"))?)),
+        Some(f) => {
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            let read = std::fs::File::open(f).and_then(|file| file.take(crate::text::MAX_FILE as u64).read_to_end(&mut bytes));
+            read.with_context(|| format!("no se pudo leer {f}"))?;
+            Ok(crate::text::decode_file(&bytes))
+        }
         None => Ok(text.to_owned()),
     }
 }
@@ -505,7 +531,7 @@ pub fn media_source(gpu: &Gpu, path: &str, looping: bool, audio: Arc<crate::audi
     let (l, s, g, p) = (latest.clone(), stop.clone(), gpu.clone(), path.to_owned());
     let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let thread = std::thread::Builder::new()
-        .name(format!("multimedia {name}"))
+        .name(crate::threads::safe_name(&format!("multimedia {name}")))
         .spawn(move || {
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
             if let Err(e) = media_loop(&g, &p, looping, &l, &s, &audio) {
@@ -798,7 +824,7 @@ pub fn camera_source(gpu: &Gpu, name: Option<&str>) -> Result<CameraSource> {
     let latest = Arc::new(Mutex::new(Latest { texture: None, frame_id: 0 }));
     let stop = Arc::new(AtomicBool::new(false));
     let (l, st, g, w) = (latest.clone(), stop.clone(), gpu.clone(), display.clone());
-    let thread = std::thread::Builder::new().name(format!("cámara {display}")).spawn(move || {
+    let thread = std::thread::Builder::new().name(crate::threads::safe_name(&format!("cámara {display}"))).spawn(move || {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         // Desde cuándo no hay imagen (se queda el último frame en pantalla mientras tanto).
         let mut lost: Option<Instant> = None;
@@ -952,7 +978,7 @@ unsafe fn store_frame(gpu: &Gpu, latest: &Mutex<Latest>, buffer: &IMFMediaBuffer
             for a in px.iter_mut().skip(3).step_by(4) {
                 *a = 255;
             }
-            if px.len() >= (w * h * 4) as usize {
+            if px.len() >= pixel_bytes(w, h)? {
                 match &l.texture {
                     Some(t) => gpu.context.UpdateSubresource(t, 0, None, px.as_ptr() as *const _, w * 4, 0),
                     None => l.texture = Some(texture_from_pixels(gpu, w, h, &px)?),
@@ -989,6 +1015,27 @@ pub fn save_png(path: &str, w: u32, h: u32, bgra: &[u8]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn los_tamanos_enormes_dan_error_y_no_se_desbordan() {
+        assert_eq!(pixel_bytes(7680, 4320).unwrap(), 7680 * 4320 * 4);
+        // En 32 bits, varios de estos productos dan 0 o un número pequeño.
+        for (w, h) in [(0, 10), (10, 0), (65_536, 65_536), (32_768, 32_768), (16_385, 1), (1, u32::MAX), (u32::MAX, u32::MAX), (16_384, 16_384)] {
+            assert!(pixel_bytes(w, h).is_err(), "{w}x{h}");
+        }
+        let style = crate::text::TextStyle::default();
+        assert!(render_text("hola", &style, 65_536, 16_384).is_err());
+        assert!(render_text("hola", &style, 1, 1 << 30).is_err());
+        assert!(measure_text(&"línea\n".repeat(50_000), &style).is_err());
+        // Las muy largas GDI no las sabe medir y da un ancho de 0.
+        assert!(measure_text(&"ancho ".repeat(100), &style).is_err() && measure_text(&"ancho ".repeat(50_000), &style).is_err());
+        assert!(measure_text("  ", &style).is_ok() && measure_text("", &style).is_ok());
+        let (w, h) = measure_text("hola", &style).unwrap();
+        assert_eq!(render_text("hola", &style, w, h).unwrap().len(), (w * h * 4) as usize);
+        assert!(load_image_boxed("no-existe.png", 32_768, 32_768).unwrap_err().to_string().contains("tamaño no admitido"));
+    }
+
     #[test]
     fn vigilante_de_la_camara() {
         use super::camera_stalled;
@@ -1004,8 +1051,6 @@ mod tests {
         // Un último frame «posterior» a ahora no cuenta como atasco.
         assert!(!camera_stalled(true, at(5_000), t0));
     }
-
-    use super::*;
 
     /// GDI dibuja el texto dentro de la caja; con contorno ocupa más que sin él.
     #[test]

@@ -656,7 +656,7 @@ pub fn read_texture(gpu: &Gpu, tex: &ID3D11Texture2D) -> Result<Vec<u8>> {
         gpu.context.CopyResource(&staging, tex);
         let mut map = D3D11_MAPPED_SUBRESOURCE::default();
         gpu.context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
-        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        let mut out = Vec::with_capacity(w as usize * h as usize * 4);
         for y in 0..h as usize {
             let row = std::slice::from_raw_parts((map.pData as *const u8).add(y * map.RowPitch as usize), w as usize * 4);
             out.extend_from_slice(row);
@@ -695,6 +695,8 @@ pub fn lut_texture(gpu: &Gpu, lut: &crate::lut::Lut3d) -> Result<ID3D11Texture3D
 
 /// Crea una textura BGRA (alfa premultiplicado) a partir de píxeles en memoria.
 pub fn texture_from_pixels(gpu: &Gpu, w: u32, h: u32, bgra: &[u8]) -> Result<ID3D11Texture2D> {
+    // La gráfica lee `ancho × alto × 4` bytes: con menos leería memoria que no es suya.
+    anyhow::ensure!(bgra.len() >= crate::sources::pixel_bytes(w, h)?, "faltan píxeles para una imagen de {w}x{h}");
     let desc = D3D11_TEXTURE2D_DESC {
         Width: w,
         Height: h,

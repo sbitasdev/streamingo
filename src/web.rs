@@ -121,10 +121,11 @@ fn folder_for(base: &str, slot: u32) -> String {
 
 impl WebSource {
     pub fn open(gpu: &Gpu, url: &str, width: u32, height: u32, css: Option<&str>) -> Result<Self> {
+        crate::sources::pixel_bytes(width, height).context("la página web")?;
         let capture = Arc::new(Mutex::new(None));
         let (ready_tx, ready_rx) = mpsc::channel::<Result<u32>>();
         let (cap, g, u, css) = (capture.clone(), gpu.clone(), url.to_owned(), css.map(str::to_owned));
-        let thread = std::thread::Builder::new().name(format!("web {}", short(url))).spawn(move || {
+        let thread = std::thread::Builder::new().name(crate::threads::safe_name(&format!("web {}", short(url)))).spawn(move || {
             let tid = unsafe { GetCurrentThreadId() };
             match host(&g, &u, width, height, css.as_deref(), &cap) {
                 Ok(guard) => {

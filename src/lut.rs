@@ -27,6 +27,11 @@ impl Lut3d {
     }
 }
 
+/// La tabla más grande que se admite (256³) y lo que puede medir un `.cube`: el más grande de los
+/// normales (129³) ronda los 60 MB.
+const MAX_ROWS: usize = 256 * 256 * 256;
+const MAX_CUBE_FILE: u64 = 128 * 1024 * 1024;
+
 /// Lee un `.cube` (3D o 1D).
 pub fn parse_cube(text: &str) -> Result<Lut3d> {
     let mut size3 = None;
@@ -55,6 +60,7 @@ pub fn parse_cube(text: &str) -> Result<Lut3d> {
             "DOMAIN_MAX" => max = nums(parts)?,
             // Otras palabras clave (LUT_3D_INPUT_RANGE…) no cambian nada aquí.
             _ if first.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) => {}
+            _ if rows.len() >= MAX_ROWS => bail!("la tabla tiene demasiados colores"),
             _ => rows.push(nums(line.split_whitespace())?),
         }
     }
@@ -125,7 +131,13 @@ pub fn from_png(w: u32, h: u32, bgra: &[u8]) -> Result<Lut3d> {
 /// Carga una LUT de un archivo `.cube` o de una imagen.
 pub fn load(path: &str) -> Result<Lut3d> {
     if path.to_ascii_lowercase().ends_with(".cube") {
-        let text = std::fs::read_to_string(path).with_context(|| format!("no se pudo leer {path}"))?;
+        use std::io::Read;
+        let mut text = String::new();
+        let read = std::fs::File::open(path).and_then(|f| f.take(MAX_CUBE_FILE + 1).read_to_string(&mut text));
+        read.with_context(|| format!("no se pudo leer {path}"))?;
+        if text.len() as u64 > MAX_CUBE_FILE {
+            bail!("LUT {path}: el archivo pasa de 128 MB");
+        }
         parse_cube(&text).with_context(|| format!("LUT {path}"))
     } else {
         let (w, h, px) = crate::sources::load_image(path)?;

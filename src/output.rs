@@ -159,7 +159,7 @@ impl Broadcaster {
                 let lazy = !delay.is_zero();
                 let ctx = WorkerCtx { dest: d, rx, congested: congested.clone(), status: status.clone(), headers: headers.clone(), stop: stop.clone(), backoff, vod, lazy };
                 let name = format!("destino {}", ctx.dest.name);
-                let thread = std::thread::Builder::new().name(name.clone()).spawn(move || run_guarded(ctx)).expect("hilo de destino");
+                let thread = std::thread::Builder::new().name(crate::threads::safe_name(&name)).spawn(move || run_guarded(ctx)).expect("hilo de destino");
                 (Worker { tx, vod, congested, status }, (name, thread))
             })
             .collect::<Vec<_>>();

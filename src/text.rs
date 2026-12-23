@@ -53,6 +53,9 @@ pub fn padding(outline: u32) -> u32 {
 
 pub const MAX_OUTLINE: u32 = 40;
 
+/// Lo que se lee de un archivo de texto, como mucho.
+pub const MAX_FILE: usize = 64 * 1024;
+
 /// Ensancha la máscara `r` píxeles en todas direcciones (un disco): el contorno.
 pub fn dilate(mask: &[u8], w: usize, h: usize, r: u32) -> Vec<u8> {
     let r = r.min(MAX_OUTLINE) as i32;
@@ -61,36 +64,30 @@ pub fn dilate(mask: &[u8], w: usize, h: usize, r: u32) -> Vec<u8> {
     }
     // Por filas: para cada desplazamiento vertical, el ancho horizontal del disco.
     let spans: Vec<(i32, i32)> = (-r..=r).map(|dy| (dy, ((r * r - dy * dy) as f32).sqrt().round() as i32)).collect();
-    // Máximo horizontal por fila y anchura (se reutiliza para cada dy).
     let mut out = vec![0u8; w * h];
-    let mut row_max: Vec<Vec<u8>> = Vec::new();
-    let widths: Vec<i32> = {
-        let mut v: Vec<i32> = spans.iter().map(|s| s.1).collect();
-        v.sort_unstable();
-        v.dedup();
-        v
-    };
-    for &dx in &widths {
-        let mut m = vec![0u8; w * h];
-        for y in 0..h {
-            let row = &mask[y * w..(y + 1) * w];
-            for x in 0..w {
-                let (a, b) = ((x as i32 - dx).max(0) as usize, ((x as i32 + dx) as usize).min(w - 1));
-                m[y * w + x] = row[a..=b].iter().copied().max().unwrap_or(0);
+    // `m`: el máximo horizontal de cada fila a `dx` píxeles o menos. Crece de uno en uno (cada
+    // anchura sale de la anterior), así que basta con una copia por muy grande que sea la caja.
+    let mut m = mask.to_vec();
+    let mut line = vec![0u8; w];
+    for dx in 0..=r {
+        if dx > 0 {
+            for row in m.chunks_exact_mut(w) {
+                line.copy_from_slice(row);
+                for x in 0..w {
+                    row[x] = line[x].max(line[x.saturating_sub(1)]).max(line[(x + 1).min(w - 1)]);
+                }
             }
         }
-        row_max.push(m);
-    }
-    for (dy, dx) in spans {
-        let m = &row_max[widths.iter().position(|&v| v == dx).unwrap()];
-        for y in 0..h as i32 {
-            let sy = y + dy;
-            if sy < 0 || sy >= h as i32 {
-                continue;
-            }
-            let (dst, src) = (y as usize * w, sy as usize * w);
-            for x in 0..w {
-                out[dst + x] = out[dst + x].max(m[src + x]);
+        for (dy, _) in spans.iter().filter(|s| s.1 == dx) {
+            for y in 0..h as i32 {
+                let sy = y + dy;
+                if sy < 0 || sy >= h as i32 {
+                    continue;
+                }
+                let (dst, src) = (y as usize * w, sy as usize * w);
+                for (o, v) in out[dst..dst + w].iter_mut().zip(&m[src..src + w]) {
+                    *o = (*o).max(*v);
+                }
             }
         }
     }
@@ -118,7 +115,7 @@ pub fn compose(mask: &[u8], w: usize, h: usize, color: [u8; 4], outline: u32, ou
 /// Texto de un archivo: UTF-8 (con o sin BOM) o UTF-16 con BOM, como los que escriben los
 /// programas de «ahora suena». Sin el salto de línea final; como mucho 64 KB.
 pub fn decode_file(bytes: &[u8]) -> String {
-    let bytes = &bytes[..bytes.len().min(64 * 1024)];
+    let bytes = &bytes[..bytes.len().min(MAX_FILE)];
     let text = match bytes {
         [0xFF, 0xFE, rest @ ..] => String::from_utf16_lossy(&rest.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()),
         [0xFE, 0xFF, rest @ ..] => String::from_utf16_lossy(&rest.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect::<Vec<_>>()),
@@ -159,6 +156,30 @@ mod tests {
         // Sin contorno y con color semitransparente: premultiplicado.
         let px = compose(&mask, 7, 7, [0, 0, 200, 128], 0, [0; 4]);
         assert_eq!(&px[24 * 4..24 * 4 + 4], &[0, 0, 100, 128]);
+    }
+
+    /// El contorno por pasos da lo mismo que mirar todo el disco alrededor de cada píxel.
+    #[test]
+    fn el_contorno_es_un_disco() {
+        let (w, h) = (37usize, 23usize);
+        let mask: Vec<u8> = (0..w * h).map(|i| if (i * 7919) % 61 == 0 { (i % 251) as u8 } else { 0 }).collect();
+        for r in [1i32, 2, 5, 9, 40] {
+            let got = dilate(&mask, w, h, r as u32);
+            for y in 0..h as i32 {
+                for x in 0..w as i32 {
+                    let mut want = 0;
+                    for dy in -r..=r {
+                        let dx = ((r * r - dy * dy) as f32).sqrt().round() as i32;
+                        for sx in (x - dx).max(0)..=(x + dx).min(w as i32 - 1) {
+                            if (0..h as i32).contains(&(y + dy)) {
+                                want = want.max(mask[(y + dy) as usize * w + sx as usize]);
+                            }
+                        }
+                    }
+                    assert_eq!(got[y as usize * w + x as usize], want, "r={r} ({x},{y})");
+                }
+            }
+        }
     }
 
     #[test]
