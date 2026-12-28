@@ -55,6 +55,8 @@ use vista_previa::{Preview, preview_proc, projector_proc};
 
 const ID_SCENES: i32 = 100;
 const ID_SOURCES: i32 = 101;
+/// Lo que ocupan, a la derecha, los tres puntos de cada fuente (abren su menú).
+const SOURCE_DOTS_W: i32 = 34;
 const ID_STREAM: i32 = 102;
 const ID_RECORD: i32 = 103;
 const ID_KEYS: i32 = 104;
@@ -110,6 +112,8 @@ struct App {
     font: HFONT,
     scale: f32,
     updating: bool,
+    /// Escena cuyas fuentes enseña la lista (para no moverla al refrescar la misma).
+    listed_scene: String,
     audio_rows: usize,
     last_status: Instant,
     keys_hwnd: Option<HWND>,
@@ -351,7 +355,7 @@ impl App {
                 let monitor = input.as_ref().is_some_and(|a| a.monitor && (a.kind != crate::config::AudioKind::Desktop || desktop_ok));
                 let live_only = input.as_ref().is_some_and(|a| a.live_only);
                 let failing = input.is_some_and(|a| self.audio_failing.borrow().contains(&a.name));
-                theme::draw_audio_label(dis, monitor, failing, live_only);
+                theme::draw_audio_label(dis, monitor, failing, live_only, self.ui.mixer_vertical);
             }
             ODT_STATIC => theme::draw_status(dis),
             ODT_LISTBOX if dis.itemID != u32::MAX => {
@@ -479,6 +483,7 @@ impl App {
         let scenes = item(self.hwnd, ID_SCENES);
         let lv = item(self.hwnd, ID_SOURCES);
         unsafe {
+            let top = SendMessageW(scenes, LB_GETTOPINDEX, None, None).0.max(0) as usize;
             SendMessageW(scenes, LB_RESETCONTENT, None, None);
             // En árbol: una escena con versión vertical sale con sus dos formatos debajo.
             let rows = editor::scene_rows(&cfg);
@@ -486,23 +491,78 @@ impl App {
                 let t = wide(r.label());
                 SendMessageW(scenes, LB_ADDSTRING, None, Some(LPARAM(t.as_ptr() as isize)));
             }
+            SendMessageW(scenes, LB_SETTOPINDEX, Some(WPARAM(top)), None);
             if let Some(i) = editor::selected_row(&rows, &cfg.current_scene) {
                 SendMessageW(scenes, LB_SETCURSEL, Some(WPARAM(i)), None);
             }
-            SendMessageW(lv, LVM_DELETEALLITEMS, None, None);
-            if let Some(scene) = cfg.scene(&cfg.current_scene) {
-                // Arriba en la lista = arriba en pantalla (el último que se dibuja).
-                for (row, it) in scene.items.iter().rev().enumerate() {
-                    let t = wide(&it.source);
-                    let mut lvi = LVITEMW { mask: LVIF_TEXT, iItem: row as i32, pszText: windows::core::PWSTR(t.as_ptr() as *mut _), ..Default::default() };
-                    SendMessageW(lv, LVM_INSERTITEMW, None, Some(LPARAM(&mut lvi as *mut _ as isize)));
-                    let state =
-                        LVITEMW { stateMask: LVIS_STATEIMAGEMASK, state: LIST_VIEW_ITEM_STATE_FLAGS(((if it.visible { 2 } else { 1 }) << 12) as u32), ..Default::default() };
-                    SendMessageW(lv, LVM_SETITEMSTATE, Some(WPARAM(row)), Some(LPARAM(&state as *const _ as isize)));
+            // Las filas se reaprovechan: vaciar la lista la devolvería arriba del todo. Solo se
+            // empieza desde arriba al cambiar de escena.
+            let send = |msg: u32, w: usize, l: isize| SendMessageW(lv, msg, Some(WPARAM(w)), Some(LPARAM(l))).0;
+            if self.listed_scene != cfg.current_scene {
+                self.listed_scene = cfg.current_scene.clone();
+                send(LVM_DELETEALLITEMS, 0, 0);
+            }
+            // Arriba en la lista = arriba en pantalla (el último que se dibuja).
+            let items: Vec<_> = cfg.scene(&cfg.current_scene).map(|s| s.items.iter().rev().collect()).unwrap_or_default();
+            let rows = send(LVM_GETITEMCOUNT, 0, 0).max(0) as usize;
+            for row in (items.len()..rows).rev() {
+                send(LVM_DELETEITEM, row, 0);
+            }
+            for (row, it) in items.iter().enumerate() {
+                let t = wide(&it.source);
+                let mut lvi = LVITEMW { mask: LVIF_TEXT, iItem: row as i32, pszText: windows::core::PWSTR(t.as_ptr() as *mut _), ..Default::default() };
+                if row >= rows {
+                    send(LVM_INSERTITEMW, 0, &mut lvi as *mut _ as isize);
+                } else {
+                    let mut buf = [0u16; 512];
+                    let mut now = LVITEMW { pszText: windows::core::PWSTR(buf.as_mut_ptr()), cchTextMax: buf.len() as i32, ..Default::default() };
+                    let n = send(LVM_GETITEMTEXTW, row, &mut now as *mut _ as isize).max(0) as usize;
+                    if buf[..n] != t[..t.len() - 1] {
+                        send(LVM_SETITEMTEXTW, row, &mut lvi as *mut _ as isize);
+                    }
                 }
+                // La casilla, y sin seleccionar: lo hace `select_item` cuando toca.
+                let state = LVITEMW {
+                    stateMask: LIST_VIEW_ITEM_STATE_FLAGS(LVIS_STATEIMAGEMASK.0 | LVIS_SELECTED.0 | LVIS_FOCUSED.0),
+                    state: LIST_VIEW_ITEM_STATE_FLAGS(((if it.visible { 2 } else { 1 }) << 12) as u32),
+                    ..Default::default()
+                };
+                send(LVM_SETITEMSTATE, row, &state as *const _ as isize);
             }
         }
+        self.fit_source_column();
         self.updating = false;
+    }
+
+    /// Las filas, a todo lo ancho de lo que deja la barra de desplazamiento.
+    fn fit_source_column(&self) {
+        let lv = item(self.hwnd, ID_SOURCES);
+        unsafe {
+            let mut r = RECT::default();
+            let _ = GetClientRect(lv, &mut r);
+            if SendMessageW(lv, LVM_GETCOLUMNWIDTH, Some(WPARAM(0)), None).0 as i32 != r.right {
+                SendMessageW(lv, LVM_SETCOLUMNWIDTH, Some(WPARAM(0)), Some(LPARAM(r.right as isize)));
+            }
+        }
+    }
+
+    /// Pinta una fila de la lista de fuentes: casilla, nombre y tres puntos.
+    fn draw_source_row(&self, cd: &NMLVCUSTOMDRAW) {
+        let (lv, row) = (cd.nmcd.hdr.hwndFrom, cd.nmcd.dwItemSpec);
+        let cfg = self.engine.config();
+        let Some(it) = self.source_row_to_index(row).and_then(|i| cfg.scene(&cfg.current_scene)?.items.get(i)) else { return };
+        let bounds = |part: u32| {
+            let mut r = RECT { left: part as i32, ..Default::default() };
+            unsafe { SendMessageW(lv, LVM_GETITEMRECT, Some(WPARAM(row)), Some(LPARAM(&mut r as *mut _ as isize))) };
+            r
+        };
+        let (r, icon) = (bounds(LVIR_BOUNDS), bounds(LVIR_ICON));
+        if r.bottom <= r.top {
+            return;
+        }
+        let selected = unsafe { SendMessageW(lv, LVM_GETITEMSTATE, Some(WPARAM(row)), Some(LPARAM(LVIS_SELECTED.0 as isize))) }.0 != 0;
+        let checks = HIMAGELIST(unsafe { SendMessageW(lv, LVM_GETIMAGELIST, Some(WPARAM(LVSIL_STATE as usize)), None) }.0);
+        theme::draw_source(cd.nmcd.hdc, r, icon.left, self.px(SOURCE_DOTS_W), &it.source, (checks, it.visible), selected);
     }
 
     fn source_row_to_index(&self, row: usize) -> Option<usize> {
@@ -577,8 +637,38 @@ impl App {
         }
     }
 
-    fn on_notify(&mut self, hdr: &NMHDR, lparam: LPARAM) {
-        if self.updating || hdr.idFrom != ID_SOURCES as usize {
+    fn on_notify(&mut self, hdr: &NMHDR, lparam: LPARAM) -> LRESULT {
+        if hdr.idFrom == ID_SOURCES as usize && hdr.code == NM_CUSTOMDRAW {
+            let cd = unsafe { &*(lparam.0 as *const NMLVCUSTOMDRAW) };
+            return LRESULT(match cd.nmcd.dwDrawStage {
+                CDDS_PREPAINT => CDRF_NOTIFYITEMDRAW,
+                CDDS_ITEMPREPAINT => {
+                    self.draw_source_row(cd);
+                    CDRF_SKIPDEFAULT
+                }
+                _ => CDRF_DODEFAULT,
+            } as isize);
+        }
+        if !self.updating && hdr.idFrom == ID_SOURCES as usize {
+            self.on_source_notify(hdr, lparam);
+        }
+        LRESULT(0)
+    }
+
+    fn on_source_notify(&mut self, hdr: &NMHDR, lparam: LPARAM) {
+        if hdr.code == NM_CLICK {
+            let nm = unsafe { &*(lparam.0 as *const NMITEMACTIVATE) };
+            let mut r = RECT::default();
+            unsafe {
+                let _ = GetClientRect(hdr.hwndFrom, &mut r);
+            }
+            if nm.iItem >= 0 && nm.ptAction.x >= r.right - self.px(SOURCE_DOTS_W) {
+                let mut pt = nm.ptAction;
+                unsafe {
+                    let _ = ClientToScreen(hdr.hwndFrom, &mut pt);
+                }
+                self.source_menu((pt.x, pt.y), false, false);
+            }
             return;
         }
         if hdr.code == LVN_ITEMCHANGED {
@@ -918,12 +1008,10 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 }
                 LRESULT(0)
             }
-            WM_NOTIFY => {
-                if let Some(a) = app(hwnd) {
-                    a.on_notify(&*(lparam.0 as *const NMHDR), lparam);
-                }
-                LRESULT(0)
-            }
+            WM_NOTIFY => match app(hwnd) {
+                Some(a) => a.on_notify(&*(lparam.0 as *const NMHDR), lparam),
+                None => LRESULT(0),
+            },
             WM_CLOSE => {
                 if let Some(a) = app(hwnd) {
                     // Que termine de grabar o de parar antes de preguntar nada.
@@ -1090,6 +1178,7 @@ pub fn run() -> Result<()> {
         font,
         scale,
         updating: false,
+        listed_scene: String::new(),
         audio_rows: 0,
         last_status: Instant::now(),
         keys_hwnd: None,
@@ -1311,7 +1400,12 @@ impl App {
                 ..Default::default()
             };
             self.updating = true;
-            unsafe { SendMessageW(item(self.hwnd, ID_SOURCES), LVM_SETITEMSTATE, Some(WPARAM(row)), Some(LPARAM(&st as *const _ as isize))) };
+            unsafe {
+                let lv = item(self.hwnd, ID_SOURCES);
+                SendMessageW(lv, LVM_SETITEMSTATE, Some(WPARAM(row)), Some(LPARAM(&st as *const _ as isize)));
+                // A la vista, pero sin mover la lista si ya se ve aunque sea un trozo.
+                SendMessageW(lv, LVM_ENSUREVISIBLE, Some(WPARAM(row)), Some(LPARAM(1)));
+            }
             self.updating = false;
         }
     }

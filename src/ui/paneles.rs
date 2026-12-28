@@ -11,6 +11,7 @@ const TRANSITION_IDS: [i32; 4] = [ID_TRANS_KIND, ID_TRANS_TIME, ID_TRANS_STUDIO,
 const MENU_PANEL_HIDE: u32 = 3500;
 pub(super) const MENU_PANEL_SIDE: u32 = 3501;
 pub(super) const MENU_PANEL_RESET: u32 = 3502;
+const MENU_MIXER_VERTICAL: u32 = 3503;
 const MENU_PANEL_SHOW: u32 = 3510; // 3510–3519: uno por panel oculto
 
 /// Qué panel va dónde y cuánto ocupa (el usuario lo cambia arrastrando títulos y huecos).
@@ -22,6 +23,8 @@ pub(super) struct UiLayout {
     side: i32,
     bottom: i32,
     pub(super) panels: Arrangement,
+    /// Los medidores y deslizadores del mezclador, de abajo arriba y uno al lado de otro.
+    pub(super) mixer_vertical: bool,
     /// De antes de poder mover paneles (cortes de la columna derecha); solo se leen.
     #[serde(skip_serializing)]
     scenes: Option<f32>,
@@ -34,7 +37,7 @@ pub(super) struct UiLayout {
 
 impl Default for UiLayout {
     fn default() -> Self {
-        Self { side: 340, bottom: 210, panels: Arrangement::default(), scenes: None, sources: None, window: None, maximized: false }
+        Self { side: 340, bottom: 210, panels: Arrangement::default(), mixer_vertical: false, scenes: None, sources: None, window: None, maximized: false }
     }
 }
 
@@ -157,7 +160,8 @@ impl App {
             (Panel::Scenes, More) => self.scene_menu(at, true, false),
             (Panel::Sources, Add) => self.source_menu(at, true, true),
             (Panel::Sources, More) => self.source_menu(at, true, false),
-            (Panel::Mixer, _) => self.audio_menu(0, at, true),
+            (Panel::Mixer, Add) => self.audio_menu(0, at, true),
+            (Panel::Mixer, More) => self.panel_menu(Some(Panel::Mixer), at),
             (Panel::Chat, _) => self.chat_menu(at),
             (Panel::Controls, _) => self.preview_menu(at),
             (Panel::Transitions, _) => self.transition_more_menu(at),
@@ -288,9 +292,7 @@ impl App {
             mv(ID_CHAT, RECT { bottom: (b.bottom - ih - self.px(6)).max(b.top + 1), ..b });
             mv(ID_CHAT_INPUT, RECT { top: b.bottom - ih, ..b });
         }
-        unsafe {
-            SendMessageW(item(self.hwnd, ID_SOURCES), LVM_SETCOLUMNWIDTH, Some(WPARAM(0)), Some(LPARAM(-2)));
-        }
+        self.fit_source_column();
         let mixer = geo.rect(Panel::Mixer);
         // Mezclador, como en OBS: nombre, medidor con el deslizador de volumen debajo, dB y
         // silencio. Si no caben todas las filas se reparten en columnas; si aun así no caben,
@@ -301,6 +303,10 @@ impl App {
         let compact = m.right - m.left < self.px(430);
         let (row, gap, col_gap) = (self.px(if compact { 62 } else { 34 }), self.px(6), self.px(24));
         let n = self.audio_rows as i32;
+        if self.ui.mixer_vertical {
+            self.layout_mixer_vertical(m, mixer.is_some(), &mv);
+        }
+        let n = if self.ui.mixer_vertical { 0 } else { n };
         let fit_rows = ((m.bottom - m.top + self.px(4) + gap) / (row + gap)).max(1);
         let max_cols = ((m.right - m.left + col_gap) / (self.px(430) + col_gap)).max(1);
         let cols = ((n + fit_rows - 1) / fit_rows).clamp(1, max_cols);
@@ -343,7 +349,9 @@ impl App {
                 let _ = RedrawWindow(Some(self.hwnd), Some(&mixer), None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
             }
         }
-        self.mixer_hidden.set(hidden);
+        if !self.ui.mixer_vertical {
+            self.mixer_hidden.set(hidden);
+        }
         // Botones de emisión: tres filas que se encogen si el panel es bajo.
         let c = inset(body(geo.rect(Panel::Controls).unwrap_or_default()), self.px(4), 0, self.px(4), 0);
         let gap = self.px(8);
@@ -380,9 +388,58 @@ impl App {
         }
     }
 
+    /// «Mezclador en vertical», marcado si lo está (en el menú del panel y en Ver).
+    pub(super) fn add_mixer_item(&self, menu: HMENU) {
+        menu_add(menu, MENU_MIXER_VERTICAL, "Mezclador en vertical", true);
+        if self.ui.mixer_vertical {
+            unsafe {
+                let _ = CheckMenuItem(menu, MENU_MIXER_VERTICAL, MF_CHECKED.0);
+            }
+        }
+    }
+
+    /// Mezclador vertical: cada entrada es una tira (nombre, dB, deslizador con su medidor y
+    /// silencio), una al lado de otra; si no caben a lo ancho y hay alto, en más filas.
+    fn layout_mixer_vertical(&self, m: RECT, shown: bool, mv: &dyn Fn(i32, RECT)) {
+        let n = self.audio_rows as i32;
+        let gap = self.px(8);
+        let (w, h) = (m.right - m.left, m.bottom - m.top);
+        let g = panels::strips(n, w, h, (self.px(66), self.px(120)), self.px(150), gap);
+        for i in 0..n {
+            let fits = shown && i < g.cols * g.rows;
+            for base in AUDIO_PARTS {
+                unsafe {
+                    let _ = ShowWindow(item(self.hwnd, base + i), if fits { SW_SHOWNA } else { SW_HIDE });
+                }
+            }
+            if !fits {
+                continue;
+            }
+            let left = m.left + (i % g.cols) * (g.w + gap);
+            let top = m.top + (i / g.cols) * (g.h + gap);
+            let r = RECT { left, top, right: left + g.w, bottom: top + g.h };
+            let (label, db, mute) = (self.px(24), self.px(18), self.px(28));
+            mv(ID_AUDIO_LABEL + i, RECT { bottom: r.top + label, ..r });
+            mv(ID_AUDIO_DB + i, RECT { top: r.top + label, bottom: r.top + label + db, ..r });
+            let mute_w = g.w.min(self.px(112));
+            let mx = r.left + (g.w - mute_w) / 2;
+            mv(ID_AUDIO_MUTE + i, RECT { left: mx, top: r.bottom - mute, right: mx + mute_w, bottom: r.bottom });
+            let (y0, y1) = (r.top + label + db + self.px(4), r.bottom - mute - self.px(6));
+            let (fader, space, meter) = (self.px(18), self.px(5), self.px(10));
+            let x = r.left + (g.w - fader - space - meter) / 2;
+            mv(ID_AUDIO_FADER + i, RECT { left: x, top: y0, right: x + fader, bottom: y1 });
+            mv(ID_AUDIO_METER + i, RECT { left: x + fader + space, top: y0, right: x + fader + space + meter, bottom: y1 });
+        }
+        self.mixer_hidden.set(if shown { (n - g.cols * g.rows).max(0) as usize } else { 0 });
+    }
+
     /// Ocultar el panel `clicked`, mostrar los ocultos, cambiar de lado la columna y restablecer.
     pub(super) fn add_panel_items(&self, menu: HMENU, clicked: Option<Panel>) {
         let arr = &self.ui.panels;
+        if clicked == Some(Panel::Mixer) {
+            self.add_mixer_item(menu);
+            menu_sep(menu);
+        }
         if let Some(p) = clicked {
             menu_add(menu, MENU_PANEL_HIDE, &format!("Ocultar «{}»", p.name()), true);
         }
@@ -413,7 +470,16 @@ impl App {
             MENU_PANEL_RESET => {
                 self.ui.side = UiLayout::default().side;
                 self.ui.bottom = UiLayout::default().bottom;
+                let turned = std::mem::take(&mut self.ui.mixer_vertical);
                 self.set_panels(|a| *a = Arrangement::default());
+                if turned {
+                    self.rebuild_audio();
+                }
+            }
+            MENU_MIXER_VERTICAL => {
+                self.ui.mixer_vertical = !self.ui.mixer_vertical;
+                self.ui.save();
+                self.rebuild_audio();
             }
             _ if (MENU_PANEL_SHOW..MENU_PANEL_SHOW + 10).contains(&cmd) => {
                 if let Some(p) = hidden.get((cmd - MENU_PANEL_SHOW) as usize).copied() {

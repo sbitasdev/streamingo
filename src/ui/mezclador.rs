@@ -67,8 +67,9 @@ impl App {
             child(self.hwnd, theme::METER_CLASS, "", WINDOW_STYLE(0), ID_AUDIO_METER + i);
             let fader = child(self.hwnd, theme::FADER_CLASS, "", WINDOW_STYLE(0), ID_AUDIO_FADER + i);
             theme::set_fader(fader, db_to_fader(input.gain_db), db_to_fader(0.0));
-            // SS_RIGHT | SS_CENTERIMAGE.
-            child(self.hwnd, w!("STATIC"), &db_text(input.gain_db), WINDOW_STYLE(0x2 | 0x200), ID_AUDIO_DB + i);
+            // SS_RIGHT (o SS_CENTER en vertical) | SS_CENTERIMAGE.
+            let align = if self.ui.mixer_vertical { 0x1 } else { 0x2 };
+            child(self.hwnd, w!("STATIC"), &db_text(input.gain_db), WINDOW_STYLE(align | 0x200), ID_AUDIO_DB + i);
             let mute = theme::button(self.hwnd, "", ID_AUDIO_MUTE + i, Style::Mute, None);
             theme::set_on(mute, input.muted);
         }

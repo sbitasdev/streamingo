@@ -544,6 +544,7 @@ impl App {
         }
         menu_sep(menu);
         menu_add(menu, MENU_PANEL_SIDE, if arr.column_left { "Columna a la derecha" } else { "Columna a la izquierda" }, !arr.column.is_empty());
+        self.add_mixer_item(menu);
         menu_add(menu, MENU_PANEL_RESET, "Restablecer paneles", true);
         menu_sep(menu);
         let studio = self.engine.studio_mode();

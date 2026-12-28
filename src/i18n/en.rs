@@ -498,6 +498,7 @@ pub static EN: &[(&str, &str)] = &[
     ("Ocultar «{}»", "Hide “{}”"),
     ("(no hay ninguno oculto)", "(none hidden)"),
     ("Mostrar panel", "Show panel"),
+    ("Mezclador en vertical", "Vertical mixer"),
     ("Columna a la derecha", "Column on the right"),
     ("Columna a la izquierda", "Column on the left"),
     ("Arrastra el título de un panel para moverlo", "Drag a panel’s title to move it"),

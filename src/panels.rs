@@ -61,8 +61,7 @@ impl Panel {
     /// Botones de su cabecera, de izquierda a derecha.
     pub fn buttons(self) -> &'static [HeaderButton] {
         match self {
-            Panel::Scenes | Panel::Sources => &[HeaderButton::Add, HeaderButton::More],
-            Panel::Mixer => &[HeaderButton::Add],
+            Panel::Scenes | Panel::Sources | Panel::Mixer => &[HeaderButton::Add, HeaderButton::More],
             Panel::Chat | Panel::Controls | Panel::Transitions => &[HeaderButton::More],
         }
     }
@@ -442,9 +441,42 @@ pub fn drop_at(geo: &Geo, arr: &Arrangement, x: i32, y: i32, bar: i32) -> Option
     None
 }
 
+/// Reparto de las tiras del mezclador vertical: cuántas por fila, cuántas filas y su tamaño.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Strips {
+    pub cols: i32,
+    pub rows: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+/// Mete `n` tiras en `w`×`h`. `min`: lo menos que ocupa una; `max_w`: lo más ancha que se pone.
+/// Las que no quepan quedan fuera (`cols * rows < n`), pero siempre cabe una fila.
+pub fn strips(n: i32, w: i32, h: i32, min: (i32, i32), max_w: i32, gap: i32) -> Strips {
+    let n = n.max(1);
+    let max_cols = ((w + gap) / (min.0 + gap)).max(1);
+    let max_rows = ((h + gap) / (min.1 + gap)).max(1);
+    let rows = ((n + max_cols - 1) / max_cols).min(max_rows);
+    let cols = ((n + rows - 1) / rows).min(max_cols);
+    Strips { cols, rows, w: ((w - (cols - 1) * gap) / cols).min(max_w).max(1), h: ((h - (rows - 1) * gap) / rows).max(1) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vertical_mixer_strips() {
+        let at = |n, w, h| strips(n, w, h, (66, 120), 150, 8);
+        // En la columna: cuatro en una fila; con más, dos filas si hay alto.
+        assert_eq!(at(4, 320, 300), Strips { cols: 4, rows: 1, w: 74, h: 300 });
+        assert_eq!(at(6, 320, 300), Strips { cols: 3, rows: 2, w: 101, h: 146 });
+        // Sin alto para dos filas, sobran.
+        assert_eq!(at(6, 320, 160), Strips { cols: 4, rows: 1, w: 74, h: 160 });
+        // Ancho de sobra: no se estiran sin fin. Y nunca se queda sin ninguna.
+        assert_eq!(at(2, 1200, 160).w, 150);
+        assert_eq!(at(3, 40, 20), Strips { cols: 1, rows: 1, w: 40, h: 20 });
+    }
 
     fn metrics() -> Metrics {
         Metrics { top: 0, gap: 8, status_h: 30, side: 340, bottom: 210, min_side: 250, min_view_w: 420, min_bottom: 140, min_view_h: 260, min_panel_h: 90, min_panel_w: 160 }

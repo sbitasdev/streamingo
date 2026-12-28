@@ -469,7 +469,13 @@ pub fn draw_button(dis: &DRAWITEMSTRUCT, bg: COLORREF) {
             Style::Mute => (Some(if on { ICON_MUTED } else { ICON_VOLUME }), crate::i18n::t(if on { "Silenciado" } else { "Sonando" }).into_owned()),
             _ => (icon, label),
         };
-        let gap = px(8);
+        // En el mezclador vertical solo cabe el icono.
+        let fits = || {
+            let widest = ["Silenciado", "Sonando"].map(|t| text_width(hdc, &crate::i18n::t(t), font)).into_iter().max().unwrap_or(0);
+            r.right - r.left >= widest + text_width(hdc, &ICON_MUTED.to_string(), f.icon) + px(16)
+        };
+        let label = if style == Style::Mute && !fits() { String::new() } else { label };
+        let gap = if label.is_empty() { 0 } else { px(8) };
         let icon_s = icon.map(|c| c.to_string()).unwrap_or_default();
         let iw = if icon.is_some() { text_width(hdc, &icon_s, f.icon) + gap } else { 0 };
         let lw = text_width(hdc, &label, font).min(r.right - r.left - iw - px(16));
@@ -520,6 +526,11 @@ pub fn set_meter(h: HWND, pos: usize) {
     }
 }
 
+/// Los medidores y deslizadores se ponen en vertical solos si son más altos que anchos.
+fn is_tall(r: RECT) -> bool {
+    r.bottom - r.top > r.right - r.left
+}
+
 fn meter_zone(frac: f32) -> COLORREF {
     let db = -60.0 + 60.0 * frac;
     if db < -18.0 {
@@ -544,14 +555,18 @@ unsafe extern "system" fn meter_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 buffered(hdc, cr, |hdc, r| {
                     fill(hdc, r, PANEL);
                     let (seg, gap) = (px(3).max(2), px(1).max(1));
-                    let n = ((r.right - r.left + gap) / (seg + gap)).max(1);
+                    // Más alto que ancho: en vertical, de abajo arriba.
+                    let tall = is_tall(r);
+                    let len = if tall { r.bottom - r.top } else { r.right - r.left };
+                    let n = ((len + gap) / (seg + gap)).max(1);
                     let peak_i = if peak > 0 { ((peak as i32 * n + 999) / 1000 - 1).clamp(0, n - 1) } else { -1 };
                     for i in 0..n {
                         let frac = (i + 1) as f32 / n as f32;
                         let zone = meter_zone(frac);
                         let lit = frac * 1000.0 <= level as f32 + 0.5 || i == peak_i;
-                        let x = r.left + i * (seg + gap);
-                        fill(hdc, RECT { left: x, top: r.top, right: x + seg, bottom: r.bottom }, if lit { zone } else { mix(zone, PANEL, 0.84) });
+                        let at = i * (seg + gap);
+                        let block = if tall { RECT { top: r.bottom - at - seg, bottom: r.bottom - at, ..r } } else { RECT { left: r.left + at, right: r.left + at + seg, ..r } };
+                        fill(hdc, block, if lit { zone } else { mix(zone, PANEL, 0.84) });
                     }
                 });
                 let _ = EndPaint(h, &ps);
@@ -610,18 +625,32 @@ pub fn fader_dragging(h: HWND) -> bool {
     unsafe { GetWindowLongPtrW(h, GWLP_USERDATA) & FADER_DRAG != 0 }
 }
 
-fn fader_metrics(h: HWND) -> (RECT, i32, i32) {
+/// El mando y los dos extremos del recorrido (mínimo y máximo): de izquierda a derecha o, en
+/// vertical, de abajo arriba.
+fn fader_metrics(r: RECT) -> (i32, i32, i32) {
+    let tall = is_tall(r);
+    let knob = if tall { r.right - r.left } else { r.bottom - r.top }.min(px(14)).max(6);
+    if tall {
+        let low = r.bottom - knob / 2;
+        (knob, low, (r.top + knob / 2).min(low - 1))
+    } else {
+        let low = r.left + knob / 2;
+        (knob, low, (r.right - knob / 2).max(low + 1))
+    }
+}
+
+fn fader_value(r: RECT, x: i32, y: i32) -> u32 {
+    let (_, low, high) = fader_metrics(r);
+    let at = if is_tall(r) { y } else { x };
+    (((at - low) as f32 / (high - low) as f32).clamp(0.0, 1.0) * 1000.0).round() as u32
+}
+
+fn fader_from_mouse(h: HWND, lp: LPARAM) -> u32 {
     let mut cr = RECT::default();
     unsafe {
         let _ = GetClientRect(h, &mut cr);
     }
-    let knob = (cr.bottom - cr.top).min(px(14)).max(6);
-    (cr, cr.left + knob / 2, (cr.right - knob / 2).max(cr.left + knob / 2 + 1))
-}
-
-fn fader_from_x(h: HWND, x: i32) -> u32 {
-    let (_, x0, x1) = fader_metrics(h);
-    (((x - x0) as f32 / (x1 - x0) as f32).clamp(0.0, 1.0) * 1000.0).round() as u32
+    fader_value(cr, (lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32)
 }
 
 fn fader_notify(h: HWND, code: usize) {
@@ -634,19 +663,18 @@ fn fader_notify(h: HWND, code: usize) {
 
 unsafe extern "system" fn fader_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
-        let x = (lp.0 & 0xFFFF) as i16 as i32;
         let state = GetWindowLongPtrW(h, GWLP_USERDATA);
         let mark = ((state >> 12) & 0xFFF) as u32;
         match msg {
             WM_LBUTTONDOWN => {
                 SetCapture(h);
                 SetWindowLongPtrW(h, GWLP_USERDATA, state | FADER_DRAG);
-                set_fader(h, fader_from_x(h, x), mark);
+                set_fader(h, fader_from_mouse(h, lp), mark);
                 fader_notify(h, FADER_TRACK);
                 LRESULT(0)
             }
             WM_MOUSEMOVE if state & FADER_DRAG != 0 => {
-                set_fader(h, fader_from_x(h, x), mark);
+                set_fader(h, fader_from_mouse(h, lp), mark);
                 fader_notify(h, FADER_TRACK);
                 LRESULT(0)
             }
@@ -674,23 +702,35 @@ unsafe extern "system" fn fader_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let hdc = BeginPaint(h, &mut ps);
-                let (cr, x0, x1) = fader_metrics(h);
+                let mut cr = RECT::default();
+                let _ = GetClientRect(h, &mut cr);
                 let pos = (state & 0xFFF) as i32;
                 let drag = state & FADER_DRAG != 0;
                 buffered(hdc, cr, |dc, r| {
                     fill(dc, r, PANEL);
-                    let cy = (r.top + r.bottom) / 2;
+                    let tall = is_tall(r);
+                    let (k, low, high) = fader_metrics(r);
+                    let mid = if tall { (r.left + r.right) / 2 } else { (r.top + r.bottom) / 2 };
                     let t = px(2).max(2);
-                    let track = RECT { left: x0, top: cy - t, right: x1, bottom: cy + t };
-                    round(dc, track, t, RAISED, None);
-                    let kx = x0 + (x1 - x0) * pos / 1000;
-                    round(dc, RECT { right: kx.max(x0 + 1), ..track }, t, if drag { ACCENT_HOT } else { ACCENT }, None);
-                    if mark > 0 {
-                        let mx = x0 + (x1 - x0) * mark as i32 / 1000;
-                        fill(dc, RECT { left: mx, top: cy - t - px(3), right: mx + 1, bottom: cy + t + px(3) }, MUTED);
+                    let at = low + (high - low) * pos / 1000;
+                    // Un trozo de la pista entre dos puntos del recorrido, con medio grosor `t`.
+                    let strip = |a: i32, b: i32, t: i32| {
+                        if tall {
+                            RECT { left: mid - t, top: a.min(b), right: mid + t, bottom: a.max(b) }
+                        } else {
+                            RECT { left: a.min(b), top: mid - t, right: a.max(b), bottom: mid + t }
+                        }
+                    };
+                    round(dc, strip(low, high, t), t, RAISED, None);
+                    if at != low {
+                        round(dc, strip(low, at, t), t, if drag { ACCENT_HOT } else { ACCENT }, None);
                     }
-                    let k = (r.bottom - r.top).min(px(14)).max(6);
-                    let knob = RECT { left: kx - k / 2, top: cy - k / 2, right: kx - k / 2 + k, bottom: cy - k / 2 + k };
+                    if mark > 0 {
+                        let m = low + (high - low) * mark as i32 / 1000;
+                        fill(dc, strip(m, m + 1, t + px(3)), MUTED);
+                    }
+                    let (kx, ky) = if tall { (mid, at) } else { (at, mid) };
+                    let knob = RECT { left: kx - k / 2, top: ky - k / 2, right: kx - k / 2 + k, bottom: ky - k / 2 + k };
                     round(dc, knob, k / 2, WHITE, Some(if drag { ACCENT_HOT } else { ACCENT }));
                 });
                 let _ = EndPaint(h, &ps);
@@ -707,8 +747,8 @@ unsafe extern "system" fn fader_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 /// Nombre de una entrada del mezclador (STATIC con SS_OWNERDRAW): el nombre, la flechita del
 /// menú y, si se está escuchando por los cascos, su icono.
 /// `failing`: la entrada no captura ahora mismo (micro desconectado…): el nombre sale en
-/// amarillo con «sin señal».
-pub fn draw_audio_label(dis: &DRAWITEMSTRUCT, monitor: bool, failing: bool, live_only: bool) {
+/// amarillo con «sin señal». `center`: centrado, para el mezclador vertical.
+pub fn draw_audio_label(dis: &DRAWITEMSTRUCT, monitor: bool, failing: bool, live_only: bool, center: bool) {
     let name = window_text(dis.hwndItem);
     let name = match (failing, live_only) {
         (true, _) => format!("{name} · {}", crate::i18n::t("sin señal")),
@@ -720,8 +760,8 @@ pub fn draw_audio_label(dis: &DRAWITEMSTRUCT, monitor: bool, failing: bool, live
         fill(dc, r, PANEL);
         let extra = px(16) + if monitor { px(22) } else { 0 };
         let name_w = text_width(dc, &name, f.text).min(r.right - r.left - extra);
-        let mut x = r.left;
-        text(dc, &name, RECT { right: x + name_w, ..r }, f.text, if failing { WARN } else { TEXT }, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        let mut x = r.left + if center { ((r.right - r.left - extra - name_w) / 2).max(0) } else { 0 };
+        text(dc, &name, RECT { left: x, right: x + name_w, ..r }, f.text, if failing { WARN } else { TEXT }, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         x += name_w + px(6);
         text(dc, "▾", RECT { left: x, right: x + px(12), ..r }, f.small, MUTED, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         if monitor {
@@ -836,6 +876,29 @@ pub fn draw_scene(dis: &DRAWITEMSTRUCT, name: &str, hotkey: Option<&str>, depth:
             _ => TEXT,
         };
         text(hdc, name, tr, font, color, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+    });
+}
+
+/// Fila de la lista de fuentes: la casilla (centrada hasta `label_x`), el nombre y, en los
+/// últimos `dots_w` píxeles, los tres puntos que abren su menú.
+pub fn draw_source(hdc: HDC, r: RECT, label_x: i32, dots_w: i32, name: &str, (checks, visible): (windows::Win32::UI::Controls::HIMAGELIST, bool), selected: bool) {
+    use windows::Win32::UI::Controls::{ILD_TRANSPARENT, ImageList_Draw, ImageList_GetIconSize};
+    let f = fonts();
+    buffered(hdc, r, |hdc, r| {
+        fill(hdc, r, PANEL);
+        if selected {
+            round(hdc, RECT { left: r.left + px(1), top: r.top + px(1), right: r.right - px(1), bottom: r.bottom - px(1) }, px(6), ACCENT_DIM, None);
+        }
+        let (mut w, mut h) = (0, 0);
+        unsafe {
+            let _ = ImageList_GetIconSize(checks, Some(&mut w), Some(&mut h));
+            let _ = ImageList_Draw(checks, visible as i32, hdc, r.left + (label_x - w).max(0) / 2, (r.top + r.bottom - h) / 2, ILD_TRANSPARENT);
+        }
+        let dots = RECT { left: r.right - dots_w, ..r };
+        let color = if selected { WHITE } else { TEXT };
+        let name_r = RECT { left: r.left + label_x + px(5), right: dots.left - px(4), ..r };
+        text(hdc, name, name_r, f.text, if visible { color } else { MUTED }, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+        text(hdc, &ICON_MORE.to_string(), dots, f.icon, if selected { WHITE } else { MUTED }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     });
 }
 
@@ -1051,6 +1114,15 @@ pub fn checkbox_images(size: i32) -> windows::Win32::UI::Controls::HIMAGELIST {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fader_both_ways() {
+        let flat = RECT { left: 0, top: 0, right: 214, bottom: 14 };
+        assert_eq!([fader_value(flat, 0, 7), fader_value(flat, 107, 7), fader_value(flat, 300, 7)], [0, 500, 1000]);
+        // En vertical el máximo está arriba.
+        let tall = RECT { left: 0, top: 0, right: 14, bottom: 214 };
+        assert_eq!([fader_value(tall, 7, 300), fader_value(tall, 7, 107), fader_value(tall, 7, -5)], [0, 500, 1000]);
+    }
 
     #[test]
     fn mezcla_de_colores() {
