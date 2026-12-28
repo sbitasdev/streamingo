@@ -1,3 +1,5 @@
+**Español** · [English](SECURITY_AUDIT.md)
+
 # Auditoría de seguridad de Streamingo
 
 Código revisado: versión 1.8.0 (`a6da3f0`), diciembre de 2026. Las líneas citadas son de esa
@@ -21,8 +23,8 @@ versión; los arreglos están en los commits que se indican.
   configuración de prueba: chat y alertas en el lienzo, una web de fuera rechazada en
   obs-websocket y en `/api`, un cliente de Node que sí conecta, exportar un perfil, importar uno
   manipulado y el aviso de `rtmp://`.
-- **Qué no se ha probado:** una emisión real, el inicio de sesión de Kick de verdad, la CI con las
-  acciones fijadas (se verá en el próximo push) y el deck del móvil.
+- **Qué no se ha probado:** una emisión real, el inicio de sesión de Kick de verdad y el deck
+  del móvil. La CI con las acciones fijadas ya pasa.
 - **Sin revisar a fondo:** los bloques `unsafe` de Direct3D, WASAPI y Media Foundation, los
   descodificadores de Windows ante archivos de vídeo o imagen maliciosos, y qué hace WebView2 con
   ventanas emergentes o permisos que pida una fuente web.
@@ -138,7 +140,7 @@ B en «Segunda revisión».
 ## Segunda revisión: escaneo independiente de la 1.9.0
 
 Diciembre de 2026, sobre `3693d67`. Leyó todo el código sin ejecutarlo: nada crítico ni alto. Estos
-diez temas están arreglados después de la 1.9.0:
+diez temas están arreglados en la 1.9.1:
 
 | | Qué pasaba | Arreglo |
 |---|---|---|
@@ -199,3 +201,8 @@ Borrarlos ahora no los quita del historial.
 arreglos, porque este informe explica cómo atacar la 1.8.0. La actualización automática puede
 seguir: es lo que hará llegar los arreglos. La próxima versión ya lleva las claves de firma
 (hallazgo 2).
+
+## Avisar de una vulnerabilidad
+
+Si encuentras una, no la describas en una incidencia pública: usa **Security → Report a vulnerability** en este
+repositorio si está disponible, o abre una incidencia que solo pida un contacto privado.

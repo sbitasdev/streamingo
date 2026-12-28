@@ -1,3 +1,5 @@
+<p align="center"><b>Español</b> · <a href="README.en.md">English</a></p>
+
 <p align="center">
   <img src="res/marca/icono-256.png" width="150" alt="Streamingo">
 </p>
@@ -28,8 +30,9 @@
 
 ### 🪶 Ligero de verdad
 Captura, mezcla y codifica en la tarjeta gráfica. Emitiendo a 1080p y 60 fps **mientras graba**, Streamingo
-gasta en torno a un **3 % de un núcleo** del procesador y 225 MB de memoria
-([medido](README_TECNICO.md#consumo-medido)). El resto de tu PC es para tu juego.
+gasta en torno a un **3 % de un núcleo** del procesador y 225 MB de memoria. Los overlays web van aparte, como en
+cualquier programa de directo: cuatro sumaron un 13 % de un núcleo y 487 MB. Medido con la versión 1.4 en una
+RTX 3080 ([los datos](README_TECNICO.md#consumo-medido)).
 
 ### 🧩 Todo en uno, sin plugins
 Multistream, chat de Twitch y Kick, alertas, formato vertical para TikTok y Shorts, repetición instantánea… Lo que
@@ -110,7 +113,7 @@ siguen funcionando: Streamingo habla obs-websocket.
 - **Atajos globales** que funcionan con el juego delante.
 - Compatible con **obs-websocket**: tus mandos, decks y herramientas de OBS siguen funcionando.
 - **Estadísticas** en directo, captura del lienzo en PNG y **proyector** a pantalla completa.
-- **Paneles** que se mueven, se ocultan y se recuerdan.
+- **Paneles** a tu gusto: en una o varias columnas, a los lados o abajo, y el mezclador en horizontal o en vertical.
 
 </td>
 </tr>
@@ -122,6 +125,11 @@ siguen funcionando: Streamingo habla obs-websocket.
   <img src="docs/capturas/vertical.png" alt="La misma escena en vertical para TikTok y Shorts" width="203">
 </p>
 <p align="center"><i>Lo que ve tu audiencia, en horizontal y en vertical a la vez.</i></p>
+
+<p align="center">
+  <img src="docs/capturas/paneles.png" alt="Streamingo con los paneles en dos columnas" width="760">
+</p>
+<p align="center"><i>Los mismos paneles, en dos columnas. Arrástralos por el título y ponlos donde quieras.</i></p>
 
 ---
 
@@ -180,8 +188,26 @@ También puedes emitir en H.264 y **grabar en HEVC** para tener archivos con má
 <details>
 <summary><b>¿Cómo se actualiza?</b></summary>
 
-Descarga la versión nueva e instálala encima (o sustituye el exe en la portable): tu configuración, escenas y
-claves se conservan.
+Streamingo busca versiones nuevas al abrirse y te avisa con un botón junto a la barra de estado; nunca se actualiza en
+directo ni grabando. Cada actualización va firmada y se comprueba antes de instalarla. También puedes descargar el
+instalador nuevo y ponerlo encima. Tu configuración, escenas y claves se conservan.
+</details>
+
+<details>
+<summary><b>Windows avisa de un «editor desconocido». ¿Es normal?</b></summary>
+
+Sí. El instalador aún no lleva un certificado de firma de Windows, que es de pago, y SmartScreen avisa. Descárgalo solo
+de las [releases de este repositorio](https://github.com/sbitasdev/streamingo/releases/latest); luego, «Más
+información» → «Ejecutar de todas formas». Si lo prefieres, puedes
+[compilarlo tú](README_TECNICO.md#compilarlo-tú).
+</details>
+
+<details>
+<summary><b>¿En qué equipos está probado?</b></summary>
+
+Se desarrolla y se prueba en Windows 11 con una NVIDIA RTX 3080. AMD, Intel, Windows 10 y AV1 deberían funcionar, pero
+aún no los hemos probado en un equipo real. Antes de un directo importante, haz una prueba, y si algo falla,
+[cuéntanoslo](https://github.com/sbitasdev/streamingo/issues): nos ayuda mucho.
 </details>
 
 ---

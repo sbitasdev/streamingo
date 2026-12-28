@@ -1,3 +1,5 @@
+**Español** · [English](README_TECHNICAL.md)
+
 # Streamingo · documentación técnica
 
 > ¿Buscas qué es Streamingo y cómo descargarlo? Está en el [README](README.md). Aquí va el detalle: qué hace cada
@@ -51,11 +53,12 @@ Diseño en [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md); lo hecho y lo que queda
   al lado; horizontal, fila nueva. Los huecos cambian el ancho y el alto. Clic derecho en un título para ocultarlo,
   volver a mostrar los ocultos, cambiar la columna de lado (o intercambiar las dos), **Paneles en dos columnas** o
   **Restablecer paneles** (también en **Ver** de la barra de menús y en **Paneles** del menú de la vista previa). En una
-  columna estrecha el mezclador pone cada entrada en dos líneas.
+  columna estrecha el mezclador pone cada entrada en dos líneas, y con **Mezclador en vertical** (en **Ver** o en el «⋯»
+  del mezclador) los medidores y los deslizadores van de abajo arriba, uno al lado de otro.
 - **Ajustes sin JSON**: **Herramientas → Ajustes…** para resolución, fps, bitrate de vídeo, audio y grabación, bitrate adaptativo,
   duración de la transición, carpeta de grabaciones y repetición instantánea. Todo se comprueba antes de guardar.
 - **Editor en la interfaz**: clic derecho en Escenas o Fuentes para añadir (pantalla, ventana, cámara, imagen, color,
-  web o una fuente de otra escena), ordenar, renombrar, ajustar al lienzo, recortar, cambiar propiedades y quitar. En las
+  web o una fuente de otra escena), ordenar, renombrar, ajustar al lienzo, recortar, cambiar propiedades y quitar. Cada fuente abre el mismo menú con su «⋯». En las
   fuentes, **Girar y voltear** (90°, 180°, ángulo libre y espejo). En las
   fuentes web, **CSS personalizado…** lo abre en el Bloc de notas y se aplica cada vez que guardas. Las fuentes
   se arrastran y redimensionan en la vista previa (Mayús para deformar) y se recortan con **Alt + arrastrar**
@@ -168,13 +171,13 @@ Escena «Inicio» importada (fondo, 4 overlays web y chat de SSN), emitiendo a 1
 | Streamingo | **3,1 %** | 225 MB | 91 |
 | Sus overlays web (WebView2) | 13,3 % | 487 MB | 339 |
 
-60 fps estables, 0 frames descartados. Medido con la versión 1.4; hoy el ejecutable ocupa unos 7 MB y el
-instalador 4,3 MB. Con el servidor de overlays apagado la escena estaba casi
+60 fps estables, 0 frames descartados. Medido con la versión 1.4 y sin repetir desde entonces; en la 1.9.2 el
+ejecutable ocupa 7,7 MB y el instalador 4,7 MB. Streamingo y sus overlays web se cuentan aparte: el total es la suma. Con el servidor de overlays apagado la escena estaba casi
 quieta; con overlays animados el compositor redibuja más, aunque cada dibujo cuesta centésimas de milisegundo.
 
 ## Pasar de OBS a Streamingo
 
-1. Compila: `cargo build --release` (el ejecutable queda en `target\release\streamingo.exe`).
+1. [Descarga Streamingo](https://github.com/sbitasdev/streamingo/releases/latest) o [compílalo](#compilarlo-tú).
 2. **Cierra OBS** (comparten el puerto de obs-websocket) y abre `streamingo.exe`.
 3. La primera vez pregunta si traer tu montaje de OBS y, aparte, si copiar las claves de emisión (cifradas con tu
    usuario de Windows, nunca se muestran). También desde la consola: `streamingo import-obs [--claves]`. Si
@@ -188,10 +191,14 @@ La configuración queda en `%APPDATA%\Streamingo\config.json` (**Ajustes → Abr
 
 ## Actualizaciones
 
-Streamingo se ejecuta desde este repositorio y se actualiza con git. Al abrirse (y cada 6 horas) mira si en el remoto hay
-una etiqueta `vX.Y.Z` más nueva. Si la hay, aparece el botón **Actualizar a vX.Y.Z** al lado de la barra de estado. La
-actualización trae el código (`merge --ff-only`), recompila en segundo plano y reinicia Streamingo. Nunca lo hace en
-directo ni grabando. Si hay cambios locales sin guardar, o la rama se ha separado, no toca nada y lo dice.
+Al abrirse (y cada 6 horas) Streamingo mira si hay una versión más nueva. Si la hay, aparece el botón **Actualizar a
+vX.Y.Z** al lado de la barra de estado. Nunca se actualiza en directo ni grabando. Hay dos caminos:
+
+- **Instalador y portable:** lee el `latest.json` de la última release de GitHub, comprueba su firma, descarga el
+  ejecutable, comprueba su SHA-256 y lo cambia por el actual.
+- **Desde un clon de este repositorio:** busca una etiqueta `vX.Y.Z` más nueva en el remoto, trae el código
+  (`merge --ff-only`), recompila en segundo plano y reinicia Streamingo. Si hay cambios locales sin guardar, o la rama se
+  ha separado, no toca nada y lo dice.
 
 Para publicar una versión, con el árbol limpio:
 
@@ -199,7 +206,8 @@ Para publicar una versión, con el árbol limpio:
 .\scripts\publicar.ps1 1.0.1
 ```
 
-El script sube el número en `Cargo.toml`, pasa los tests, compila, hace commit, etiqueta `v1.0.1` y lo sube. También
+El script sube el número en `Cargo.toml`, pasa los tests, compila, firma, empaqueta, hace commit, etiqueta `v1.0.1`, lo
+sube y crea la release en GitHub (necesita `gh`, Inno Setup y Python). También
 se puede actualizar a mano con `streamingo update` (o comprobar con `streamingo update --check`).
 
 **Firma.** `latest.json` va firmado (ver `src/firma.rs`) y las copias instaladas no aceptan nada sin esa firma. Las
@@ -235,13 +243,27 @@ streamingo devices                                 # cámaras, monitores y micro
 streamingo update [--check]                        # trae la última versión publicada y recompila
 streamingo chat twitch:canal kick:canal            # muestra el chat en la consola
 streamingo probe archivo.mp4                       # descodifica un vídeo entero y cuenta frames y huecos
-cargo test                                    # unos 190 tests (RTMP, FLV, MP4, compositor en GPU, mezclador, config…)
+cargo test                                    # unos 260 tests (RTMP, FLV, MP4, compositor en GPU, mezclador, config…)
 ```
+
+## Compilarlo tú
+
+Hace falta Windows de 64 bits, [Rust](https://rustup.rs) y las herramientas de C++ de Visual Studio (las pide el
+instalador de Rust).
+
+```powershell
+git clone https://github.com/sbitasdev/streamingo
+cd streamingo
+cargo build --release
+```
+
+El ejecutable queda en `target\release\streamingo.exe`.
 
 ## Pendiente
 
 - Juegos en pantalla completa exclusiva: la captura de Windows no los ve (OBS se inyecta en el juego para eso); LoL en
   «sin bordes» sí.
+- Sin probar en equipos reales: gráficas AMD e Intel, Windows 10 y AV1. Se prueba en Windows 11 con una RTX 3080.
 
 ## Licencia
 

@@ -1,5 +1,7 @@
 # Política de privacidad de Streamingo
 
+**Español** · [English](PRIVACY.md)
+
 Última actualización: 21 de diciembre de 2026.
 
 **Resumen: Streamingo no recoge datos tuyos.** No hay cuentas, ni telemetría, ni estadísticas de

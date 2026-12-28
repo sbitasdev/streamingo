@@ -1,5 +1,11 @@
 # Streamingo — Hoja de ruta hacia un producto real
 
+**Español** · [English summary](ROADMAP.md)
+
+> **Diario de trabajo.** Cada apartado cuenta cómo estaban las cosas en su fecha y no se reescribe: lo de «Dónde
+> estamos» es del 16 de diciembre. Desde entonces Streamingo ha emitido a Twitch de verdad, es GPL v3 y se distribuye
+> con instalador y actualizaciones firmadas. Lo que hace hoy está en la [documentación técnica](../README_TECNICO.md).
+
 Redactada el 2026-12-16, con Streamingo en la v1.6.0 (84 commits, 126 tests, unas 21 000 líneas de Rust).
 
 ## Dónde estamos

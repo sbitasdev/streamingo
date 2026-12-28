@@ -1,5 +1,7 @@
 # Términos de uso de Streamingo
 
+**Español** · [English](TERMS.md)
+
 Última actualización: 21 de diciembre de 2026.
 
 Streamingo es **software libre y gratuito**. Lo que puedes hacer con el programa y con su código
