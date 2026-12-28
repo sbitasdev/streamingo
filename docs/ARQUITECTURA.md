@@ -72,5 +72,8 @@ Desviaciones: la interfaz es Win32 nativa en vez de paneles WebView2, por ligere
 
 - **Fuentes web sin CEF:** WebView2 no tiene render fuera de pantalla oficial, así que se captura su `Visual` con WGC. Funciona
   bien, pero depende de que Windows y WebView2 lo sigan permitiendo.
+- **Las páginas van a los fps del lienzo:** Chromium las dibuja a los Hz del monitor, y con uno de 144 sobraba más de la
+  mitad del trabajo. Se limitan con `--fake-vsync-rate` (`source_args` en `web.rs`). No es una opción documentada: si
+  desaparece, las páginas funcionan igual, pero gastan como antes.
 - **Juegos en pantalla completa exclusiva:** WGC no los captura; OBS usa un *hook*. LoL en "sin bordes" funciona.
 - **Twitch Enhanced Broadcasting** (multipista): fuera de alcance por ahora.

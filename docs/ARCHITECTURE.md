@@ -75,5 +75,8 @@ earlier than planned.
 
 - **Web sources without CEF:** WebView2 has no official off-screen rendering, so its `Visual` is captured with WGC. It
   works well, but it depends on Windows and WebView2 continuing to allow it.
+- **Pages run at the canvas frame rate:** Chromium draws them at the monitor's refresh rate, and on a 144 Hz one more than
+  half of that work was wasted. They are capped with `--fake-vsync-rate` (`source_args` in `web.rs`). It isn't a documented
+  option: if it goes away, pages still work, but cost what they used to.
 - **Games in exclusive full screen:** WGC can't capture them; OBS uses a hook. Borderless works.
 - **Twitch Enhanced Broadcasting** (multitrack): out of scope for now.

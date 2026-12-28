@@ -43,6 +43,31 @@ use windows62::core::Interface as Interface62;
 const BROWSER_ARGS: &str = "--disable-features=CalculateNativeWinOcclusion --disable-background-timer-throttling \
 --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --autoplay-policy=no-user-gesture-required";
 
+/// Los argumentos de las fuentes web. Chromium dibuja las páginas a los Hz del monitor: con uno de
+/// 144 y un vídeo de 60, más de la mitad del trabajo se tira. Se limitan a los fps del lienzo, como
+/// hace OBS, y el gasto de los overlays animados baja a la mitad. Se deciden una vez: todas las
+/// fuentes comparten navegador y WebView2 no lo abre con argumentos distintos (y el lienzo tampoco
+/// cambia de fps sin reiniciar).
+fn source_args(canvas_fps: u32) -> &'static str {
+    static ARGS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ARGS.get_or_init(|| match page_rate(canvas_fps, crate::capture::max_refresh_hz()) {
+        Some(rate) => {
+            log::info!("fuentes web limitadas a unos {canvas_fps} fps");
+            format!("{BROWSER_ARGS} --fake-vsync-rate={rate}")
+        }
+        None => BROWSER_ARGS.to_owned(),
+    })
+}
+
+/// El ritmo que se pide a Chromium para que las páginas vayan a `fps`, o `None` si el monitor más
+/// rápido (`hz`; 0 = no se sabe) ya va parecido: entonces su propio ritmo sale más regular. Se pide
+/// algo más porque Chromium redondea la espera a milisegundos hacia arriba: con 60 dibuja a 57; con
+/// 64, a 60. Si una versión futura quita la opción, la ignora y las páginas van como antes.
+fn page_rate(fps: u32, hz: u32) -> Option<u32> {
+    let fps = fps.max(1);
+    (hz == 0 || hz > fps + fps / 4).then(|| fps + fps.div_ceil(15))
+}
+
 pub struct WebSource {
     capture: Arc<Mutex<Option<Capture>>>,
     thread_id: u32,
@@ -120,14 +145,15 @@ fn folder_for(base: &str, slot: u32) -> String {
 }
 
 impl WebSource {
-    pub fn open(gpu: &Gpu, url: &str, width: u32, height: u32, css: Option<&str>) -> Result<Self> {
+    pub fn open(gpu: &Gpu, url: &str, (width, height): (u32, u32), css: Option<&str>, canvas_fps: u32) -> Result<Self> {
+        let args = source_args(canvas_fps);
         crate::sources::pixel_bytes(width, height).context("la página web")?;
         let capture = Arc::new(Mutex::new(None));
         let (ready_tx, ready_rx) = mpsc::channel::<Result<u32>>();
         let (cap, g, u, css) = (capture.clone(), gpu.clone(), url.to_owned(), css.map(str::to_owned));
         let thread = std::thread::Builder::new().name(crate::threads::safe_name(&format!("web {}", short(url)))).spawn(move || {
             let tid = unsafe { GetCurrentThreadId() };
-            match host(&g, &u, width, height, css.as_deref(), &cap) {
+            match host(&g, &u, (width, height), css.as_deref(), args, &cap) {
                 Ok(guard) => {
                     let _ = ready_tx.send(Ok(tid));
                     pump(&guard);
@@ -186,7 +212,7 @@ impl Drop for Hosted {
     }
 }
 
-fn host(gpu: &Gpu, url: &str, width: u32, height: u32, css: Option<&str>, capture: &Mutex<Option<Capture>>) -> Result<Hosted> {
+fn host(gpu: &Gpu, url: &str, (width, height): (u32, u32), css: Option<&str>, args: &str, capture: &Mutex<Option<Capture>>) -> Result<Hosted> {
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().context("COM STA")?;
         let queue = CreateDispatcherQueueController(DispatcherQueueOptions {
@@ -219,7 +245,7 @@ fn host(gpu: &Gpu, url: &str, width: u32, height: u32, css: Option<&str>, captur
 
         let hwnd62 = windows62::Win32::Foundation::HWND(hwnd.0);
         let options = CoreWebView2EnvironmentOptions::default();
-        options.set_additional_browser_arguments(BROWSER_ARGS.to_owned());
+        options.set_additional_browser_arguments(args.to_owned());
         let options: wv::ICoreWebView2EnvironmentOptions = options.into();
         let folder = HSTRING::from(user_data_folder());
         let folder62 = windows62::core::PCWSTR(folder.as_ptr());
@@ -434,6 +460,15 @@ fn embedded(parent: HWND, rect: (i32, i32, i32, i32), url: &str, zoom: f64, bg: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn las_paginas_van_a_los_fps_del_lienzo() {
+        // Monitor rápido, o sin saberlo: se limita.
+        assert_eq!((page_rate(60, 144), page_rate(60, 0), page_rate(30, 60)), (Some(64), Some(64), Some(32)));
+        // Monitor parecido al lienzo: se queda con su ritmo.
+        assert_eq!((page_rate(60, 60), page_rate(60, 59), page_rate(60, 75), page_rate(120, 144)), (None, None, None, None));
+        assert_eq!(page_rate(0, 60), Some(2));
+    }
 
     #[test]
     fn cada_streamingo_coge_un_hueco_de_webview2() {

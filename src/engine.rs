@@ -1748,7 +1748,7 @@ impl Inner {
                     }
                     SourceKind::Camera { device } => Arc::new(sources::camera_source(&self.gpu(), device.as_deref())?) as Arc<dyn VideoSource>,
                     SourceKind::Color { bgra } => Arc::from(sources::color_source(&self.gpu(), *bgra)?),
-                    SourceKind::Web { url, width, height, css, .. } => Arc::new(crate::web::WebSource::open(&self.gpu(), url, *width, *height, css.as_deref())?),
+                    SourceKind::Web { url, width, height, css, .. } => Arc::new(crate::web::WebSource::open(&self.gpu(), url, (*width, *height), css.as_deref(), cfg.video.fps)?),
                     SourceKind::Text { text, style, width, height, .. } => Arc::new(sources::text_source(&self.gpu(), text, None, style, *width, *height)?),
                     SourceKind::Scene { .. } | SourceKind::Image { .. } | SourceKind::Slideshow { .. } | SourceKind::Media { .. } => unreachable!("no se abren aquí"),
                 })

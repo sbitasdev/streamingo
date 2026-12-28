@@ -166,6 +166,22 @@ and the installer 4.7 MB. Streamingo and its web overlays are counted separately
 server off, the scene was almost still; with animated overlays the compositor redraws more, although each draw costs
 hundredths of a millisecond.
 
+### Compared with OBS
+
+The same scene in both, recording at 1080p60 and 6000 kbps with NVENC, without streaming, on an RTX 3080 with a 144 Hz
+monitor. Every process of each program is added up, including the ones for web pages:
+
+| Scene | | OBS 33.0.3 | Streamingo |
+|---|---|---|---|
+| 4 animated web pages | CPU (one core) | 32.8% | **20.1%** |
+| | Private memory | 928 MB | **556 MB** |
+| A video and an image | CPU (one core) | 26.7% | **8.2%** |
+| | Private memory | 1042 MB | **279 MB** |
+
+The first is the average of 3 runs of 1.9.3 and the second, of 2 runs of 1.9.2. They are few and from a single PC: take them
+as a guide. Up to 1.9.2, pages were drawn at the monitor's refresh rate and that first case cost 43% of a core; since
+1.9.3 they run at the video's frame rate.
+
 ## Moving from OBS to Streamingo
 
 1. [Download Streamingo](https://github.com/sbitasdev/streamingo/releases/latest) or [build it](#build-it-yourself).

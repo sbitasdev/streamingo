@@ -175,6 +175,22 @@ Escena «Inicio» importada (fondo, 4 overlays web y chat de SSN), emitiendo a 1
 ejecutable ocupa 7,7 MB y el instalador 4,7 MB. Streamingo y sus overlays web se cuentan aparte: el total es la suma. Con el servidor de overlays apagado la escena estaba casi
 quieta; con overlays animados el compositor redibuja más, aunque cada dibujo cuesta centésimas de milisegundo.
 
+### Comparado con OBS
+
+La misma escena en los dos, grabando a 1080p60 y 6000 kbps con NVENC, sin emitir, en una RTX 3080 con un monitor de
+144 Hz. Se suman todos los procesos de cada programa, también los de las páginas web:
+
+| Escena | | OBS 33.0.3 | Streamingo |
+|---|---|---|---|
+| 4 páginas web animadas | CPU (un núcleo) | 32,8 % | **20,1 %** |
+| | Memoria privada | 928 MB | **556 MB** |
+| Un vídeo y una imagen | CPU (un núcleo) | 26,7 % | **8,2 %** |
+| | Memoria privada | 1042 MB | **279 MB** |
+
+La primera es la media de 3 medidas de la 1.9.3 y la segunda, de 2 de la 1.9.2. Son pocas y de un solo PC: tómalas como una
+orientación. Hasta la 1.9.2, las páginas se dibujaban a los Hz del monitor y ese primer caso costaba un 43 % de un núcleo;
+desde la 1.9.3 van a los fps del vídeo.
+
 ## Pasar de OBS a Streamingo
 
 1. [Descarga Streamingo](https://github.com/sbitasdev/streamingo/releases/latest) o [compílalo](#compilarlo-tú).

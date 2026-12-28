@@ -137,6 +137,23 @@ pub fn monitors() -> Vec<HMONITOR> {
     list
 }
 
+/// Los Hz del monitor más rápido (0 si no se sabe).
+pub fn max_refresh_hz() -> u32 {
+    use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetMonitorInfoW, MONITORINFO, MONITORINFOEXW};
+    let hz = |m: HMONITOR| unsafe {
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if !GetMonitorInfoW(m, &mut info as *mut _ as *mut MONITORINFO).as_bool() {
+            return 0;
+        }
+        let mut mode = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+        let ok = EnumDisplaySettingsW(windows::core::PCWSTR(info.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode).as_bool();
+        // 0 y 1 son «el ritmo de fábrica», no un número.
+        if ok && mode.dmDisplayFrequency > 1 { mode.dmDisplayFrequency } else { 0 }
+    };
+    monitors().into_iter().map(hz).max().unwrap_or(0)
+}
+
 /// Ventanas visibles con título: (ventana, ejecutable en minúsculas, título).
 pub fn list_windows() -> Vec<(HWND, String, String)> {
     use windows::Win32::Foundation::{CloseHandle, LPARAM};
