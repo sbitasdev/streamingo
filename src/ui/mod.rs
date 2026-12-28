@@ -6,7 +6,7 @@ use crate::config::{AudioKind, Config, SourceConfig, SourceKind};
 use crate::editor;
 use crate::engine::{Engine, Event};
 use crate::output::DestState;
-use crate::panels::{self, Arrangement, Panel, Split};
+use crate::panels::{self, Area, Arrangement, Panel, Split};
 use crate::secrets::Secrets;
 use crate::theme::{self, Style};
 use anyhow::Result;

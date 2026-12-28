@@ -12,7 +12,6 @@
 
 use super::escenas::{MENU_AUTO_ADD, MENU_AUTO_FALLBACK, MENU_AUTO_ON, MENU_AUTO_RULE, MENU_COL_COPY, MENU_COL_FOLDER, MENU_COL_NEW, MENU_COL_PICK, MENU_SCENE_IMPORT};
 use super::fuentes::*;
-use super::paneles::{MENU_PANEL_RESET, MENU_PANEL_SIDE};
 use super::vista_previa::{MENU_ABOUT, MENU_MULTIVIEW, MENU_PROJECTOR_CLOSE, MENU_PROJECTOR_WINDOW, MENU_SCREENSHOT, MENU_STATS};
 use super::*;
 use crate::hotkeys::HotkeyAction;
@@ -543,9 +542,9 @@ impl App {
             }
         }
         menu_sep(menu);
-        menu_add(menu, MENU_PANEL_SIDE, if arr.column_left { "Columna a la derecha" } else { "Columna a la izquierda" }, !arr.column.is_empty());
         self.add_mixer_item(menu);
-        menu_add(menu, MENU_PANEL_RESET, "Restablecer paneles", true);
+        menu_sep(menu);
+        self.add_arrange_items(menu);
         menu_sep(menu);
         let studio = self.engine.studio_mode();
         menu_add(menu, MENU_STUDIO, "Modo estudio (editar sin que salga)", true);
@@ -994,7 +993,7 @@ mod tests {
             assert!((6000..BAR_PROFILE_PICK).contains(&c), "{c}");
         }
         const {
-            assert!(MENU_ABOUT < 6000 && MENU_PANEL_RESET < 6000 && MENU_AUTO_RULE + 80 < 6000 && MENU_COL_PICK + 100 < 6000);
+            assert!(MENU_ABOUT < 6000 && crate::ui::paneles::MENU_PANEL_TWO < 6000 && MENU_AUTO_RULE + 80 < 6000 && MENU_COL_PICK + 100 < 6000);
             assert!(HOTKEYS.len() <= 10 && crate::i18n::CHOICES.len() <= 10 && panels::ALL.len() <= 10);
         }
     }

@@ -501,6 +501,8 @@ pub static EN: &[(&str, &str)] = &[
     ("Mezclador en vertical", "Vertical mixer"),
     ("Columna a la derecha", "Column on the right"),
     ("Columna a la izquierda", "Column on the left"),
+    ("Intercambiar las columnas", "Swap the columns"),
+    ("Paneles en dos columnas", "Panels in two columns"),
     ("Arrastra el título de un panel para moverlo", "Drag a panel’s title to move it"),
     ("Restablecer paneles", "Reset panels"),
     ("Sin duración", "No duration"),

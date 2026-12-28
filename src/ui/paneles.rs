@@ -5,12 +5,17 @@ use super::*;
 
 /// Alto de la barra de estado (px lógicos).
 const STATUS_H: i32 = 30;
+/// Lo menos que mide de ancho la vista previa (px lógicos).
+const MIN_VIEW_W: i32 = 420;
+/// Ancho de la columna en el reparto «Paneles en dos columnas» (px lógicos).
+const TWO_COLUMNS_W: i32 = 480;
 /// Los botones del panel de emisión.
 const CONTROL_IDS: [i32; 4] = [ID_STREAM, ID_RECORD, ID_KEYS, ID_RELOAD];
 const TRANSITION_IDS: [i32; 4] = [ID_TRANS_KIND, ID_TRANS_TIME, ID_TRANS_STUDIO, ID_TRANS_GO];
 const MENU_PANEL_HIDE: u32 = 3500;
-pub(super) const MENU_PANEL_SIDE: u32 = 3501;
-pub(super) const MENU_PANEL_RESET: u32 = 3502;
+const MENU_PANEL_SIDE: u32 = 3501;
+const MENU_PANEL_RESET: u32 = 3502;
+pub(super) const MENU_PANEL_TWO: u32 = 3504;
 const MENU_MIXER_VERTICAL: u32 = 3503;
 const MENU_PANEL_SHOW: u32 = 3510; // 3510–3519: uno por panel oculto
 
@@ -19,12 +24,16 @@ const MENU_PANEL_SHOW: u32 = 3510; // 3510–3519: uno por panel oculto
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub(super) struct UiLayout {
-    /// Ancho de la columna y alto de la franja de abajo.
-    side: i32,
+    /// Ancho de cada columna y alto de la franja de abajo.
+    left: i32,
+    right: i32,
     bottom: i32,
     pub(super) panels: Arrangement,
     /// Los medidores y deslizadores del mezclador, de abajo arriba y uno al lado de otro.
     pub(super) mixer_vertical: bool,
+    /// Hasta la 1.9.1, el ancho de la única columna; solo se lee.
+    #[serde(skip_serializing)]
+    side: Option<i32>,
     /// De antes de poder mover paneles (cortes de la columna derecha); solo se leen.
     #[serde(skip_serializing)]
     scenes: Option<f32>,
@@ -37,7 +46,7 @@ pub(super) struct UiLayout {
 
 impl Default for UiLayout {
     fn default() -> Self {
-        Self { side: 340, bottom: 210, panels: Arrangement::default(), mixer_vertical: false, scenes: None, sources: None, window: None, maximized: false }
+        Self { left: 340, right: 340, bottom: 210, panels: Arrangement::default(), mixer_vertical: false, side: None, scenes: None, sources: None, window: None, maximized: false }
     }
 }
 
@@ -53,13 +62,13 @@ impl UiLayout {
     fn from_json(bytes: &[u8]) -> Self {
         let mut ui: Self = serde_json::from_slice(bytes).unwrap_or_default();
         // Un interfaz.json de antes: los tamaños de la columna pasan al reparto nuevo.
+        if let Some(side) = ui.side.take() {
+            (ui.left, ui.right) = (side, side);
+        }
         if let (Some(a), Some(b)) = (ui.scenes.take(), ui.sources.take())
             && ui.panels == Arrangement::default()
         {
-            // Era la columna de entonces; al normalizar llegan los paneles nuevos.
-            ui.panels.column = vec![Panel::Scenes, Panel::Sources, Panel::Chat];
-            ui.panels.column_cuts = vec![a, b];
-            ui.panels.seen.clear();
+            ui.panels = Arrangement::first(a, b);
         }
         ui.panels.normalize();
         ui
@@ -112,10 +121,9 @@ impl App {
             top: self.px(barra::BAR_H),
             gap: self.px(8),
             status_h: self.px(STATUS_H),
-            side: self.px(self.ui.side),
-            bottom: self.px(self.ui.bottom),
+            sizes: [self.ui.left, self.ui.right, self.ui.bottom].map(|v| self.px(v)),
             min_side: self.px(250),
-            min_view_w: self.px(420),
+            min_view_w: self.px(MIN_VIEW_W),
             min_bottom: self.px(140),
             min_view_h: self.px(260),
             min_panel_h: self.px(90),
@@ -172,21 +180,29 @@ impl App {
         let geo = self.geometry();
         let (w, h) = self.client();
         let g = self.px(8);
-        let logical = |v: i32| (v as f32 / self.scale).round() as i32;
+        let part = |v: i32, a: i32, b: i32| (v - a) as f32 / (b - a).max(1) as f32;
         match split {
-            Split::Side => self.ui.side = logical(if self.ui.panels.column_left { x } else { w - x }),
-            Split::Bottom => self.ui.bottom = logical(h - self.px(STATUS_H) - y),
-            Split::Column(i) => {
-                let Some(col) = geo.column else { return };
-                let mut cuts = panels::cuts_of(&geo, &self.ui.panels.column, col, false, g);
-                set_cut(&mut cuts, i, (y - col.top) as f32 / (col.bottom - col.top).max(1) as f32);
-                self.ui.panels.column_cuts = cuts;
+            Split::Edge(area) => {
+                // Al ensanchar una columna no se encoge la otra: el tope es lo que esta deja.
+                let room = w - self.px(MIN_VIEW_W);
+                let size = match area {
+                    Area::Left => x.min(room - geo.sizes[1]),
+                    Area::Right => (w - x).min(room - geo.sizes[0]),
+                    Area::Bottom => h - self.px(STATUS_H) - y,
+                };
+                self.set_zone_size(area, size);
             }
-            Split::Row(i) => {
-                let Some(st) = geo.strip else { return };
-                let mut cuts = panels::cuts_of(&geo, &self.ui.panels.bottom, st, true, g);
-                set_cut(&mut cuts, i, (x - st.left) as f32 / (st.right - st.left).max(1) as f32);
-                self.ui.panels.bottom_cuts = cuts;
+            Split::Rows(area, i) => {
+                let Some(z) = geo.zone(area) else { return };
+                let zone = self.ui.panels.zone_mut(area);
+                zone.cuts = geo.row_cuts(zone, z, g);
+                set_cut(&mut zone.cuts, i, part(y, z.top, z.bottom));
+            }
+            Split::Panels(area, r, i) => {
+                let Some(z) = geo.zone(area) else { return };
+                let Some(row) = self.ui.panels.zone_mut(area).rows.get_mut(r) else { return };
+                row.cuts = geo.panel_cuts(row, z, g);
+                set_cut(&mut row.cuts, i, part(x, z.left, z.right));
             }
         }
         self.layout();
@@ -195,21 +211,32 @@ impl App {
         }
     }
 
-    /// Al soltar: lo que se guarda es lo que se ve (ya ajustado a los mínimos).
+    fn set_zone_size(&mut self, area: Area, px: i32) {
+        let v = (px as f32 / self.scale).round() as i32;
+        match area {
+            Area::Left => self.ui.left = v,
+            Area::Right => self.ui.right = v,
+            Area::Bottom => self.ui.bottom = v,
+        }
+    }
+
+    /// Al soltar: lo que se guarda es lo que se ve (ya ajustado a los mínimos). Solo lo que se
+    /// ha arrastrado: lo demás conserva lo pedido, aunque ahora no quepa.
     pub(super) fn end_split_drag(&mut self, split: Split) {
         let geo = self.geometry();
-        let (w, h) = self.client();
-        let logical = |v: i32| (v as f32 / self.scale).round() as i32;
         let g = self.px(8);
-        if let Some(col) = geo.column {
-            self.ui.side = logical(if self.ui.panels.column_left { col.right + g / 2 } else { w - col.left + g / 2 });
-            self.ui.panels.column_cuts = panels::cuts_of(&geo, &self.ui.panels.column, col, false, g);
-        }
-        if let Some(st) = geo.strip {
-            self.ui.bottom = logical(h - self.px(STATUS_H) - st.top + g / 2);
-            // La franja sigue a la columna hasta que se mueve a mano uno de sus huecos.
-            if matches!(split, Split::Row(_)) {
-                self.ui.panels.bottom_cuts = panels::cuts_of(&geo, &self.ui.panels.bottom, st, true, g);
+        match split {
+            Split::Edge(area) => self.set_zone_size(area, geo.sizes[area as usize]),
+            Split::Rows(area, _) => {
+                if let Some(z) = geo.zone(area) {
+                    let zone = self.ui.panels.zone_mut(area);
+                    zone.cuts = geo.row_cuts(zone, z, g);
+                }
+            }
+            Split::Panels(area, r, _) => {
+                if let (Some(z), Some(row)) = (geo.zone(area), self.ui.panels.zone_mut(area).rows.get_mut(r)) {
+                    row.cuts = geo.panel_cuts(row, z, g);
+                }
             }
         }
         self.ui.save();
@@ -228,7 +255,7 @@ impl App {
             return;
         }
         d.active = true;
-        d.target = panels::drop_at(&geo, &arr, x, y, bar);
+        d.target = panels::drop_at(&geo, &arr, d.panel, x, y, bar);
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
@@ -324,7 +351,9 @@ impl App {
             }
             let (x0, y) = (m.left + c * (col_w + col_gap), m.top + r * (row + gap));
             let x1 = x0 + col_w;
-            let (mute_w, db_w) = (self.px(112), self.px(62));
+            // Con dos paneles por fila no cabe el texto de silencio: solo el icono.
+            let mute_w = self.px(if col_w < self.px(270) { 34 } else { 112 });
+            let db_w = self.px(62);
             if compact {
                 let line = self.px(30);
                 let db_x = x1 - mute_w - db_w - self.px(4);
@@ -352,27 +381,46 @@ impl App {
         if !self.ui.mixer_vertical {
             self.mixer_hidden.set(hidden);
         }
-        // Botones de emisión: tres filas que se encogen si el panel es bajo.
-        let c = inset(body(geo.rect(Panel::Controls).unwrap_or_default()), self.px(4), 0, self.px(4), 0);
+        // Emisión y transiciones: los botones en filas que se encogen si el panel es bajo. En un
+        // panel estrecho (dos por fila) y con alto, cada botón va en su fila.
         let gap = self.px(8);
-        let bh = ((c.bottom - c.top - 2 * gap) / 3).clamp(self.px(26), self.px(42));
-        let cw = c.right - c.left;
-        let row2 = c.top + bh + gap;
-        let row3 = row2 + bh + gap;
-        mv(ID_STREAM, RECT { bottom: c.top + bh, ..c });
-        mv(ID_RECORD, RECT { left: c.left, top: row2, right: c.left + cw / 2 - gap / 2, bottom: row2 + bh });
-        mv(ID_KEYS, RECT { left: c.left + cw / 2 + gap / 2, top: row2, right: c.right, bottom: row2 + bh });
+        let half = |r: RECT, i: i32| {
+            let mid = (r.left + r.right) / 2;
+            if i == 0 { RECT { right: mid - gap / 2, ..r } } else { RECT { left: mid + gap / 2, ..r } }
+        };
+        let narrow = |r: RECT| r.right - r.left < self.px(300);
+        // Cuántas filas de alto `min` caben, y la fila `i` de `rows` con el alto entre `min` y `max`.
+        let fit = |r: RECT, min: i32| (r.bottom - r.top + gap) / (self.px(min) + gap);
+        let line = |r: RECT, rows: i32, i: i32, min: i32, max: i32| {
+            let g = if fit(r, min) < rows { gap / 2 } else { gap };
+            let bh = ((r.bottom - r.top - (rows - 1) * g) / rows).clamp(self.px(16), self.px(max));
+            RECT { top: r.top + i * (bh + g), bottom: r.top + i * (bh + g) + bh, ..r }
+        };
+        let c = inset(body(geo.rect(Panel::Controls).unwrap_or_default()), self.px(4), 0, self.px(4), 0);
+        let row = |rows: i32, i: i32| line(c, rows, i, 26, 42);
+        let spots = match fit(c, 26) {
+            4.. if narrow(c) => [row(4, 0), row(4, 1), row(4, 2), row(4, 3)],
+            3.. => [row(3, 0), half(row(3, 1), 0), half(row(3, 1), 1), row(3, 2)],
+            _ => [half(row(2, 0), 0), half(row(2, 0), 1), half(row(2, 1), 0), half(row(2, 1), 1)],
+        };
         // «Ajustes» está en Herramientas, en la barra de menús.
-        mv(ID_RELOAD, RECT { left: c.left, top: row3, right: c.right, bottom: row3 + bh });
-        // Transiciones: tipo y duración arriba; modo estudio y pasar a directo debajo.
+        for (id, r) in CONTROL_IDS.into_iter().zip(spots) {
+            mv(id, r);
+        }
+        // Tipo y duración arriba; modo estudio y pasar a directo debajo.
         let t = inset(body(geo.rect(Panel::Transitions).unwrap_or_default()), self.px(4), 0, self.px(4), 0);
-        let bh = ((t.bottom - t.top - gap) / 2).clamp(self.px(24), self.px(36));
-        let (tw, half) = (t.right - t.left, (t.right - t.left) / 2);
-        let r2 = t.top + bh + gap;
-        mv(ID_TRANS_KIND, RECT { left: t.left, top: t.top, right: t.left + tw * 3 / 5 - gap / 2, bottom: t.top + bh });
-        mv(ID_TRANS_TIME, RECT { left: t.left + tw * 3 / 5 + gap / 2, top: t.top, right: t.right, bottom: t.top + bh });
-        mv(ID_TRANS_STUDIO, RECT { left: t.left, top: r2, right: t.left + half - gap / 2, bottom: r2 + bh });
-        mv(ID_TRANS_GO, RECT { left: t.left + half + gap / 2, top: r2, right: t.right, bottom: r2 + bh });
+        let row = |rows: i32, i: i32| line(t, rows, i, 24, 36);
+        let spots = match fit(t, 24) {
+            4.. if narrow(t) => [row(4, 0), row(4, 1), row(4, 2), row(4, 3)],
+            3 if narrow(t) => [half(row(3, 0), 0), half(row(3, 0), 1), row(3, 1), row(3, 2)],
+            _ => {
+                let (r, x) = (row(2, 0), t.left + (t.right - t.left) * 3 / 5);
+                [RECT { right: x - gap / 2, ..r }, RECT { left: x + gap / 2, ..r }, half(row(2, 1), 0), half(row(2, 1), 1)]
+            }
+        };
+        for (id, r) in TRANSITION_IDS.into_iter().zip(spots) {
+            mv(id, r);
+        }
         // Barra de estado, con el botón de actualizar a la derecha si hay versión nueva.
         let st = geo.status;
         let up_w = self.px(210);
@@ -433,7 +481,21 @@ impl App {
         self.mixer_hidden.set(if shown { (n - g.cols * g.rows).max(0) as usize } else { 0 });
     }
 
-    /// Ocultar el panel `clicked`, mostrar los ocultos, cambiar de lado la columna y restablecer.
+    /// Cambiar de lado la columna (o las dos entre sí), el reparto en dos columnas y restablecer.
+    pub(super) fn add_arrange_items(&self, menu: HMENU) {
+        let arr = &self.ui.panels;
+        let (left, right) = (!arr.left.rows.is_empty(), !arr.right.rows.is_empty());
+        let swap = match (left, right) {
+            (true, true) => "Intercambiar las columnas",
+            (true, false) => "Columna a la derecha",
+            _ => "Columna a la izquierda",
+        };
+        menu_add(menu, MENU_PANEL_SIDE, swap, left || right);
+        menu_add(menu, MENU_PANEL_TWO, "Paneles en dos columnas", true);
+        menu_add(menu, MENU_PANEL_RESET, "Restablecer paneles", true);
+    }
+
+    /// Ocultar el panel `clicked`, mostrar los ocultos y cambiar el reparto.
     pub(super) fn add_panel_items(&self, menu: HMENU, clicked: Option<Panel>) {
         let arr = &self.ui.panels;
         if clicked == Some(Panel::Mixer) {
@@ -452,10 +514,10 @@ impl App {
             menu_add(show, 0, "(no hay ninguno oculto)", false);
         }
         menu_sub(menu, show, "Mostrar panel");
-        menu_add(menu, MENU_PANEL_SIDE, if arr.column_left { "Columna a la derecha" } else { "Columna a la izquierda" }, !arr.column.is_empty());
+        menu_sep(menu);
+        self.add_arrange_items(menu);
         menu_sep(menu);
         menu_add(menu, 0, "Arrastra el título de un panel para moverlo", false);
-        menu_add(menu, MENU_PANEL_RESET, "Restablecer paneles", true);
     }
 
     pub(super) fn on_panel_cmd(&mut self, cmd: u32, clicked: Option<Panel>) -> bool {
@@ -466,10 +528,17 @@ impl App {
                     self.set_panels(|a| a.hide(p));
                 }
             }
-            MENU_PANEL_SIDE => self.set_panels(|a| a.column_left = !a.column_left),
+            MENU_PANEL_SIDE => {
+                std::mem::swap(&mut self.ui.left, &mut self.ui.right);
+                self.set_panels(|a| std::mem::swap(&mut a.left, &mut a.right));
+            }
+            MENU_PANEL_TWO => {
+                self.ui.right = TWO_COLUMNS_W;
+                self.set_panels(|a| *a = Arrangement::two_columns());
+            }
             MENU_PANEL_RESET => {
-                self.ui.side = UiLayout::default().side;
-                self.ui.bottom = UiLayout::default().bottom;
+                let d = UiLayout::default();
+                (self.ui.left, self.ui.right, self.ui.bottom) = (d.left, d.right, d.bottom);
                 let turned = std::mem::take(&mut self.ui.mixer_vertical);
                 self.set_panels(|a| *a = Arrangement::default());
                 if turned {
@@ -508,15 +577,32 @@ mod tests {
     #[test]
     fn interfaz_json_de_antes_conserva_los_tamanos() {
         let ui = UiLayout::from_json(br#"{"side": 360, "bottom": 200, "scenes": 0.3, "sources": 0.6, "window": [1, 2, 3, 4], "maximized": false}"#);
-        assert_eq!((ui.side, ui.bottom, ui.window), (360, 200, Some([1, 2, 3, 4])));
-        assert_eq!(ui.panels.column, Arrangement::default().column);
-        assert_eq!(ui.panels.column_cuts[..2], [0.3, 0.6]);
-        assert_eq!(ui.panels.column_cuts.len(), 3);
+        assert_eq!((ui.right, ui.bottom, ui.window), (360, 200, Some([1, 2, 3, 4])));
+        assert_eq!(ui.panels.right.rows, Arrangement::default().right.rows);
+        assert_eq!(ui.panels.right.cuts[..2], [0.3, 0.6]);
+        assert_eq!(ui.panels.right.cuts.len(), 3);
         // Al guardar ya no se escriben los campos viejos, y al volver a leer sale lo mismo.
         let json = serde_json::to_vec(&ui).unwrap();
-        assert!(!String::from_utf8_lossy(&json).contains("scenes"));
+        let text = String::from_utf8_lossy(&json);
+        assert!(!text.contains("scenes") && !text.contains("side"));
         assert_eq!(UiLayout::from_json(&json), ui);
         assert_eq!(UiLayout::from_json(b"basura"), UiLayout::default());
+        assert_eq!(UiLayout::from_json(b""), UiLayout::default());
+    }
+
+    #[test]
+    fn interfaz_json_de_la_1_9_1() {
+        let ui = UiLayout::from_json(
+            br#"{"side": 410, "bottom": 260, "panels": {"column_left": true, "column": ["Sources", "Chat"], "bottom": ["Mixer", "Scenes", "Controls"],
+                "column_cuts": [0.4], "bottom_cuts": [0.5, 0.7], "seen": ["Scenes", "Sources", "Transitions", "Chat", "Mixer", "Controls"]},
+                "mixer_vertical": true, "window": [10, 20, 1300, 800], "maximized": true}"#,
+        );
+        assert_eq!((ui.left, ui.bottom, ui.mixer_vertical, ui.window, ui.maximized), (410, 260, true, Some([10, 20, 1300, 800]), true));
+        assert!(ui.panels.right.rows.is_empty());
+        assert_eq!((ui.panels.left.rows.len(), &ui.panels.left.cuts), (2, &vec![0.4]));
+        assert_eq!((ui.panels.strip.rows.len(), &ui.panels.strip.rows[0].cuts), (1, &vec![0.5, 0.7]));
+        assert_eq!(ui.panels.hidden(), [Panel::Transitions]);
+        assert_eq!(UiLayout::from_json(&serde_json::to_vec(&ui).unwrap()), ui);
     }
 
     #[test]

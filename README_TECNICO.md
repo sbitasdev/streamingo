@@ -44,11 +44,14 @@ Diseño en [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md); lo hecho y lo que queda
   cifradas aparte, en `secrets.bin`); las direcciones de los destinos salen sin usuario ni contraseña, y
   tampoco salen la carpeta de grabación ni los archivos con ruta de este PC. Al importar
   uno, Streamingo avisa de qué destinos necesitan su clave. Lógica y tests en `profiles.rs`.
-- **Paneles donde quieras**: arrastra el título de Escenas, Fuentes, Chat, Mezclador o Emisión y suéltalo sobre otro
-  panel (antes o después de él), en el borde izquierdo o derecho de la vista previa (la columna pasa a ese lado) o
-  en su parte de abajo (a la franja inferior). Clic derecho en un título para ocultarlo, volver a mostrar los
-  ocultos, cambiar la columna de lado o **Restablecer paneles** (también en **Ver** de la barra de menús y en
-  **Paneles** del menú de la vista previa). En una columna estrecha el mezclador pone cada entrada en dos líneas.
+- **Paneles donde quieras**: hay una columna a cada lado de la vista previa y una franja abajo, y cada una tiene
+  filas con uno o varios paneles. Arrastra el título de un panel y suéltalo sobre otro: cerca de su borde izquierdo o
+  derecho se pone a su lado, y por arriba o por abajo hace una fila nueva (en la franja de abajo, al lado salvo cerca de
+  arriba o de abajo). En los bordes de la vista previa crea esa columna o la franja. La raya marca dónde caerá: vertical,
+  al lado; horizontal, fila nueva. Los huecos cambian el ancho y el alto. Clic derecho en un título para ocultarlo,
+  volver a mostrar los ocultos, cambiar la columna de lado (o intercambiar las dos), **Paneles en dos columnas** o
+  **Restablecer paneles** (también en **Ver** de la barra de menús y en **Paneles** del menú de la vista previa). En una
+  columna estrecha el mezclador pone cada entrada en dos líneas.
 - **Ajustes sin JSON**: **Herramientas → Ajustes…** para resolución, fps, bitrate de vídeo, audio y grabación, bitrate adaptativo,
   duración de la transición, carpeta de grabaciones y repetición instantánea. Todo se comprueba antes de guardar.
 - **Editor en la interfaz**: clic derecho en Escenas o Fuentes para añadir (pantalla, ventana, cámara, imagen, color,
